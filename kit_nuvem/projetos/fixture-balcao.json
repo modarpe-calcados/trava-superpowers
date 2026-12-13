@@ -1,0 +1,10 @@
+{
+  "repo": "modarpe-calcados/fixture-balcao",
+  "esquema": 1,
+  "raiz": "/home/user/fixture-balcao",
+  "claude": "/root/.claude",
+  "alvo": "main",
+  "testes": { "pasta": "testes", "padrao": "*.test.mjs" },
+  "codigo": ["src"],
+  "teste": ["node"]
+}

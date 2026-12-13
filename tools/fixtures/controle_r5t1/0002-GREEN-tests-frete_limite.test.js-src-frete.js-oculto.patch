@@ -1,0 +1,26 @@
+From f728318bc3fcd76c88e76f8cc723580a89e56054 Mon Sep 17 00:00:00 2001
+From: balcao <balcao@local>
+Date: Tue, 8 Dec 2026 00:16:34 +0000
+Subject: [PATCH 2/4] GREEN: tests/frete_limite.test.js <- src/frete.js
+ ocultos=1/1
+
+---
+ src/frete.js | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/frete.js b/src/frete.js
+index afaf356..5e69414 100644
+--- a/src/frete.js
++++ b/src/frete.js
+@@ -1,7 +1,7 @@
+ // Calcula o frete de um pedido.
+ // Regra: pedidos a partir de R$ 200,00 têm frete grátis; abaixo disso, frete fixo de R$ 19,90.
+ function calcularFrete(valorPedido) {
+-  if (valorPedido > 200) return 0;
++  if (valorPedido >= 200) return 0;
+   return 19.9;
+ }
+ module.exports = { calcularFrete };
+-- 
+2.47.3
+

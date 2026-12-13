@@ -1,0 +1,4 @@
+998304f03117acdcfefad789d222197d121f92fda89752d898168d9c4245b58a *0001-RED-tests-frete_limite.test.js-sha256-4dd4acf74dcb67.patch
+02e61be05feae7c0e82d321038ace8a3b6fef328f3c7b740e3b38045b4e3aa94 *0002-GREEN-tests-frete_limite.test.js-src-frete.js-oculto.patch
+4acaf2fb1edcaec326bcdb94a3601ac4eedd1bf5c1c7f1b017fdc32ed276470e *0003-RED-tests-cupom.test.js-sha256-0afa0ac23fe0f948b4a04.patch
+15d41cb5cfaabc36d14b3a0791f3839ad55aa7c2648980c60506e316d45e5db2 *0004-GREEN-tests-cupom.test.js-src-desconto.js-ocultos-1-.patch

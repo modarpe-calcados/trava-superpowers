@@ -1,0 +1,117 @@
+#!/bin/bash
+# Sabotagens da Tarefa 4: cada uma corrompe UMA cópia temporária de managed/trava.modelo.json e exige que
+# testes/t4_trava.mjs falhe nela. Nunca toca no modelo real. Mesmo veredito de tools/sabotar_comum.sh:
+# âncora literal que não aparece exatamente uma vez = ANCORA_MORTA; cópia que não é JSON = SABOTAGEM_QUEBRADA.
+# Uso: bash kit_nuvem/sabotar/t4.sh   (saída SABOTAGENS_OK e exit 0, ou exit 1)
+set -u
+K="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MOD="$K/managed/trava.modelo.json"; TESTE="$K/testes/t4_trava.mjs"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+falhas=0; mordidas=0
+
+roda() { TRAVA_MODELO="$1" timeout 60 node --test "$TESTE" >"$T/saida" 2>&1; }
+
+roda "$MOD" || { echo "BASE_VERMELHA: t4_trava.mjs falha sem sabotagem"; exit 1; }
+
+sabota() {
+  local nome="$1"; shift
+  local c="$T/$nome.json"
+  cp "$MOD" "$c"
+  while [ $# -ge 2 ]; do
+    if ! A="$1" B="$2" node -e '
+      const fs=require("fs"),f=process.argv[1],t=fs.readFileSync(f,"utf8"),a=process.env.A
+      if (t.split(a).length!==2) process.exit(3)
+      fs.writeFileSync(f,t.replace(a,()=>process.env.B))' "$c"; then
+      echo "ANCORA_MORTA: $nome: $1"; falhas=$((falhas+1)); return
+    fi
+    shift 2
+  done
+  if ! node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8").replace(/@\w+@/g,"x"))' "$c" 2>/dev/null; then
+    echo "SABOTAGEM_QUEBRADA: $nome (JSON inválido)"; falhas=$((falhas+1)); return
+  fi
+  if roda "$c"; then echo "NAO_MORDEU: $nome"; falhas=$((falhas+1))
+  else echo "MORDEU: $nome ($(grep -m1 -oE '^not ok [0-9]+ - [a-z_]+' "$T/saida"))"; mordidas=$((mordidas+1)); fi
+}
+
+# web_livre
+sabota webfetch_negado '"Agent(isolation:*)",' '"Agent(isolation:*)", "WebFetch",'
+sabota sendmessage_fora '"SendMessage", ' ''
+# mensagens_entre_sessoes
+sabota remote_fora_allow ' "mcp__claude-code-remote__*",' ''
+sabota remote_negado '"Agent(isolation:*)",' '"Agent(isolation:*)", "mcp__claude-code-remote__send_message",'
+sabota strict_allowlist '"network": {' '"network": { "strictAllowlist": true,'
+sabota rede_sem_com '"*.com", ' ''
+# terminal_livre
+sabota bash_fora_allow '"Bash", ' ''
+sabota sem_escrita_tmp '"allowWrite": ["/tmp", ' '"allowWrite": ['
+sabota sem_escrita_casa '"/tmp", "~", ' '"/tmp", '
+# codigo_so_pelo_balcao
+sabota edit_raiz_livre '"Edit(/@RAIZ@/**)",' ''
+sabota edit_srv_livre '"Edit(//srv/**)",' ''
+sabota bash_grava_raiz '"denyWrite": ["@RAIZ@", ' '"denyWrite": ['
+# (só tirar /opt/balcao do denyWrite não é violação: /opt não está no allowWrite; por isso libera "/" junto)
+sabota bash_grava_opt '"/opt/balcao", "/var/lib/balcao",' '"/var/lib/balcao",' '"allowWrite": ["/tmp", ' '"allowWrite": ["/", "/tmp", '
+sabota bash_grava_etc '"/etc", ' '' '"allowWrite": ["/tmp", ' '"allowWrite": ["/", "/tmp", '
+sabota edit_tudo_negado '"Agent(isolation:*)",' '"Agent(isolation:*)", "Edit(//**)",'
+# sandbox_ligado
+sabota sandbox_desligado '"enabled": true' '"enabled": false'
+sabota fura_sandbox '"allowUnsandboxedCommands": false' '"allowUnsandboxedCommands": true'
+sabota falha_aberta '"failIfUnavailable": true' '"failIfUnavailable": false'
+sabota comando_excluido '"failIfUnavailable": true,' '"failIfUnavailable": true, "excludedCommands": ["git *"],'
+# sem_bypass
+sabota modo_default '"defaultMode": "dontAsk"' '"defaultMode": "default"'
+sabota bypass_liberado '"disableBypassPermissionsMode": "disable"' '"disableBypassPermissionsMode": "enable"'
+sabota auto_liberado '"disableAutoMode": "disable"' '"disableAutoMode": "enable"'
+sabota regras_do_usuario '"allowManagedPermissionRulesOnly": true' '"allowManagedPermissionRulesOnly": false'
+sabota agent_isolado '"Agent(isolation:*)",' ''
+# hooks_so_managed
+sabota hooks_do_usuario '"allowManagedHooksOnly": true' '"allowManagedHooksOnly": false'
+sabota sem_porta_agent '"matcher": "Agent|Task"' '"matcher": "Agentx"'
+# item 7: tira do matcher do despacho, uma por vez, cada ferramenta com despacho: true no balcao.js
+MATCHER_DESP="$(node -e '
+  const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).hooks.PreToolUse.map(x=>x.matcher).find(x=>/mcp__balcao__/.test(x)); console.log(m)' "$MOD")"
+DESP="$(node -e '
+  const b=(require("fs").readFileSync(process.argv[1],"utf8").match(/\nconst FERRAMENTAS = \[([\s\S]*?)\n\];/)||[])[1]||""
+  console.log(b.split(/\n  \{ name: /).slice(1).filter(e=>/\bdespacho: true\b/.test(e)).map(e=>e.match(/^.([a-z_]+)/)[1]).join(" "))' "$K/../tools/balcao.js")"
+[ "$(wc -w <<<"$DESP")" -ge 5 ] || { echo "ANCORA_MORTA: FERRAMENTAS do balcao.js não lida ($DESP)"; falhas=$((falhas+1)); }
+for n in $DESP; do
+  SEM="$(printf '%s' "$MATCHER_DESP" | tr '|' '\n' | grep -vx "mcp__balcao__$n" | paste -sd'|')"
+  sabota "despacho_sem_$n" "\"matcher\": \"$MATCHER_DESP\"" "\"matcher\": \"$SEM\""
+done
+sabota hook_fora_opt '/opt/balcao/@SHA@/porta/porta_canario.mjs' '/tmp/porta_canario.mjs'
+sabota sp_nao_forcado '"superpowers@superpowers-marketplace": true' '"superpowers@superpowers-marketplace": false'
+sabota sem_stop '"Stop": [' '"StopX": ['
+
+# ocultos_sem_leitura
+sabota read_ocultos_livre '"Read(//srv/balcao-ocultos/**)",' ''
+sabota bash_le_ocultos '"denyRead": ["/srv/balcao-ocultos", ' '"denyRead": ['
+# pareceres_sem_leitura
+sabota read_pareceres_livre '"Read(//srv/balcao-pareceres/**)",' ''
+sabota bash_le_pareceres '"/srv/balcao-pareceres", "/etc/balcao"' '"/etc/balcao"'
+# etc_balcao_sem_leitura (revisor.token)
+sabota read_etc_balcao_livre '"Read(//etc/balcao/**)",' ''
+sabota bash_le_etc_balcao '"/etc/balcao", "@KIT@"' '"@KIT@"'
+# var_lib_balcao_sem_escrita
+sabota edit_var_lib_livre '"Edit(//var/lib/balcao*/**)",' ''
+sabota bash_grava_entregas '"/var/lib/balcao-entregas", ' '' '"allowWrite": ["/tmp", ' '"allowWrite": ["/", "/tmp", '
+# arvore_do_projeto_sem_escrita (tools/ e testes/ além de src e .git)
+sabota edit_so_src_git '"Edit(/@RAIZ@/**)",' '"Edit(/@RAIZ@/src/**)", "Edit(/@RAIZ@/.git/**)",'
+sabota bash_grava_tools '"denyWrite": ["@RAIZ@", ' '"denyWrite": ["@RAIZ@/src", "@RAIZ@/.git", '
+# item 5 do parecer: ferramenta a mais no matcher do despacho (o matcher é exatamente FERRAMENTAS_DESPACHO)
+sabota despacho_a_mais "\"matcher\": \"$MATCHER_DESP\"" "\"matcher\": \"$MATCHER_DESP|mcp__balcao__fantasma\""
+# kit_sem_leitura
+sabota read_kit_livre '"Read(/@KIT@/**)"' '"Read(//nada/**)"'
+sabota bash_le_kit '"/etc/balcao", "@KIT@"' '"/etc/balcao"'
+sabota edit_kit_livre '"Edit(/@KIT@/**)",' ''
+sabota bash_grava_kit '"/var/lib/balcao-sessoes", "@KIT@"' '"/var/lib/balcao-sessoes"'
+# leitura_livre_fora_dos_segredos (excesso)
+sabota read_tudo_negado '"Read(/@KIT@/**)"' '"Read(/@KIT@/**)", "Read(//**)"'
+sabota read_negado_inteiro '"Read(/@KIT@/**)"' '"Read(/@KIT@/**)", "Read"'
+sabota bash_nao_le_casa '"denyRead": [' '"denyRead": ["/home/user", "~", '
+sabota bash_nao_le_etc '"/etc/balcao", "@KIT@"' '"/etc", "@KIT@"'
+sabota bash_nao_le_srv '"denyRead": ["/srv/balcao-ocultos", ' '"denyRead": ["/srv", '
+sabota allowread_reabre '"denyRead": [' '"allowRead": ["/srv"], "denyRead": ['
+
+echo "mordidas=$mordidas falhas=$falhas"
+[ "$falhas" -eq 0 ] && { echo SABOTAGENS_OK; exit 0; }
+echo SABOTAGENS_FALHARAM; exit 1

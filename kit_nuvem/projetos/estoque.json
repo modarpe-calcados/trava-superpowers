@@ -1,0 +1,11 @@
+{
+  "repo": "modarpe-calcados/worker-estoque-calcados",
+  "esquema": 1,
+  "raiz": "/home/user/worker-estoque-calcados",
+  "claude": "/root/.claude",
+  "alvo": "trava/e2e-estoque",
+  "testes": { "pasta": "test", "padrao": "*.mjs" },
+  "codigo": ["novo/src", "novo/teste"],
+  "extensoes": [".js", ".mjs"],
+  "teste": ["node"]
+}

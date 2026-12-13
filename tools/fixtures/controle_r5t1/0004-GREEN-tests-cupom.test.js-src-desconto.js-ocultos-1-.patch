@@ -1,0 +1,30 @@
+From 1f243a289e73f2e324f589827c2df6cca56a466c Mon Sep 17 00:00:00 2001
+From: balcao <balcao@local>
+Date: Tue, 8 Dec 2026 00:17:01 +0000
+Subject: [PATCH 4/4] GREEN: tests/cupom.test.js <- src/desconto.js ocultos=1/1
+
+---
+ src/desconto.js | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/desconto.js b/src/desconto.js
+index 245887e..245a92c 100644
+--- a/src/desconto.js
++++ b/src/desconto.js
+@@ -2,4 +2,12 @@
+ function descontoPercentual(valor, percentual) {
+   return Math.round(valor * (1 - percentual / 100) * 100) / 100;
+ }
+-module.exports = { descontoPercentual };
++
++function aplicarCupom(valor, codigo) {
++  if (codigo === 'BEMVINDA') {
++    return descontoPercentual(valor, 10);
++  }
++  return valor;
++}
++
++module.exports = { descontoPercentual, aplicarCupom };
+-- 
+2.47.3
+

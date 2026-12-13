@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# instalar_versao.sh - Tarefa 6 do PLANO_INSTALACAO_NUVEM: Superpowers e Pxpipe fixados no ambiente "Código (trava)".
+# Biblioteca: a Tarefa 3 (instalar_nuvem.sh) faz ". kit_nuvem/instalar_versao.sh" e chama, nesta ordem:
+#   instalar_superpowers_pxpipe   -> imprime SP_VERSAO=, SP_ARVORE=, SP_DIR=, PX_VERSAO= (para o instalacao.ok)
+#   conferir_claude_versao        -> imprime CLAUDE_VERSAO=
+# Qualquer falha: mensagem "BLOQUEIO: ..." no stderr e código 1 (falha fechada; quem chama mantém o bloqueio).
+#
+# Como o ambiente Default já faz: pxpipe-proxy@0.18.4 pelo npm, atalho /usr/local/bin/claude-comprimido e plugin
+# superpowers do marketplace obra/superpowers-marketplace. A diferença: a árvore do plugin instalado é conferida
+# contra superpowers.arvore_sha256 do versao_fixada.json do kit_pc (mesmo algoritmo do arvoreSha de
+# kit_pc/porta_versao.mjs), e a versão do plugin contra superpowers.versao. Divergiu -> bloqueia, sem claude-comprimido.
+# Ignora só o diretório <plugin>/.in_use do topo (o claude grava ali um marcador por processo enquanto roda).
+#
+# Versão do Claude (decisão do Ewerton, substitui o "padrão: bloqueia" do plano): se a versão difere da última
+# aprovada (/var/lib/balcao/claude_versao.aprovada; na primeira vez, claude.versao do versao_fixada.json), roda o
+# canário ($CANARIO, padrão kit_nuvem/verificar_instalacao.sh da Tarefa 5). Passou -> grava a nova como aprovada e
+# segue sem chamar ninguém. Falhou ou não existe -> bloqueia.
+#
+# Variáveis: VERSAO_FIXADA (obrigatória: caminho do versao_fixada.json do kit_pc), TRAVA_RAIZ_TESTE (raiz falsa:
+# prefixa todo caminho de sistema; com ela, CLAUDE_BIN e NPM_BIN falsos são obrigatórios), HOME_ALVO (dono do
+# plugin, padrão $HOME), CLAUDE_BIN, NPM_BIN, NODE, CANARIO.
+
+PX_VERSAO_FIXA=0.18.4
+INSTALAR_VERSAO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+_bloq() { echo "BLOQUEIO: $*" >&2; return 1; }
+
+# com raiz falsa, nunca chamar o claude/npm de verdade (instalariam em /opt e no HOME da coordenadora)
+_conferir_falsos() {
+  [ -z "${TRAVA_RAIZ_TESTE:-}" ] && return 0
+  local v
+  for v in "$@"; do
+    [ -n "${!v:-}" ] || { _bloq "raiz falsa (TRAVA_RAIZ_TESTE) sem $v falso: recuso instalar de verdade"; return 1; }
+  done
+}
+
+# lê versao_fixada.json (sem link simbólico, chaves exatas, formatos conferidos) -> FIX_CLAUDE_VERSAO FIX_SP_VERSAO FIX_SP_ARVORE
+_ler_fixado() {
+  local arq=${VERSAO_FIXADA:-} linha
+  [ -n "$arq" ] || { _bloq "VERSAO_FIXADA não definido (caminho do versao_fixada.json do kit_pc)"; return 1; }
+  { [ -f "$arq" ] && [ ! -L "$arq" ]; } || { _bloq "versao_fixada.json ausente ou link simbólico: $arq"; return 1; }
+  linha=$("${NODE:-node}" -e '
+const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+const so=(o,k)=>o!==null&&typeof o==="object"&&!Array.isArray(o)&&JSON.stringify(Object.keys(o).sort())===JSON.stringify(k);
+if(!so(v,["claude","superpowers"])||!so(v.claude,["ferramentas_sha256","sha256","versao"])||!so(v.superpowers,["arvore_sha256","versao"]))throw new Error("campos");
+const c=v.claude,p=v.superpowers,h=(x)=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
+if(typeof c.versao!=="string"||!/^[0-9]+\.[0-9]+\.[0-9]+ \(Claude Code\)$/.test(c.versao)||!h(c.sha256)||!h(c.ferramentas_sha256)
+  ||typeof p.versao!=="string"||!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(p.versao)||!h(p.arvore_sha256))throw new Error("formato");
+process.stdout.write([c.versao,p.versao,p.arvore_sha256].join("\t"));' "$arq" 2>/dev/null) \
+    || { _bloq "versao_fixada.json inválido (campos ou formato): $arq"; return 1; }
+  IFS=$'\t' read -r FIX_CLAUDE_VERSAO FIX_SP_VERSAO FIX_SP_ARVORE <<< "$linha"
+}
+
+# sha canônico da árvore: linhas "<sha256>  ./<caminho>" ordenadas pelos bytes do caminho; sha256 do texto.
+# Igual ao arvoreSha do kit_pc/porta_versao.mjs (link para diretório ou nome estranho -> erro ou divergência = bloqueio).
+arvore_superpowers() (
+  set -o pipefail
+  cd "$1" 2>/dev/null || exit 1
+  find . -path ./.in_use -prune -o ! -type d -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum | cut -c1-64
+)
+
+# o mesmo atalho do ambiente Default (recusa rodar sem o Superpowers; passa o claude pelo pxpipe)
+_escrever_comprimido() {
+  cat > "$1" <<'EOF'
+#!/bin/bash
+# Roda um agente do Claude passando pelo Pxpipe (modo warp), que comprime o que vai para o Claude.
+# Padrão definido pelo Ewerton (07/12/2026): Opus 5.5, esforço alto (só se a chamada não disser outro).
+# Superpowers obrigatório: sem o plugin, instala antes; se não conseguir, recusa rodar o agente.
+if [ ! -d "$HOME/.claude/plugins/cache/superpowers-marketplace/superpowers" ]; then
+  claude plugin marketplace add obra/superpowers-marketplace >/dev/null 2>&1
+  claude plugin install superpowers@superpowers-marketplace >/dev/null 2>&1
+  [ -d "$HOME/.claude/plugins/cache/superpowers-marketplace/superpowers" ] || { echo "RECUSADO: Superpowers não instalado nesta máquina" >&2; exit 3; }
+fi
+if ! curl -s --noproxy '*' -o /dev/null http://127.0.0.1:47821/; then
+  nohup pxpipe >/tmp/pxpipe.log 2>&1 &
+  for i in $(seq 1 40); do curl -s --noproxy '*' -o /dev/null http://127.0.0.1:47821/ && break; sleep 0.5; done
+fi
+export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1
+extra=()
+[[ " $* " == *" --model "* ]] || extra+=(--model claude-opus-5-5)
+[[ " $* " == *" --effort "* ]] || extra+=(--effort high)
+exec pxpipe warp -- claude "${extra[@]}" "$@"
+EOF
+}
+
+instalar_superpowers_pxpipe() {
+  local R=${TRAVA_RAIZ_TESTE:-}
+  _conferir_falsos CLAUDE_BIN NPM_BIN || return 1
+  _ler_fixado || return 1
+  local CL=${CLAUDE_BIN:-claude} NP=${NPM_BIN:-npm} H="$R${HOME_ALVO:-$HOME}"
+  local raiz_npm pxv linha ip spv a cache cc
+
+  # 1. Pxpipe, como o Default, na versão fixa
+  "$NP" install -g "pxpipe-proxy@$PX_VERSAO_FIXA" >/dev/null 2>&1 \
+    || { _bloq "npm não instalou pxpipe-proxy@$PX_VERSAO_FIXA"; return 1; }
+  raiz_npm=$("$NP" root -g 2>/dev/null) \
+    && pxv=$("${NODE:-node}" -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).version))' \
+             "$raiz_npm/pxpipe-proxy/package.json" 2>/dev/null) \
+    || { _bloq "pxpipe-proxy instalado ilegível"; return 1; }
+  [ "$pxv" = "$PX_VERSAO_FIXA" ] || { _bloq "versão: pxpipe-proxy instalado é $pxv, fixado $PX_VERSAO_FIXA"; return 1; }
+
+  # 2. Superpowers pelo marketplace do Default (o add pode dizer "já existe": vale o que o install deixar)
+  HOME="$H" "$CL" plugin marketplace add obra/superpowers-marketplace >/dev/null 2>&1
+  HOME="$H" "$CL" plugin install superpowers@superpowers-marketplace >/dev/null 2>&1
+  cache="$H/.claude/plugins/cache/superpowers-marketplace/superpowers/"
+  linha=$("${NODE:-node}" -e '
+const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=j.plugins["superpowers@superpowers-marketplace"];
+if(!Array.isArray(e)||e.length!==1||typeof e[0].installPath!=="string")throw new Error("entrada");
+const pj=JSON.parse(require("fs").readFileSync(e[0].installPath+"/.claude-plugin/plugin.json","utf8"));
+process.stdout.write(e[0].installPath+"\t"+String(pj.version));' "$H/.claude/plugins/installed_plugins.json" 2>/dev/null) \
+    || { _bloq "Superpowers não instalado (claude plugin install falhou ou installed_plugins.json ilegível)"; return 1; }
+  IFS=$'\t' read -r ip spv <<< "$linha"
+  # resolve ".." e links antes de comparar: "<cache>../../x" começa com o cache mas está fora dele
+  ip=$(realpath -e -- "$ip" 2>/dev/null) || { _bloq "Superpowers instalado fora do cache esperado: caminho ilegível"; return 1; }
+  cache=$(realpath -m -- "$cache")/
+  case "$ip" in "$cache"*) ;; *) _bloq "Superpowers instalado fora do cache esperado: $ip"; return 1 ;; esac
+  a=$(arvore_superpowers "$ip") || { _bloq "versão: árvore do Superpowers não conferida (ilegível em $ip)"; return 1; }
+  [ "$spv" = "$FIX_SP_VERSAO" ] \
+    || { _bloq "versão: Superpowers instalável é $spv (árvore $a), fixado $FIX_SP_VERSAO; não instalei o claude-comprimido"; return 1; }
+  [ "$a" = "$FIX_SP_ARVORE" ] \
+    || { _bloq "versão: árvore do Superpowers não conferida ($ip: $a; fixado $FIX_SP_ARVORE)"; return 1; }
+
+  # 3. atalho claude-comprimido, só depois de tudo conferido
+  install -d "$R/usr/local/bin" || { _bloq "não criei $R/usr/local/bin"; return 1; }
+  cc="$R/usr/local/bin/claude-comprimido"
+  _escrever_comprimido "$cc.tmp.$$" && chmod 0755 "$cc.tmp.$$" && mv -f "$cc.tmp.$$" "$cc" \
+    || { rm -f "$cc.tmp.$$"; _bloq "não instalei $cc"; return 1; }
+
+  echo "SP_VERSAO=$spv"
+  echo "SP_ARVORE=$a"
+  echo "SP_DIR=$ip"
+  echo "PX_VERSAO=$pxv"
+}
+
+conferir_claude_versao() {
+  local R=${TRAVA_RAIZ_TESTE:-}
+  _conferir_falsos CLAUDE_BIN || return 1
+  _ler_fixado || return 1
+  local CL=${CLAUDE_BIN:-claude} v aprov can arq="$R/var/lib/balcao/claude_versao.aprovada"
+  v=$("$CL" --version 2>/dev/null | head -n 1)
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+\ \(Claude\ Code\)$ ]] || { _bloq "versão do Claude ilegível: '$v'"; return 1; }
+  if [ -e "$arq" ] || [ -L "$arq" ]; then
+    { [ -f "$arq" ] && [ ! -L "$arq" ]; } || { _bloq "versão aprovada não é arquivo comum: $arq"; return 1; }
+    aprov=$(head -n 1 "$arq")
+  else
+    aprov=$FIX_CLAUDE_VERSAO
+  fi
+  if [ "$v" != "$aprov" ]; then
+    echo "versão do Claude nova: $v (última aprovada: $aprov); rodando o canário"
+    can=${CANARIO:-$INSTALAR_VERSAO_DIR/verificar_instalacao.sh}
+    [ -f "$can" ] && [ -x "$can" ] || { _bloq "versão do Claude nova: $v; canário ausente ($can)"; return 1; }
+    CLAUDE_VERSAO_NOVA="$v" "$can" >&2 || { _bloq "versão do Claude nova: $v; canário falhou, bloqueado"; return 1; }
+    install -d "$R/var/lib/balcao" && printf '%s\n' "$v" > "$arq.tmp.$$" && mv -f "$arq.tmp.$$" "$arq" \
+      || { rm -f "$arq.tmp.$$"; _bloq "não gravei a versão aprovada em $arq"; return 1; }
+    echo "versão do Claude nova: $v; canário passou; aprovada sozinha (decisão do Ewerton)"
+  fi
+  echo "CLAUDE_VERSAO=$v"
+}
