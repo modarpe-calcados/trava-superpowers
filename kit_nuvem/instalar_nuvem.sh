@@ -355,6 +355,10 @@ principal() {
   chown root:root "$CC/.managed-mcp.json.novo" && chmod 0644 "$CC/.managed-mcp.json.novo" \
     && mv -f "$CC/.managed-mcp.json.novo" "$CC/managed-mcp.json" || falha "gravar managed-mcp"
 
+  # 10b. memória gerenciada: o agente sabe que toda gravação no projeto passa pelo balcão (achado E35, 13/12)
+  passo "10b: orientação do agente (CLAUDE.md gerenciado)"
+  install -o root -g root -m 0644 "$KIT_NUVEM/orientacao.md" "$CC/CLAUDE.md" || falha "gravar $CC/CLAUDE.md"
+
   # 11. trava.json ao lado, sem ativar (Tarefa 4)
   passo "11: trava.json"
   gerar_trava "${PROJ#"$RAIZ"}" "$NOME" "${KIT#"$RAIZ"}" "$SHA" "$CC/trava.json" || falha "gerar_trava"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # t6_versao.sh - Tarefa 6: Superpowers e Pxpipe fixados no ambiente.
 # Tudo numa raiz falsa (TRAVA_RAIZ_TESTE=<pasta tmp>); claude e npm são falsos (nada de rede, nada em /opt ou /usr).
-# Casos: arvore_ok, arvore_divergente, versao_sp_divergente, pxpipe_versao_errada, sem_versao_fixada,
+# Casos: arvore_ok, arvore_divergente, sp_nova_* / sp_aprovada_* (Superpowers nova aprovada sozinha se tem as skills), pxpipe_versao_errada, sem_versao_fixada,
 #        claude_versao_igual, claude_versao_nova (canário passa -> segue; canário falha -> bloqueia),
 #        comprimido_sem_plugin.
 # Uso: bash kit_nuvem/testes/t6_versao.sh   (INSTALAR_VERSAO=<cópia> troca o código testado; a sabotagem usa isso)
@@ -82,13 +82,14 @@ APROV=raiz/var/lib/balcao/claude_versao.aprovada
 cenario; rodar instalar_superpowers_pxpipe
 if [ "$RC" = 0 ] && [ -x "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ] \
    && grep -q "plugin marketplace add obra/superpowers-marketplace" "$FAKE_LOG" \
-   && grep -q "^SP_ARVORE=$ARV\$" "$T/out"; then ok arvore_ok
+   && grep -q "^SP_ARVORE=$ARV\$" "$T/out" && [ ! -e "$T/raiz/var/lib/balcao/superpowers.aprovada" ]; then ok arvore_ok
 else falha arvore_ok "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
 
 # --- arvore_divergente: um byte a mais numa skill -> bloqueia citando a árvore, sem claude-comprimido
 cenario; printf 'x' >> "$FAKE_SP_FONTE/skills/brainstorming/SKILL.md"; rodar instalar_superpowers_pxpipe
 if [ "$RC" != 0 ] && grep -q "versão: árvore do Superpowers não conferida" "$T/out" \
-   && [ ! -e "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ]; then ok arvore_divergente
+   && [ ! -e "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ] \
+   && [ ! -e "$T/raiz/var/lib/balcao/superpowers.aprovada" ]; then ok arvore_divergente
 else falha arvore_divergente "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
 
 # --- arvore_divergente com arquivo a mais (como o agents/code-reviewer.md do snapshot do PC)
@@ -105,10 +106,57 @@ cenario; mkdir -p "$FAKE_SP_FONTE/skills/.in_use"; printf 'x\n' > "$FAKE_SP_FONT
 if [ "$RC" != 0 ] && grep -q "árvore do Superpowers não conferida" "$T/out"; then ok in_use_so_no_topo
 else falha in_use_so_no_topo "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
 
-# --- versao_sp_divergente: o marketplace entrega outra versão (hoje: 7.0.2) -> bloqueia e diz qual
-cenario; export FAKE_SP_VERSAO=7.0.2; rodar instalar_superpowers_pxpipe
-if [ "$RC" != 0 ] && grep -q "instalável é 7.0.2" "$T/out" && grep -q "fixado 7.0.1" "$T/out"; then ok versao_sp_divergente
-else falha versao_sp_divergente "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
+# --- Superpowers nova (o marketplace aponta para a ponta do obra/superpowers): sem chamar ninguém, confere que as
+#     skills que a trava usa existem; passou -> grava $SPAPROV ("<versao>\t<arvore>") e segue com a nova
+SKILLS_TRAVA="test-driven-development systematic-debugging receiving-code-review requesting-code-review verification-before-completion"
+com_skills() { local s; for s in $SKILLS_TRAVA; do mkdir -p "$FAKE_SP_FONTE/skills/$s"; printf '%s\n' "$s" > "$FAKE_SP_FONTE/skills/$s/SKILL.md"; done; }
+arvore_instalada() { arvore_ref "$TRAVA_RAIZ_TESTE/root/.claude/plugins/cache/superpowers-marketplace/superpowers/$FAKE_SP_VERSAO"; }
+SPAPROV=raiz/var/lib/balcao/superpowers.aprovada
+
+# --- sp_nova_aprovada: 7.1.0 com as 5 skills -> rc 0, registro gravado (arquivo comum, uma linha), mensagem, saída da nova
+cenario; com_skills; export FAKE_SP_VERSAO=7.1.0; rodar instalar_superpowers_pxpipe; A=$(arvore_instalada)
+if [ "$RC" = 0 ] && [ -f "$T/$SPAPROV" ] && [ ! -L "$T/$SPAPROV" ] && [ "$(wc -l < "$T/$SPAPROV")" = 1 ] \
+   && [ "$(cat "$T/$SPAPROV")" = "$(printf '7.1.0\t%s' "$A")" ] \
+   && grep -qF "Superpowers nova: 7.1.0 (árvore $A); conferência passou; aprovada sozinha (decisão do Ewerton)" "$T/out" \
+   && grep -q "^SP_VERSAO=7.1.0\$" "$T/out" && grep -q "^SP_ARVORE=$A\$" "$T/out" \
+   && [ -x "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ]; then ok sp_nova_aprovada
+else falha sp_nova_aprovada "rc=$RC reg='$(cat "$T/$SPAPROV" 2>/dev/null)' $(tr '\n' ' ' < "$T/out")"; fi
+# --- sp_nova_ja_aprovada: segunda rodada com a mesma (versão, árvore) -> rc 0 sem regravar (mesmo inode, sem mensagem)
+INODE=$(stat -c %i "$T/$SPAPROV" 2>/dev/null); rodar instalar_superpowers_pxpipe
+if [ "$RC" = 0 ] && [ -n "$INODE" ] && [ "$(stat -c %i "$T/$SPAPROV")" = "$INODE" ] && ! grep -q "aprovada sozinha" "$T/out" \
+   && grep -q "^SP_VERSAO=7.1.0\$" "$T/out"; then ok sp_nova_ja_aprovada
+else falha sp_nova_ja_aprovada "rc=$RC inode=$INODE $(tr '\n' ' ' < "$T/out")"; fi
+
+# --- sp_nova_sem_skill_<nome>: falta uma skill que a trava usa -> bloqueia dizendo qual, sem registro nem claude-comprimido
+for s in $SKILLS_TRAVA; do
+  cenario; com_skills; rm -r "$FAKE_SP_FONTE/skills/$s"; export FAKE_SP_VERSAO=7.1.0; rodar instalar_superpowers_pxpipe
+  if [ "$RC" != 0 ] && grep -qF "Superpowers nova 7.1.0 sem a skill $s" "$T/out" && [ ! -e "$T/$SPAPROV" ] \
+     && [ ! -e "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ]; then ok "sp_nova_sem_skill_$s"
+  else falha "sp_nova_sem_skill_$s" "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
+done
+
+# --- sp_aprovada_arvore_diferente: 7.1.0 já aprovada com outra árvore -> bloqueia (mesma versão, conteúdo diferente)
+cenario; com_skills; export FAKE_SP_VERSAO=7.1.0; mkdir -p "$T/raiz/var/lib/balcao"
+printf '7.1.0\t%s\n' "$(printf c%.0s {1..64})" > "$T/$SPAPROV"; ANTES=$(cat "$T/$SPAPROV"); rodar instalar_superpowers_pxpipe
+if [ "$RC" != 0 ] && grep -q "Superpowers 7.1.0 já aprovada com outra árvore" "$T/out" && [ "$(cat "$T/$SPAPROV")" = "$ANTES" ] \
+   && [ ! -e "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ]; then ok sp_aprovada_arvore_diferente
+else falha sp_aprovada_arvore_diferente "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
+
+# --- sp_nova_troca_aprovada_antiga: registro de outra versão (7.0.9) -> confere e grava a nova por cima
+cenario; com_skills; export FAKE_SP_VERSAO=7.1.0; mkdir -p "$T/raiz/var/lib/balcao"
+printf '7.0.9\t%s\n' "$(printf c%.0s {1..64})" > "$T/$SPAPROV"; INODE=$(stat -c %i "$T/$SPAPROV")
+rodar instalar_superpowers_pxpipe; A=$(arvore_instalada)
+# troca atômica (tmp+mv): o registro novo é outro inode, nunca o antigo reescrito no lugar; não sobra .tmp
+if [ "$RC" = 0 ] && [ "$(cat "$T/$SPAPROV")" = "$(printf '7.1.0\t%s' "$A")" ] && grep -q "aprovada sozinha" "$T/out" \
+   && [ "$(stat -c %i "$T/$SPAPROV")" != "$INODE" ] && [ "$(ls -A "$T/raiz/var/lib/balcao")" = superpowers.aprovada ]; then ok sp_nova_troca_aprovada_antiga
+else falha sp_nova_troca_aprovada_antiga "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
+
+# --- sp_aprovada_link: o registro é link simbólico -> bloqueia sem seguir o link
+cenario; com_skills; export FAKE_SP_VERSAO=7.1.0; mkdir -p "$T/raiz/var/lib/balcao"; printf '7.0.9\tx\n' > "$T/alvo"
+ln -s "$T/alvo" "$T/$SPAPROV"; rodar instalar_superpowers_pxpipe
+if [ "$RC" != 0 ] && grep -q "superpowers.aprovada não é arquivo comum" "$T/out" && [ "$(cat "$T/alvo")" = "$(printf '7.0.9\tx')" ] \
+   && [ -L "$T/$SPAPROV" ]; then ok sp_aprovada_link
+else falha sp_aprovada_link "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
 
 # --- plugin_nao_instala: o claude plugin install falha -> bloqueia
 cenario; export FAKE_SEM_PLUGIN=1; rodar instalar_superpowers_pxpipe

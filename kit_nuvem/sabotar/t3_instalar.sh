@@ -156,6 +156,10 @@ muta exclude_seguro "não confere se o info/exclude resolvido fica dentro de .gi
   'case "$e" in "$real_g"/*) ;; *)' 'case "$e" in *) ;; "$real_g"/*)'
 muta inbox "instalação não chama ligar_inbox (passo 9b some)" \
   'ligar_inbox || falha "ligar_inbox (/root/.claude/settings.json)"' 'true'
+muta orientacao "instalação não grava a orientação do agente (passo 10b some)" \
+  'install -o root -g root -m 0644 "$KIT_NUVEM/orientacao.md" "$CC/CLAUDE.md" || falha "gravar $CC/CLAUDE.md"' 'true'
+muta orientacao "orientação gravada com permissão errada (0666)" \
+  'install -o root -g root -m 0644 "$KIT_NUVEM/orientacao.md"' 'install -o root -g root -m 0666 "$KIT_NUVEM/orientacao.md"'
 
 echo "sabotagens t3_instalar: $mordidas/$total mordidas"
 [ "$problemas" = 0 ]

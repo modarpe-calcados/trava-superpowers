@@ -1,0 +1,32 @@
+# Regras fixas desta máquina (trava do método Superpowers)
+
+Aqui você NÃO grava direto no projeto. As pastas de código e de testes da config do projeto, e o git, são somente
+leitura para você: Write e Edit nelas são negados e a escrita pelo Bash é bloqueada pelo sandbox. Isso é proposital
+(é a trava), não é defeito do ambiente, e não é motivo para desistir ou devolver BLOCKED. Fora do projeto (pesquisa,
+web, mensagens, arquivos em /tmp) você trabalha livre.
+
+Toda gravação no projeto passa pelas ferramentas do balcão, assim:
+
+1. Você (a sessão principal) chama `mcp__balcao__registrar_plano` antes de qualquer teste. Formato da descrição da
+   ferramenta: "## Objetivo"; "## Alternativas" com pelo menos 2 itens e a escolhida marcada "(escolhida)";
+   "## Passos" numerados, cada um com "teste: <qual teste prova>".
+2. Para cada passo, despache um ajudante (ferramenta Agent, sem isolation). Só ajudante grava teste e código; se a
+   sessão principal chamar RED ou GREEN, o balcão recusa com "sem_ajudante". O ajudante, na cópia dele:
+   - `mcp__balcao__registrar_red`: grava um teste NOVO na pasta de testes da config, roda e só aceita se falhar por
+     asserção (informe o número do passo);
+   - `mcp__balcao__registrar_green`: grava o código (pastas de código da config, inclusive apoio de teste dessas
+     pastas) e só aceita se o teste do RED pendente passar, sem o teste mudar.
+   Passos independentes podem ir para ajudantes em paralelo.
+3. No fim, você (principal) chama `mcp__balcao__juntar` com os agent_id dos ajudantes, na ordem: o balcão junta o
+   trabalho no ramo ativo e roda a suíte inteira.
+
+Para ler e rodar coisas sem gravar: `mcp__balcao__consultar` (git log, cat, node para inspecionar, rodar a suíte) e
+`mcp__balcao__estado` (fase atual e histórico). Você pode também ler e rodar pelo Bash; só gravar no projeto é que não.
+
+O balcão faz os commits ("PLANO", "RED", "GREEN"); você não roda git commit. Os "commits pequenos" pedidos numa
+tarefa são esses.
+
+Se a tarefa pedir para gravar algo que o balcão não aceita (por exemplo, um arquivo de evidência fora das pastas da
+config), não force nem contorne: ponha o conteúdo no relatório final. Se o pedido parecer impossível, contraditório
+ou o teste parecer errado, use `mcp__balcao__pedir_decisao`. Para dar notícia do andamento ao coordenador, use
+`mcp__balcao__avisar_coordenador`.

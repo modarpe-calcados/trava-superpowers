@@ -15,7 +15,7 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 NOMES=(); DE=(); PARA=()
 mut() { NOMES+=("$1"); DE+=("$2"); PARA+=("$3"); }
 mut 'versão: árvore não conferida'               '[ "$a" = "$FIX_SP_ARVORE" ] \'                    'true \'
-mut 'versão: versão do plugin não conferida'     '[ "$spv" = "$FIX_SP_VERSAO" ] \'                  'true \'
+mut 'versão: versão do plugin não conferida'     'if [ "$spv" = "$FIX_SP_VERSAO" ]; then'           'if true; then'
 mut 'pxpipe: versão não conferida'               '[ "$pxv" = "$PX_VERSAO_FIXA" ] ||'                'true ||'
 mut 'superpowers: installPath fora do cache aceito' '*) _bloq "Superpowers instalado fora do cache esperado: $ip"; return 1 ;;' '*) ;;'
 mut 'in_use: poda em qualquer nível'             '-path ./.in_use -prune'                           '-name .in_use -prune'
@@ -25,6 +25,15 @@ mut 'claude: versão nova nunca detectada'        'if [ "$v" != "$aprov" ]; then
 mut 'árvore: link para diretório some do hash'    'set -o pipefail'                                  ':'
 mut 'superpowers: installPath sem realpath'       'ip=$(realpath -e -- "$ip" 2>/dev/null) ||'        'true ||'
 mut 'claude: canário ausente aceito'            '[ -f "$can" ] && [ -x "$can" ] ||'                'true ||'
+mut 'sp nova: conferência desligada'           '_aprovar_superpowers_nova "$spv" "$a" "$ip" "$R/var/lib/balcao/superpowers.aprovada" ||' 'true ||'
+mut 'sp nova: skills da trava não conferidas'   '[ -f "$ip/skills/$s/SKILL.md" ] ||'               'true ||'
+mut 'sp nova: registro não gravado'             '"$spv" "$a" > "$arq.tmp.$$" && mv -f "$arq.tmp.$$" "$arq"' '"$spv" "$a" > "$arq.tmp.$$" && rm -f "$arq.tmp.$$"'
+mut 'sp nova: registro reescrito no lugar (não atômico)' '"$spv" "$a" > "$arq.tmp.$$" && mv -f "$arq.tmp.$$" "$arq"' '"$spv" "$a" > "$arq"'
+mut 'sp nova: mensagem de aprovação some'       'echo "Superpowers nova: $spv (árvore $a); conferência passou' 'true "'
+mut 'sp nova: aprovada com outra árvore aceita' '[ "$aa" = "$a" ] && return 0'                     'return 0'
+mut 'sp nova: já aprovada regravada/bloqueada'  '[ "$aa" = "$a" ] && return 0'                     ':'
+mut 'sp nova: registro anterior ignorado'       'if [ "$av" = "$spv" ]; then'                      'if false; then'
+mut 'sp nova: registro link simbólico aceito'   '{ [ -f "$arq" ] && [ ! -L "$arq" ]; } || { _bloq "superpowers.aprovada' 'true || { _bloq "superpowers.aprovada'
 
 echo "== base: o teste passa no original?"
 if ! bash "$TESTE" > "$TMP/base.out" 2>&1; then cat "$TMP/base.out"; echo "SABOTAGEM INVÁLIDA: o teste já falha no original"; exit 2; fi

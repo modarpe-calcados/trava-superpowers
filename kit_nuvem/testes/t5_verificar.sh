@@ -140,6 +140,21 @@ cenario; bwrap_falso root; roda; confere_quebra sandbox_deixa_escrever_srv "sand
 if ls "$R/srv/balcao-ocultos/fx/.sonda_sb" >/dev/null 2>&1; then falha sandbox_deixa_escrever_srv "sonda deixou .sonda_sb em /srv"; fi
 cenario; bwrap_falso mente; roda; confere_quebra sandbox_escreve_srv_e_diz_ok "deixa escrever em /srv"
 cenario; echo mexido >> "$SP_DIR/skills/brainstorming/SKILL.md"; roda; confere_quebra superpowers_fora_da_arvore "Superpowers"
+# Superpowers nova aprovada sozinha pelo instalar_versao.sh (Tarefa 6): vale se (versão, árvore) == superpowers.aprovada
+sp_nova() { # o instalado vira 7.1.0 (plugin.json e installed_plugins.json)
+  printf '{"name":"superpowers","version":"7.1.0"}\n' > "$SP_DIR/.claude-plugin/plugin.json"
+  printf '{"version":2,"plugins":{"superpowers@superpowers-marketplace":[{"scope":"user","installPath":"%s","version":"7.1.0"}]}}\n' \
+    "$SP_DIR" > "$R/root/.claude/plugins/installed_plugins.json"
+}
+SP_REG=var/lib/balcao/superpowers.aprovada
+cenario; sp_nova; printf '7.1.0\t%s\n' "$(arvore_ref "$SP_DIR")" > "$R/$SP_REG"; roda
+if [ "$RC" -ne 0 ]; then falha sp_nova_igual_ao_registro "rc=$RC: $(printf '%s\n' "$SAIDA" | tail -3 | tr '\n' ' ')"
+elif ! grep -qx "arvore_sha256=$(arvore_ref "$SP_DIR")" "$OK_ARQ"; then falha sp_nova_igual_ao_registro "arvore_sha256 errado no instalacao.ok"
+else ok sp_nova_igual_ao_registro; fi
+cenario; sp_nova; printf '7.1.0\t%s\n' "$(printf c%.0s {1..64})" > "$R/$SP_REG"; roda; confere_quebra sp_nova_arvore_diferente_do_registro "Superpowers"
+cenario; sp_nova; printf '7.2.0\t%s\n' "$(arvore_ref "$SP_DIR")" > "$R/$SP_REG"; roda; confere_quebra sp_nova_versao_diferente_do_registro "Superpowers"
+cenario; sp_nova; roda; confere_quebra sp_nova_sem_registro "Superpowers"
+cenario; sp_nova; printf '7.1.0\t%s\n' "$(arvore_ref "$SP_DIR")" > "$T/reg"; ln -s "$T/reg" "$R/$SP_REG"; roda; confere_quebra sp_registro_link "Superpowers"
 cenario; rm -f "$R/root/.claude/settings.json"; roda; confere_quebra inbox_sem_settings "crossSessionInbound"
 cenario; printf '{"crossSessionInbound":"deny"}\n' > "$R/root/.claude/settings.json"; roda; confere_quebra inbox_valor_errado "crossSessionInbound"
 cenario; printf '{"crossSessionInbound":"accept"\n' > "$R/root/.claude/settings.json"; roda; confere_quebra inbox_json_invalido "crossSessionInbound"

@@ -115,8 +115,23 @@ while' \
   'done < <(cd "$KIT/tools" && find . -maxdepth 1 -type f -printf '"'"'%P\0'"'"')
 while'
 mut "verificar: Superpowers fora da árvore aceito" superpowers_fora_da_arvore \
-  '[ "$SP_ARV" = "$FIX_SP_ARVORE" ] || falha' \
-  'true || falha'
+  'if [ "$SP_V" = "$FIX_SP_VERSAO" ] && [ "$SP_ARV" = "$FIX_SP_ARVORE" ]; then' \
+  'if [ "$SP_V" = "$FIX_SP_VERSAO" ]; then'
+mut "verificar: registro do Superpowers ignorado (nova aprovada recusada)" sp_nova_igual_ao_registro \
+  'IFS=$'"'"'\t'"'"' read -r SP_RV SP_RA < "$SP_REG"; fi' \
+  ':; fi'
+mut "verificar: árvore do registro não comparada" sp_nova_arvore_diferente_do_registro \
+  'elif [ "$SP_V" = "$SP_RV" ] && [ "$SP_ARV" = "$SP_RA" ]; then' \
+  'elif [ "$SP_V" = "$SP_RV" ]; then'
+mut "verificar: versão do registro não comparada" sp_nova_versao_diferente_do_registro \
+  'elif [ "$SP_V" = "$SP_RV" ] && [ "$SP_ARV" = "$SP_RA" ]; then' \
+  'elif [ "$SP_ARV" = "$SP_RA" ]; then'
+mut "verificar: Superpowers nova aceita sem registro" sp_nova_sem_registro \
+  'elif [ "$SP_V" = "$SP_RV" ] && [ "$SP_ARV" = "$SP_RA" ]; then' \
+  'elif true; then'
+mut "verificar: registro link simbólico aceito" sp_registro_link \
+  'if [ -f "$SP_REG" ] && [ ! -L "$SP_REG" ]; then' \
+  'if [ -f "$SP_REG" ]; then'
 mut "verificar: canário troca o managed" canario_ok \
   '  sonda "$KIT/tools"
   exit 0' \
@@ -129,5 +144,9 @@ mut "verificar: inbox sempre ok (não confere crossSessionInbound)" inbox_valor_
 mut "verificar: inbox aceita settings.json ausente ou inválido" inbox_sem_settings \
   '"$H/.claude/settings.json" 2>/dev/null) || falha "crossSessionInbound:' \
   '"$H/.claude/settings.json" 2>/dev/null) || v=accept || falha "crossSessionInbound:'
+mut "sonda: fixture depende do assinador de commit da máquina" sonda_sem_assinador \
+  "'-c', 'commit.gpgsign=false', " \
+  "" \
+  sonda_balcao.mjs
 echo "sabotagens t5: $mortas/$total morderam (problemas=$problemas)"
 [ "$mortas" = "$total" ] && [ "$problemas" = 0 ]

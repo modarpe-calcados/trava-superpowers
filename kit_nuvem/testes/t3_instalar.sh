@@ -205,6 +205,16 @@ if [ "$obtido" != "$esperado" ]; then falhou managed_mcp "obtido '$obtido'"
 elif [ "$(stat -c '%U %a' "$M")" != "root 644" ]; then falhou managed_mcp "não é root 644"
 else ok managed_mcp; fi
 
+# orientacao: a memória gerenciada /etc/claude-code/CLAUDE.md (root 644) diz ao agente que toda gravação passa pelo
+# balcão; sem ela o agente trata a escrita negada como defeito (achado da E35 na caixa do PC, 13/12)
+O_MD="$R/etc/claude-code/CLAUDE.md"
+if [ ! -f "$O_MD" ] || [ -L "$O_MD" ]; then falhou orientacao "sem /etc/claude-code/CLAUDE.md"
+elif [ "$(stat -c '%U %a' "$O_MD")" != "root 644" ]; then falhou orientacao "não é root 644"
+elif ! cmp -s "$O_MD" "$KIT/kit_nuvem/orientacao.md"; then falhou orientacao "difere de kit_nuvem/orientacao.md"
+elif ! grep -q 'mcp__balcao__registrar_red' "$O_MD" || ! grep -q 'mcp__balcao__registrar_green' "$O_MD"; then falhou orientacao "não cita o RED/GREEN do balcão"
+elif ! grep -q 'mcp__balcao__juntar' "$O_MD" || ! grep -qi 'ajudante' "$O_MD"; then falhou orientacao "não diz que RED/GREEN são dos ajudantes e que o principal junta (sem_ajudante)"
+else ok orientacao; fi
+
 # servidor_real: sobe o balcão INSTALADO (node <clone>/tools/balcao.js --projeto <nome>, como root, por stdio),
 # chama consultar e estado. As raízes falsas entram pelo env BALCAO_*, que o balcao.js só aceita com a marca de
 # teste balcao.modo-teste.json ao lado dele (posta aqui e tirada logo depois). A raiz do projeto é a pasta acima do

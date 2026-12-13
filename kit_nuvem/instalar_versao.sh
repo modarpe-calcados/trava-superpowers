@@ -83,6 +83,28 @@ exec pxpipe warp -- claude "${extra[@]}" "$@"
 EOF
 }
 
+# Superpowers numa versão que não é a fixada (decisão do Ewerton, 13/12/2026, mesma regra do conferir_claude_versao):
+# já aprovada com a mesma árvore -> ok sem regravar; mesma versão aprovada com outra árvore -> bloqueia;
+# senão confere que as skills que a trava usa existem e grava "<versao>\t<arvore>" em superpowers.aprovada.
+_aprovar_superpowers_nova() {
+  local spv=$1 a=$2 ip=$3 arq=$4 av aa s
+  if [ -e "$arq" ] || [ -L "$arq" ]; then
+    { [ -f "$arq" ] && [ ! -L "$arq" ]; } || { _bloq "superpowers.aprovada não é arquivo comum: $arq"; return 1; }
+    IFS=$'\t' read -r av aa < "$arq"
+    if [ "$av" = "$spv" ]; then
+      [ "$aa" = "$a" ] && return 0
+      _bloq "versão: Superpowers $spv já aprovada com outra árvore ($aa; instalável $a): mesma versão, conteúdo diferente"
+      return 1
+    fi
+  fi
+  for s in test-driven-development systematic-debugging receiving-code-review requesting-code-review verification-before-completion; do
+    [ -f "$ip/skills/$s/SKILL.md" ] || { _bloq "Superpowers nova $spv sem a skill $s; não instalei o claude-comprimido"; return 1; }
+  done
+  install -d "$(dirname "$arq")" && printf '%s\t%s\n' "$spv" "$a" > "$arq.tmp.$$" && mv -f "$arq.tmp.$$" "$arq" \
+    || { rm -f "$arq.tmp.$$"; _bloq "não gravei a Superpowers aprovada em $arq"; return 1; }
+  echo "Superpowers nova: $spv (árvore $a); conferência passou; aprovada sozinha (decisão do Ewerton)"
+}
+
 instalar_superpowers_pxpipe() {
   local R=${TRAVA_RAIZ_TESTE:-}
   _conferir_falsos CLAUDE_BIN NPM_BIN || return 1
@@ -115,10 +137,14 @@ process.stdout.write(e[0].installPath+"\t"+String(pj.version));' "$H/.claude/plu
   cache=$(realpath -m -- "$cache")/
   case "$ip" in "$cache"*) ;; *) _bloq "Superpowers instalado fora do cache esperado: $ip"; return 1 ;; esac
   a=$(arvore_superpowers "$ip") || { _bloq "versão: árvore do Superpowers não conferida (ilegível em $ip)"; return 1; }
-  [ "$spv" = "$FIX_SP_VERSAO" ] \
-    || { _bloq "versão: Superpowers instalável é $spv (árvore $a), fixado $FIX_SP_VERSAO; não instalei o claude-comprimido"; return 1; }
-  [ "$a" = "$FIX_SP_ARVORE" ] \
-    || { _bloq "versão: árvore do Superpowers não conferida ($ip: $a; fixado $FIX_SP_ARVORE)"; return 1; }
+  # versão fixada: tem de estar na árvore fixada (mesma versão com conteúdo diferente = adulteração);
+  # versão nova (o marketplace aponta para a ponta do obra/superpowers): conferência sozinha, sem chamar ninguém
+  if [ "$spv" = "$FIX_SP_VERSAO" ]; then
+    [ "$a" = "$FIX_SP_ARVORE" ] \
+      || { _bloq "versão: árvore do Superpowers não conferida ($ip: $a; fixado $FIX_SP_ARVORE)"; return 1; }
+  else
+    _aprovar_superpowers_nova "$spv" "$a" "$ip" "$R/var/lib/balcao/superpowers.aprovada" || return 1
+  fi
 
   # 3. atalho claude-comprimido, só depois de tudo conferido
   install -d "$R/usr/local/bin" || { _bloq "não criei $R/usr/local/bin"; return 1; }

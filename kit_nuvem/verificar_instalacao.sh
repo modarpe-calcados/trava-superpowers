@@ -7,7 +7,8 @@
 #   4. bwrap e socat em /usr/bin (a sandbox do Bash precisa dos dois) e sonda funcional do bwrap: com / somente-leitura
 #      e /tmp gravável ele escreve em /tmp e NÃO escreve em /srv/balcao-ocultos/<projeto> (nada fica em /srv);
 #      a sandbox pelo Claude de verdade continua no roteiro da Tarefa 9, "só na nuvem";
-#   5. Superpowers instalado na árvore fixada (versão e arvore_sha256 do versao_fixada.json do kit_pc);
+#   5. Superpowers instalado na árvore fixada (versão e arvore_sha256 do versao_fixada.json do kit_pc) ou na nova
+#      aprovada sozinha pelo instalar_versao.sh (/var/lib/balcao/superpowers.aprovada, arquivo comum);
 #  5b. crossSessionInbound "accept" em <HOME_ALVO>/.claude/settings.json (mensagens entre sessões; passo 9b);
 #   6. managed-mcp.json: root, sem escrita de grupo/outros; command = este node; args = [<clone>/tools/balcao.js,
 #      --projeto, <nome>]; <clone>/tools idêntico ao tools/ do kit (decisão (b): o balcão roda do clone);
@@ -153,7 +154,7 @@ rm -f "$SB_TMP" "$SB_SRV"
 [ "$srv_sb" -ne 0 ] || falha "sandbox: bwrap deixa escrever em /srv/balcao-ocultos/$NOME"
 linha "bwrap e socat presentes; sandbox nega escrita em /srv: ok"
 
-# ---------- 5. Superpowers na árvore fixada ----------
+# ---------- 5. Superpowers na árvore fixada (ou na aprovada sozinha) ----------
 _ler_fixado 2>/dev/null || falha "versao_fixada.json ilegível (${VERSAO_FIXADA:-VERSAO_FIXADA não definido})"
 H=$R${HOME_ALVO:-/root}
 l=$("$NODE" -e '
@@ -167,9 +168,16 @@ SP_DIR=$(realpath -e -- "$SP_DIR" 2>/dev/null) || falha "Superpowers: caminho in
 case "$SP_DIR" in "$(realpath -m -- "$H/.claude/plugins/cache/superpowers-marketplace/superpowers")"/*) ;;
   *) falha "Superpowers instalado fora do cache esperado: $SP_DIR" ;; esac
 SP_ARV=$(arvore_superpowers "$SP_DIR") || falha "Superpowers: árvore ilegível em $SP_DIR"
-[ "$SP_V" = "$FIX_SP_VERSAO" ] || falha "Superpowers instalado é $SP_V, fixado $FIX_SP_VERSAO"
-[ "$SP_ARV" = "$FIX_SP_ARVORE" ] || falha "Superpowers fora da árvore fixada ($SP_ARV; fixado $FIX_SP_ARVORE)"
-linha "Superpowers $SP_V na árvore fixada: ok"
+# vale a fixada ou a nova aprovada sozinha pelo instalar_versao.sh (superpowers.aprovada: "<versao>\t<arvore>", arquivo comum)
+SP_REG=$R/var/lib/balcao/superpowers.aprovada; SP_RV=; SP_RA=
+if [ -f "$SP_REG" ] && [ ! -L "$SP_REG" ]; then IFS=$'\t' read -r SP_RV SP_RA < "$SP_REG"; fi
+if [ "$SP_V" = "$FIX_SP_VERSAO" ] && [ "$SP_ARV" = "$FIX_SP_ARVORE" ]; then
+  linha "Superpowers $SP_V na árvore fixada: ok"
+elif [ "$SP_V" = "$SP_RV" ] && [ "$SP_ARV" = "$SP_RA" ]; then
+  linha "Superpowers $SP_V na árvore aprovada sozinha (superpowers.aprovada): ok"
+else
+  falha "Superpowers instalado é $SP_V ($SP_ARV); fixado $FIX_SP_VERSAO ($FIX_SP_ARVORE), aprovado ${SP_RV:-nenhum} (${SP_RA:-})"
+fi
 
 # ---------- 5b. inbox: crossSessionInbound "accept" nas configurações do root (passo 9b do instalar_nuvem.sh) ----------
 v=$("$NODE" -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).crossSessionInbound))' \
