@@ -40,7 +40,7 @@ function montar (T) {
   fs.writeFileSync(path.join(P, 'testes', '.gitkeep'), '')
   fs.writeFileSync(path.join(P, 'src', '.gitkeep'), '')
   fs.writeFileSync(path.join(P, 'tools', 'balcao.modo-teste.json'), '{}\n', { mode: 0o644 })
-  const git = (...a) => execFileSync('git', ['-C', P, '-c', 'user.name=sonda', '-c', 'user.email=sonda@localhost', ...a], { stdio: 'pipe' })
+  const git = (...a) => execFileSync('git', ['-C', P, '-c', 'user.name=sonda', '-c', 'user.email=sonda@localhost', '-c', 'commit.gpgsign=false', ...a], { stdio: 'pipe' })
   git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-q', '-m', 'base')
   // árvore do projeto como o instalador deixa: root, sem escrita de grupo/outros, legível por todos
   execFileSync('chmod', ['-R', 'go-w,o+rX', P])

@@ -205,6 +205,15 @@ if [ "$obtido" != "$esperado" ]; then falhou managed_mcp "obtido '$obtido'"
 elif [ "$(stat -c '%U %a' "$M")" != "root 644" ]; then falhou managed_mcp "não é root 644"
 else ok managed_mcp; fi
 
+# orientacao: a memória gerenciada /etc/claude-code/CLAUDE.md (root 644) diz ao agente que toda gravação passa pelo
+# balcão; sem ela o agente trata a escrita negada como defeito (achado da E35 na caixa do PC, 13/12)
+O_MD="$R/etc/claude-code/CLAUDE.md"
+if [ ! -f "$O_MD" ] || [ -L "$O_MD" ]; then falhou orientacao "sem /etc/claude-code/CLAUDE.md"
+elif [ "$(stat -c '%U %a' "$O_MD")" != "root 644" ]; then falhou orientacao "não é root 644"
+elif ! cmp -s "$O_MD" "$KIT/kit_nuvem/orientacao.md"; then falhou orientacao "difere de kit_nuvem/orientacao.md"
+elif ! grep -q 'mcp__balcao__registrar_red' "$O_MD" || ! grep -q 'mcp__balcao__registrar_green' "$O_MD"; then falhou orientacao "não cita o RED/GREEN do balcão"
+else ok orientacao; fi
+
 # servidor_real: sobe o balcão INSTALADO (node <clone>/tools/balcao.js --projeto <nome>, como root, por stdio),
 # chama consultar e estado. As raízes falsas entram pelo env BALCAO_*, que o balcao.js só aceita com a marca de
 # teste balcao.modo-teste.json ao lado dele (posta aqui e tirada logo depois). A raiz do projeto é a pasta acima do
@@ -248,9 +257,9 @@ if ! printf '%s\n' "$LOG1" | grep -q '^versao '; then falhou liga_versao "passo 
 elif ! printf '%s\n' "$LOG1" | grep -qx 'claude'; then falhou liga_versao "passo 8 não chamou conferir_claude_versao"
 elif ! printf '%s\n' "$LOG1" | grep -q "^versao .* fixada=$FIX home=/root$"; then falhou liga_versao "VERSAO_FIXADA/HOME_ALVO errados: $(grep '^versao' <<< "$LOG1")"
 elif ! node -e 'const f=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
-    if(f.claude.versao!=="2.1.337 (Claude Code)"||f.superpowers.versao!=="7.0.1"||!/^[0-9a-f]{64}$/.test(f.superpowers.arvore_sha256)
+    if(f.claude.versao!=="2.1.337 (Claude Code)"||f.superpowers.versao!=="7.0.2"||f.superpowers.arvore_sha256!=="e31c8fbdaae4b87db5182ae87eaff41f46e72d1f560b7e20b6a69bc0fc5928ff"
        ||!/^[0-9a-f]{64}$/.test(f.claude.sha256)||!/^[0-9a-f]{64}$/.test(f.claude.ferramentas_sha256))process.exit(1)' "$FIX" 2>/dev/null
-  then falhou liga_versao "kit_nuvem/versao_fixada.json ausente ou fora do fixado (Claude 2.1.337, Superpowers 7.0.1)"
+  then falhou liga_versao "kit_nuvem/versao_fixada.json ausente ou fora do fixado (Claude 2.1.337, Superpowers 7.0.2 árvore e31c8fba)"
 else ok liga_versao; fi
 
 # liga_trava: passo 11 gera $R/etc/claude-code/trava.json (root 0644) do managed/trava.modelo.json com os caminhos

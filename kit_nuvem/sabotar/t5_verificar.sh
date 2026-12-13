@@ -129,5 +129,9 @@ mut "verificar: inbox sempre ok (não confere crossSessionInbound)" inbox_valor_
 mut "verificar: inbox aceita settings.json ausente ou inválido" inbox_sem_settings \
   '"$H/.claude/settings.json" 2>/dev/null) || falha "crossSessionInbound:' \
   '"$H/.claude/settings.json" 2>/dev/null) || v=accept || falha "crossSessionInbound:'
+mut "sonda: fixture depende do assinador de commit da máquina" sonda_sem_assinador \
+  "'-c', 'commit.gpgsign=false', " \
+  "" \
+  sonda_balcao.mjs
 echo "sabotagens t5: $mortas/$total morderam (problemas=$problemas)"
 [ "$mortas" = "$total" ] && [ "$problemas" = 0 ]

@@ -220,6 +220,8 @@ principal() {
   if [ -n "$RAIZ" ]; then
     echo "pacotes: não instalados com raiz falsa (só na nuvem, Tarefa 9)"
   else
+    # máquina nova da nuvem nasce sem a lista de pacotes: sem o update o apt não acha nada (Tarefa 9, 13/12)
+    DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null || falha "apt-get update"
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q bubblewrap socat >/dev/null || falha "apt-get install bubblewrap socat"
   fi
   local NODE; NODE=$(readlink -f "$(command -v node)") || falha "node não encontrado"
@@ -352,6 +354,10 @@ principal() {
     "$CC/.managed-mcp.json.novo" "$NODE" "${PROJ#"$RAIZ"}" "$NOME" || falha "gerar managed-mcp"
   chown root:root "$CC/.managed-mcp.json.novo" && chmod 0644 "$CC/.managed-mcp.json.novo" \
     && mv -f "$CC/.managed-mcp.json.novo" "$CC/managed-mcp.json" || falha "gravar managed-mcp"
+
+  # 10b. memória gerenciada: o agente sabe que toda gravação no projeto passa pelo balcão (achado E35, 13/12)
+  passo "10b: orientação do agente (CLAUDE.md gerenciado)"
+  install -o root -g root -m 0644 "$KIT_NUVEM/orientacao.md" "$CC/CLAUDE.md" || falha "gravar $CC/CLAUDE.md"
 
   # 11. trava.json ao lado, sem ativar (Tarefa 4)
   passo "11: trava.json"
