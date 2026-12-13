@@ -220,6 +220,8 @@ principal() {
   if [ -n "$RAIZ" ]; then
     echo "pacotes: não instalados com raiz falsa (só na nuvem, Tarefa 9)"
   else
+    # máquina nova da nuvem nasce sem a lista de pacotes: sem o update o apt não acha nada (Tarefa 9, 13/12)
+    DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null || falha "apt-get update"
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q bubblewrap socat >/dev/null || falha "apt-get install bubblewrap socat"
   fi
   local NODE; NODE=$(readlink -f "$(command -v node)") || falha "node não encontrado"
