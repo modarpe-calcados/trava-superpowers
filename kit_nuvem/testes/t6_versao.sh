@@ -181,5 +181,11 @@ FAKE_SEM_PLUGIN=1 HOME=$VAZIO PATH=$T/soclaude:/usr/bin:/bin "$CC" -p oi > "$T/o
 if [ "$RC" = 3 ] && grep -q "RECUSADO: Superpowers não instalado" "$T/out" && ! grep -q pxpipe "$FAKE_LOG"; then ok comprimido_sem_plugin
 else falha comprimido_sem_plugin "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
 
+# --- canario_executavel: o canário padrão do kit (verificar_instalacao.sh) é executável como sai do git, senão
+# conferir_claude_versao o dá por "ausente" e toda versão nova do Claude bloqueia (achado no ensaio real, 13/12)
+CAN_PADRAO=$(dirname "$INSTALAR_VERSAO")/verificar_instalacao.sh
+if [ -f "$CAN_PADRAO" ] && [ -x "$CAN_PADRAO" ]; then ok canario_executavel
+else falha canario_executavel "kit_nuvem/verificar_instalacao.sh sem bit de execução"; fi
+
 echo "t6_versao: $PASSOU ok, $FALHOU falha(s)"
 [ "$FALHOU" = 0 ]
