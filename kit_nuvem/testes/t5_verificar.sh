@@ -215,6 +215,15 @@ elif ! printf '%s\n' "$SAIDA" | grep -q '^sonda: FALHOU'; then falha sonda_limpa
 elif [ -n "$(ls -A "$T/tmpd")" ]; then falha sonda_limpa_se_montar_quebra "sobrou em TMPDIR: $(ls -A "$T/tmpd" | tr '\n' ' ')"
 else ok sonda_limpa_se_montar_quebra; fi
 
+# sonda com assinatura de commit obrigatória no git do usuário e assinador ausente (a máquina da nuvem tem
+# commit.gpgsign=true no /root/.gitconfig): o repositório-fixture é descartável e não pode depender do assinador
+# (achado no ensaio real, 13/12: "git ... commit -q -m base" falhou e o canário bloqueou a versão nova do Claude)
+cenario; printf '[user]\n\tsigningkey = /nao-existe.pub\n[gpg]\n\tformat = ssh\n[gpg "ssh"]\n\tprogram = /nao-existe-assinador\n[commit]\n\tgpgsign = true\n' > "$T/gitcfg_assina"
+SAIDA=$(GIT_CONFIG_GLOBAL="$T/gitcfg_assina" "$NODE_REAL" "$K/kit_nuvem/sonda_balcao.mjs" "$K/tools" 2>&1); RC=$?
+if printf '%s\n' "$SAIDA" | grep -q 'Command failed: git'; then falha sonda_sem_assinador "$(printf '%s\n' "$SAIDA" | grep -m1 'Command failed')"
+elif [ "$RC" -ne 0 ]; then falha sonda_sem_assinador "rc=$RC: $(printf '%s\n' "$SAIDA" | tail -3 | tr '\n' ' ')"
+else ok sonda_sem_assinador; fi
+
 # ---------- modo canário (CLAUDE_VERSAO_NOVA, chamado pelo instalar_versao.sh): só a sonda; nunca troca nem grava ok;
 # falhou ⇒ apaga o instalacao.ok como qualquer falha ----------
 cenario; rm -f "$OK_ARQ"; rm "$CC/managed-mcp.json"; EXTRA_ENV=(CLAUDE_VERSAO_NOVA="2.2.0 (Claude Code)"); roda
