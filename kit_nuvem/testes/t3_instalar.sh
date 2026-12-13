@@ -248,9 +248,9 @@ if ! printf '%s\n' "$LOG1" | grep -q '^versao '; then falhou liga_versao "passo 
 elif ! printf '%s\n' "$LOG1" | grep -qx 'claude'; then falhou liga_versao "passo 8 não chamou conferir_claude_versao"
 elif ! printf '%s\n' "$LOG1" | grep -q "^versao .* fixada=$FIX home=/root$"; then falhou liga_versao "VERSAO_FIXADA/HOME_ALVO errados: $(grep '^versao' <<< "$LOG1")"
 elif ! node -e 'const f=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
-    if(f.claude.versao!=="2.1.337 (Claude Code)"||f.superpowers.versao!=="7.0.1"||!/^[0-9a-f]{64}$/.test(f.superpowers.arvore_sha256)
+    if(f.claude.versao!=="2.1.337 (Claude Code)"||f.superpowers.versao!=="7.0.2"||f.superpowers.arvore_sha256!=="e31c8fbdaae4b87db5182ae87eaff41f46e72d1f560b7e20b6a69bc0fc5928ff"
        ||!/^[0-9a-f]{64}$/.test(f.claude.sha256)||!/^[0-9a-f]{64}$/.test(f.claude.ferramentas_sha256))process.exit(1)' "$FIX" 2>/dev/null
-  then falhou liga_versao "kit_nuvem/versao_fixada.json ausente ou fora do fixado (Claude 2.1.337, Superpowers 7.0.1)"
+  then falhou liga_versao "kit_nuvem/versao_fixada.json ausente ou fora do fixado (Claude 2.1.337, Superpowers 7.0.2 árvore e31c8fba)"
 else ok liga_versao; fi
 
 # liga_trava: passo 11 gera $R/etc/claude-code/trava.json (root 0644) do managed/trava.modelo.json com os caminhos
