@@ -212,6 +212,7 @@ if [ ! -f "$O_MD" ] || [ -L "$O_MD" ]; then falhou orientacao "sem /etc/claude-c
 elif [ "$(stat -c '%U %a' "$O_MD")" != "root 644" ]; then falhou orientacao "não é root 644"
 elif ! cmp -s "$O_MD" "$KIT/kit_nuvem/orientacao.md"; then falhou orientacao "difere de kit_nuvem/orientacao.md"
 elif ! grep -q 'mcp__balcao__registrar_red' "$O_MD" || ! grep -q 'mcp__balcao__registrar_green' "$O_MD"; then falhou orientacao "não cita o RED/GREEN do balcão"
+elif ! grep -q 'mcp__balcao__juntar' "$O_MD" || ! grep -qi 'ajudante' "$O_MD"; then falhou orientacao "não diz que RED/GREEN são dos ajudantes e que o principal junta (sem_ajudante)"
 else ok orientacao; fi
 
 # servidor_real: sobe o balcão INSTALADO (node <clone>/tools/balcao.js --projeto <nome>, como root, por stdio),
