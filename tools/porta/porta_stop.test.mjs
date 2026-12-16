@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpd } from './tmp_teste.mjs'
+import { raizGerenciada, gravaRoot, skillMd, baseGerenciada, baseSkill } from './gerenciada_teste.mjs'
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url))
 const HOOK = path.join(process.env.PORTA_DIR || AQUI, 'porta_stop.mjs')
@@ -40,8 +41,8 @@ function cenario(principal = [], ajudante = null) {
   return tp
 }
 const entrada = (tp, extra = {}) => ({ session_id: SESSAO, transcript_path: tp, hook_event_name: 'Stop', stop_hook_active: false, ...extra })
-function roda(ent, env = {}) {
-  const r = spawnSync(process.execPath, [HOOK], { input: typeof ent === 'string' ? ent : JSON.stringify(ent), encoding: 'utf8', timeout: 20000,
+function roda(ent, env = {}, args = []) {
+  const r = spawnSync(process.execPath, [HOOK, ...args], { input: typeof ent === 'string' ? ent : JSON.stringify(ent), encoding: 'utf8', timeout: 20000,
     env: { ...process.env, PORTA_STOP_ESTADO: '', PORTA_STOP_LOG: '', ...env } })
   let saida = null
   if (r.stdout.trim()) saida = JSON.parse(r.stdout)
@@ -115,4 +116,41 @@ test('entrada ilegível, sem session_id, transcript de outra sessão ou ilegíve
 test('linha de trabalho sem timestamp bloqueia (falha fechado)', () => {
   const g = green('g1'); delete g[1].timestamp
   assert.equal(roda(entrada(cenario([...g, ...verif('v1')]))).saida.decision, 'block')
+})
+
+// Nome CURTO da Skill (Superpowers como skill gerenciada): só com a gerenciada de root e hash conferido e com a
+// mensagem de diretório base da gerenciada para esse tool_use.
+const CURTO = 'verification-before-completion'
+// verificação curta com a mensagem de base <base> (sem base: sem a mensagem)
+const verifCurto = (id, base, skill = CURTO) => [...verif(id, skill), ...(base ? [baseSkill(id, base, { ...dono(), timestamp: ts() })] : [])]
+
+test('verificação com o nome curto da Skill gerenciada (root, hash certo, base gerenciada) libera', () => {
+  const g = raizGerenciada([CURTO])
+  const r = roda(entrada(cenario([...green('g1'), ...verifCurto('v1', baseGerenciada(g, CURTO))])), {}, ['--raiz-gerenciada', g])
+  assert.ok(liberou(r), JSON.stringify(r))
+})
+
+test('nome curto sem skill gerenciada, com hash diferente ou outro nome curto bloqueia', () => {
+  const vazia = tmpd('gerenciada-vazia-')
+  assert.ok(bloqueou(roda(entrada(cenario([...green('g1'), ...verifCurto('v1', baseGerenciada(vazia, CURTO))])), {}, ['--raiz-gerenciada', vazia])))
+  const r = raizGerenciada([CURTO]); gravaRoot(skillMd(r, CURTO), 'trocado\n')
+  assert.ok(bloqueou(roda(entrada(cenario([...green('g1'), ...verifCurto('v1', baseGerenciada(r, CURTO))])), {}, ['--raiz-gerenciada', r])))
+  const outra = raizGerenciada([CURTO, 'brainstorming'])
+  assert.ok(bloqueou(roda(entrada(cenario([...green('g1'), ...verifCurto('v1', baseGerenciada(outra, 'brainstorming'), 'brainstorming')])), {}, ['--raiz-gerenciada', outra])))
+})
+
+test('nome curto: sem mensagem de base, com base pessoal, de projeto ou de outro tool_use bloqueia', () => {
+  const r = raizGerenciada([CURTO]); const g = ['--raiz-gerenciada', r]
+  const tp = base => cenario([...green('g1'), ...verifCurto('v1', base)])
+  assert.ok(liberou(roda(entrada(tp(baseGerenciada(r, CURTO))), {}, g))) // controle
+  assert.ok(bloqueou(roda(entrada(tp()), {}, g)))
+  assert.ok(bloqueou(roda(entrada(tp('/root/.claude/skills/' + CURTO)), {}, g)))
+  assert.ok(bloqueou(roda(entrada(tp('/srv/projeto/.claude/skills/' + CURTO)), {}, g)))
+  assert.ok(bloqueou(roda(entrada(cenario([...green('g1'), ...verifCurto('v1'), baseSkill('outro', baseGerenciada(r, CURTO), { ...dono(), timestamp: ts() })])), {}, g)))
+})
+
+test('verificação prefixada continua liberando com qualquer raiz, até inválida', () => {
+  const tp = () => cenario([...green('g1'), ...verif('v1')])
+  assert.ok(liberou(roda(entrada(tp()), {}, ['--raiz-gerenciada', tmpd('gerenciada-vazia-')])))
+  assert.ok(liberou(roda(entrada(tp()), {}, ['--raiz-gerenciada', 'relativa'])))
 })

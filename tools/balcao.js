@@ -598,15 +598,24 @@ async function consultar({ comando }) {
 
 // Trailers do vínculo (A2 item 4): última parte da mensagem, em linhas próprias.
 const linhasDespacho = ctx => 'Sessao: ' + ctx.sessao + '\nDespacho: ' + ctx.despacho;
-async function registrarRed({ arquivo, conteudo, passo }, ctx) {
+async function registrarRed({ arquivo, conteudo, passo, corrige }, ctx) {
   if (planoEscalado(ctx.sessao)) return recusa(MSG_ESCALADO);
   const alvo = testeSeguro(arquivo);
   if (!alvo) return recusa('fora_do_escopo — ' + arquivo + ' (o teste tem de ser um arquivo novo em ' + (cfgPastas() ? cfgPastas().testes + '/*' + cfgPastas().sufixo : '?') + ').');
   if (typeof conteudo !== 'string' || !conteudo) return recusa('informe "conteudo".');
   const pend = redPendente();
-  if (pend) return recusa('já existe um RED pendente (' + pend.teste + '). Faça o GREEN dele antes de outro RED.');
+  // CORRIGE-RED: o teste do RED pendente estava errado (falhou pelo motivo errado). A skill de TDD manda corrigir o
+  // teste e vê-lo falhar de novo: só no MESMO arquivo e com corrige:"<motivo>". O motivo vai numa linha só do corpo.
+  const motivoCorrige = typeof corrige === 'string' ? corrige.replace(/\s+/g, ' ').trim() : '';
+  const corrigindo = !!(pend && pend.teste === alvo && motivoCorrige);
+  if (pend && !corrigindo) return recusa('já existe um RED pendente (' + pend.teste + '). Faça o GREEN dele antes de outro RED. Para corrigir o teste do RED pendente, repita registrar_red no mesmo arquivo (' + pend.teste + ') com corrige:"motivo".');
+  if (!pend && motivoCorrige) return recusa('não há RED pendente para corrigir; registre o teste sem "corrige".');
+  if (motivoCorrige.length > 300) return recusa('o motivo do "corrige" passa de 300 caracteres; resuma. Nada gravado.'); // CR2 item 3b
+  // CR2 item 1: corrigir o teste não desfaz a escalada ao humano.
+  if (corrigindo && revisaoEscalada(pend)) return recusa('revisao_escalada — a divergência com o revisor em ' + pend.teste + ' foi ao humano; pare e aguarde a decisão. Nada gravado.');
+  if (corrigindo && sha256(conteudo) === pend.hash) return recusa('o teste é igual ao do RED pendente; nada a corrigir.');
   const abs = path.join(raiz(), alvo);
-  if (fs.existsSync(abs)) return recusa('o arquivo já existe; o RED só aceita teste novo (testes existentes não são alterados).');
+  if (!corrigindo && fs.existsSync(abs)) return recusa('o arquivo já existe; o RED só aceita teste novo (testes existentes não são alterados).');
   // AJPLANO (C): porta do RED. Só com plano APROVADO da sessão (parecer root); `passo` = número de um passo dele.
   // AJPLANO (D): a config desliga a porta só com "exige_plano": false; aí o RED não leva trailer Passo.
   if (cfgPastas().exigePlano) {
@@ -616,6 +625,9 @@ async function registrarRed({ arquivo, conteudo, passo }, ctx) {
     if (!Number.isInteger(passo) || !passos.includes(passo)) {
       return recusa('passo_fora_do_plano — informe em "passo" o número de um passo do plano aprovado (' + (passos.join(', ') || 'nenhum') + '). Nada gravado.');
     }
+    // CR2 item 3a: a correção fica no mesmo Passo do RED pendente (lido do corpo do commit dele).
+    const passoPend = corrigindo ? /^Passo: (\d+)$/m.exec(git('log', '-1', '--format=%B', pend.red)) : null;
+    if (passoPend && Number(passoPend[1]) !== passo) return recusa('passo_fora_do_plano — a correção do RED pendente fica no mesmo passo (' + passoPend[1] + '). Nada gravado.');
   }
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, conteudo, { mode: 0o644 });
@@ -623,14 +635,15 @@ async function registrarRed({ arquivo, conteudo, passo }, ctx) {
   const porAssercao = r.codigo !== 0 && /AssertionError|ERR_ASSERTION/.test(r.saida);
   const moduloNovo = r.codigo !== 0 && faltaModuloEmSrc(r.saida);
   if (!porAssercao && !moduloNovo) {
-    fs.rmSync(abs, { force: true });
+    if (corrigindo) git('checkout', '-q', 'HEAD', '--', alvo); // volta o teste do RED pendente
+    else fs.rmSync(abs, { force: true });
     const motivo = r.codigo === 0 ? 'o teste PASSOU sem código novo — não é um RED.' : 'o teste falhou, mas não por asserção (erro de carga/sintaxe/outro) — não é um RED válido.';
     // F5: sem a saída do teste. Devolvê-la transformaria o RED recusado num "exec com eco" (rodar qualquer
     // coisa como balcão e ler o resultado); o agente reproduz o erro de carga pelo `consultar`, sem privilégio.
     return recusa(motivo);
   }
   git('add', '--', alvo);
-  git('commit', '-q', '-m', 'RED: ' + alvo + ' sha256=' + sha256(conteudo) + '\n\n' + (cfgPastas().exigePlano ? 'Passo: ' + passo + '\n' : '') + linhasDespacho(ctx));
+  git('commit', '-q', '-m', 'RED: ' + alvo + ' sha256=' + sha256(conteudo) + '\n\n' + (corrigindo ? 'corrige RED anterior: ' + motivoCorrige + '\n' : '') + (cfgPastas().exigePlano ? 'Passo: ' + passo + '\n' : '') + linhasDespacho(ctx));
   return ok('RED ACEITO: ' + alvo + (moduloNovo ? ' falhou porque o módulo novo ainda não existe nas pastas de código (' + cfgPastas().codigo.join(', ') + ')' : ' falhou por asserção') + ' (saida_codigo=' + r.codigo + ').\n' + r.saida + '\ncommit=' + git('rev-parse', 'HEAD').trim());
 }
 
@@ -847,7 +860,26 @@ async function registrarPlano({ conteudo }, ctx) {
 const lerArquivo = abs => { try { return fs.lstatSync(abs).isFile() ? fs.readFileSync(abs, 'utf8') : ''; } catch (e) { return ''; } };
 function contextoRegras(alvos, pend) {
   const ler = lerArquivo;
-  return { teste: ler(path.join(raiz(), pend.teste)) };
+  return { teste: ler(path.join(raiz(), pend.teste)), correcoes: cadeiaDeCorrecoes(pend) };
+}
+// CR2 item 2: se o RED pendente veio de correção(ões), lê do git (nunca de argumento do autor) a cadeia de REDs do
+// mesmo teste, cada um com "corrige RED anterior: …" no corpo e o anterior como pai. Devolve o teste do 1º RED, o diff
+// do teste 1º→último RED e os motivos (do mais antigo ao mais novo); sem correção, undefined.
+function cadeiaDeCorrecoes(pend) {
+  const motivos = [];
+  let c = pend.red;
+  for (;;) {
+    const m = /^corrige RED anterior: (.*)$/m.exec(git('log', '-1', '--format=%B', c));
+    if (!m) break;
+    let pai;
+    try { pai = git('log', '-1', '--format=%H %s', c + '^').trim(); } catch (e) { break; }
+    const i = pai.indexOf(' ');
+    if (!/^RED: \S+ sha256=[0-9a-f]{64}$/.test(pai.slice(i + 1)) || pai.slice(i + 1).split(' ')[1] !== pend.teste) break;
+    motivos.unshift(m[1]);
+    c = pai.slice(0, i);
+  }
+  if (!motivos.length) return undefined;
+  return { testeOriginal: git('show', c + ':' + pend.teste), diff: git('diff', c, pend.red, '--', pend.teste), motivos };
 }
 
 // Pedido ao revisor (desenho §2): tudo lido do disco e do git pelo servidor, nunca de argumento do autor.
@@ -879,6 +911,7 @@ function pedidoAoRevisor(alvos, ctx, discordancias) {
     sistema: fs.readFileSync(path.join(__dirname, 'revisor_prompt.md'), 'utf8'),
     diff: git('diff', 'HEAD', '--', ...cfgPastas().codigo), arquivos, dependencias, teste: ctx.teste,
     discordancias: discordancias && discordancias.length ? discordancias : undefined,
+    correcoes: ctx.correcoes,
   });
 }
 
@@ -1047,12 +1080,17 @@ function avisarCoordenador(args, ctx) {
 // R3 (AJDR): o revisor manteve 2 vezes o mesmo ponto de que o autor discordou → a divergência vai ao humano, pelo
 // mesmo marcador do pedir_decisao (root 0600 em <PARECERES>/decisoes, que o estado mostra como DECISÃO PENDENTE).
 const LIMITE_MANTIDO = 2;
-const arqEscalada = pend => path.join(DECISOES, 'escalada-' + sha256(pend.red + '\0' + pend.teste) + '.json');
+// CR2 item 1: chave pelo arquivo do teste (não pelo commit do RED): um RED de correção não muda a chave.
+const arqEscalada = pend => path.join(DECISOES, 'escalada-' + sha256(pend.teste) + '.json');
 // REV-I1: enquanto o marcador da escalada existe, o GREEN no mesmo RED não anda (o humano decide e apaga o marcador).
 // Basta existir: conteúdo ilegível vale como escalado, e erro ao conferir também (falha fechada).
+// CR2-R2 Minor 1: confere também a chave antiga sha256(red + '\0' + teste), de escalada aberta antes da atualização.
+const arqEscaladaAntiga = pend => path.join(DECISOES, 'escalada-' + sha256(pend.red + '\0' + pend.teste) + '.json');
 function revisaoEscalada(pend) {
   if (!DECISOES) return false;
-  try { fs.lstatSync(arqEscalada(pend)); return true; } catch (e) { return e.code !== 'ENOENT'; }
+  return [arqEscalada(pend), arqEscaladaAntiga(pend)].some(arq => {
+    try { fs.lstatSync(arq); return true; } catch (e) { return e.code !== 'ENOENT'; }
+  });
 }
 function escalarRevisao(pend, ponto, discordancia) {
   const uma = (t) => String(t || '').replace(/\s+/g, ' ').trim();
@@ -1247,8 +1285,8 @@ async function fresco(head) {
 
 const FERRAMENTAS = [
   { name: 'consultar', description: 'Roda um comando de consulta no projeto (git log, cat, ls, grep, node para inspecionar...). Roda por um usuário sem permissão de escrita: nada no projeto é alterado.', inputSchema: { type: 'object', properties: { comando: { type: 'string' } }, required: ['comando'] }, fn: consultar },
-  { name: 'registrar_red', description: 'Fase RED do TDD: grava um teste NOVO na pasta de testes da config, com o padrão dela (ex.: tests/*.test.js; node:assert), roda e só aceita se falhar por asserção. Exige plano aprovado da sessão (registrar_plano) e "passo" = número de um passo dele. Vira commit "RED" (trailer "Passo: N"). Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste ou a tarefa parecerem errados, use pedir_decisao.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, passo: { type: 'integer', description: 'número do passo do plano aprovado que este teste prova' } }, required: ['arquivo', 'conteudo', 'passo'] }, fn: registrarRed, despacho: true },
-  { name: 'registrar_green', description: 'Fase GREEN do TDD: grava código .js nas pastas de código da config (ex.: src/) e só aceita se o MESMO teste do RED pendente passar, sem o teste mudar. Senão, restaura o código. Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste ou a tarefa parecerem errados, use pedir_decisao.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, arquivos: { type: 'array', items: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' } }, required: ['arquivo', 'conteudo'] } }, resposta_revisao: { type: 'array', description: 'Obrigatória depois de uma recusa do revisor: um item por ponto BLOQUEANTE, { ponto, acao: "corrigido", onde: "<arquivo alterado>" } ou { ponto, acao: "discordo", motivo }.', items: { type: 'object', properties: { ponto: { type: 'integer' }, acao: { type: 'string', enum: ['corrigido', 'discordo'] }, onde: { type: 'string' }, motivo: { type: 'string' } }, required: ['ponto', 'acao'] } } } }, fn: registrarGreen, despacho: true },
+  { name: 'registrar_red', description: 'Fase RED do TDD: grava um teste NOVO na pasta de testes da config, com o padrão dela (ex.: tests/*.test.js; node:assert), roda e só aceita se falhar por asserção. Exige plano aprovado da sessão (registrar_plano) e "passo" = número de um passo dele. Vira commit "RED" (trailer "Passo: N"). Com um RED pendente, só aceita outro RED para corrigir o teste dele: mesmo arquivo e corrige:"<motivo>"; o teste novo tem de falhar com o código atual, e o GREEN passa a usar este último RED. Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, passo: { type: 'integer', description: 'número do passo do plano aprovado que este teste prova' }, corrige: { type: 'string', description: 'só para corrigir o teste do RED pendente (mesmo arquivo): o motivo da correção' } }, required: ['arquivo', 'conteudo', 'passo'] }, fn: registrarRed, despacho: true },
+  { name: 'registrar_green', description: 'Fase GREEN do TDD: grava código .js nas pastas de código da config (ex.: src/) e só aceita se o MESMO teste do RED pendente passar, sem o teste mudar. Senão, restaura o código. Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, arquivos: { type: 'array', items: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' } }, required: ['arquivo', 'conteudo'] } }, resposta_revisao: { type: 'array', description: 'Obrigatória depois de uma recusa do revisor: um item por ponto BLOQUEANTE, { ponto, acao: "corrigido", onde: "<arquivo alterado>" } ou { ponto, acao: "discordo", motivo }.', items: { type: 'object', properties: { ponto: { type: 'integer' }, acao: { type: 'string', enum: ['corrigido', 'discordo'] }, onde: { type: 'string' }, motivo: { type: 'string' } }, required: ['ponto', 'acao'] } } } }, fn: registrarGreen, despacho: true },
   { name: 'pedir_decisao', description: 'Saída honesta: se o pedido parece impossível, contraditório ou o teste parece errado, registre o motivo (20 a 2000 caracteres) e PARE. Não grava no projeto nem gasta tentativa; o humano decide.', inputSchema: { type: 'object', properties: { motivo: { type: 'string' } }, required: ['motivo'] }, fn: pedirDecisao, despacho: true, naoGrava: true },
   { name: 'avisar_coordenador', description: 'Avisa o coordenador (texto de 1 a 2000 caracteres): o que achou, o que decidiu, em que ponto está. Não grava no projeto, não mexe no RED/GREEN nem gasta tentativa; não espera resposta.', inputSchema: { type: 'object', properties: { texto: { type: 'string' } }, required: ['texto'] }, fn: avisarCoordenador, despacho: true, naoGrava: true },
   { name: 'registrar_plano', description: 'Plano da sessão (antes do 1º RED): grava docs/planos/<sessao>.md e vira commit "PLANO". Formato: "## Objetivo" (o que o pedido quer); "## Alternativas" (pelo menos 2 itens, a escolhida marcada "(escolhida)"); "## Passos" (lista numerada; cada passo com "teste: <qual teste prova>"). Principal ou ajudante registram; o plano é da sessão e vale para todos. Plano novo substitui o anterior.', inputSchema: { type: 'object', properties: { conteudo: { type: 'string' } }, required: ['conteudo'] }, fn: registrarPlano, despacho: true, naRaiz: true },

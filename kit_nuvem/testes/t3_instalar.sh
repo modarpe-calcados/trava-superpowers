@@ -229,6 +229,7 @@ elif ! cmp -s "$O_MD" "$KIT/kit_nuvem/orientacao.md"; then falhou orientacao "di
 elif ! grep -q 'mcp__balcao__registrar_red' "$O_MD" || ! grep -q 'mcp__balcao__registrar_green' "$O_MD"; then falhou orientacao "não cita o RED/GREEN do balcão"
 elif grep -q 'sem_ajudante' "$O_MD" || grep -qi 'só ajudante' "$O_MD"; then falhou orientacao "ainda obriga ajudante (fluxo simples: o principal faz RED/GREEN)"
 elif ! grep -qi 'principal.*RED' "$O_MD" || ! grep -qi 'ajudante.*opcional' "$O_MD"; then falhou orientacao "não diz que o principal pode fazer RED/GREEN e que ajudante é opcional"
+elif ! grep -q 'afrouxar ou remover asserção para caber no código não é correção' "$O_MD"; then falhou orientacao "não diz que afrouxar/remover asserção não é correção" # CR2 item 3d
 else ok orientacao; fi
 
 # servidor_real: sobe o balcão INSTALADO (node <clone>/tools/balcao.js --projeto <nome>, como root, por stdio),

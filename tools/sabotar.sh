@@ -39,6 +39,7 @@ arquivo_de() { # $1 = tipo → caminho relativo à RAIZ em $f; rc 1 se o tipo fo
     runnerq) f=tools/sabotar_runner.sh ;;
     cliente) f=tools/balcao.test.js ;;
     entrt) f=tools/entregar.test.js ;;
+    pask) f=tools/porta/porta_skill_aceita.mjs ;;
     *) return 1 ;;
   esac
 }
@@ -117,6 +118,11 @@ if [ "${1:-}" = "--job" ]; then
   elif [ "$tipo" = entr ] || [ "$tipo" = entrb ] || [ "$tipo" = entrt ]; then node tools/entregar.test.js > "$j/saida" 2>&1
   # A4.1.11: o controle positivo (RED/GREEN reais pelo balcão de teste → --entregar) mora na suíte do balcão.
   elif [ "$tipo" = entrbal ]; then node tools/balcao.test.js > "$j/saida" 2>&1
+  # PORTA-CURTO: nome curto da Skill gerenciada (tools/porta/porta_skill_aceita.mjs); julgam a unidade e as três portas.
+  elif [ "$tipo" = pask ]; then
+    node --test tools/porta/porta_skill_aceita.test.mjs tools/porta/porta.test.mjs tools/porta/porta_agent.test.mjs \
+      tools/porta/porta_stop.test.mjs > "$j/saida" 2>&1; prc=$?
+    [ "$prc" -eq 0 ] || echo "FALHA: tools/porta reprovou (rc=$prc)" >> "$j/saida"; (exit "$prc")
   # AJ-SAB: o próprio motor (julgamento de prazo) e a marca dos helpers; quem julga é tools/sabotar_prazo.sh.
   # rc 0 = a sabotagem sobreviveu; rc ≠ 0 = o teste do motor pegou (ganha uma linha FALHA para o julga ler).
   elif [ "$tipo" = motor ] || [ "$tipo" = motorc ] || [ "$tipo" = prazoj ] || [ "$tipo" = runnerq ]; then
@@ -152,6 +158,7 @@ sabota_entr() { enfileira entr "$@"; }   # A4.1: tools/entregar.js; mordida = en
 sabota_entrb() { enfileira entrb "$@"; }   # (ver abaixo)
 sabota_entrbal() { enfileira entrbal "$@"; }   # A4.1.11: tools/entregar.js julgado pelo controle positivo de balcao.test.js   # A4.1: a cola do --entregar no balcao.js; mordida = entregar.test.js falha
 sabota_cliente() { enfileira cliente "$@"; }   # cliente MCP da suíte (tools/balcao.test.js), julgado pela própria suíte
+sabota_pask() { enfileira pask "$@"; }    # PORTA-CURTO: tools/porta/porta_skill_aceita.mjs, julgado pela unidade + as três portas
 sabota_entrt() { enfileira entrt "$@"; }   # HIGIENE-GIT: helpers git de tools/entregar.test.js, julgados pela própria suíte
 sabota_motor() { enfileira motor "$@"; }   # AJ-SAB: tools/sabotar.sh; mordida = sabotar_prazo.sh falha
 sabota_motorc() { enfileira motorc "$@"; }   # AJ-SAB: tools/sabotar_comum.sh; idem
@@ -162,7 +169,19 @@ sabota "roda como root (sem usuario sem poder)" "'-u', USUARIO, '--', BIN.bash, 
 sabota "item 7: visível sem runuser (GREEN grava prompt/regras do revisor)" "'--kill-child', '--', BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comando]" "s#'--kill-child', '--', BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comando\]#'--kill-child', '--', BIN.bash, '-c', comando]#"
 sabota "RED aceita qualquer falha" "r.codigo !== 0 && /AssertionError|ERR_ASSERTION/.test(r.saida)" "s#r.codigo !== 0 \&\& /AssertionError|ERR_ASSERTION/.test(r.saida)#r.codigo !== 0#"
 sabota "GREEN aceita sem passar" "if (r.codigo !== 0 || hashDepois !== pend.hash) {" "s#if (r.codigo !== 0 || hashDepois !== pend.hash) {#if (hashDepois !== pend.hash) {#"
-sabota "sem bloqueio de RED pendente" "if (pend) return recusa('já existe um RED pendente" "s#if (pend) return recusa('já existe um RED pendente#if (false) return recusa('já existe um RED pendente#"
+sabota "sem bloqueio de RED pendente" "if (pend && !corrigindo) return recusa('já existe um RED pendente" "s#if (pend \&\& !corrigindo) return recusa('já existe um RED pendente#if (false) return recusa('já existe um RED pendente#"
+# CORRIGE-RED: corrigir o teste do RED pendente (mesmo arquivo + corrige:"motivo"); mordida = balcao.test.js falha
+sabota "CORRIGE-RED a: aceita correção de OUTRO arquivo" "const corrigindo = !!(pend && pend.teste === alvo && motivoCorrige);" "s#const corrigindo = !!(pend \&\& pend.teste === alvo \&\& motivoCorrige);#const corrigindo = !!(pend \&\& motivoCorrige);#"
+sabota "CORRIGE-RED b: aceita correção que passa" "const porAssercao = r.codigo !== 0 && /AssertionError" "s#const porAssercao = r.codigo !== 0 \&\& /AssertionError#const porAssercao = corrigindo || r.codigo !== 0 \&\& /AssertionError#"
+sabota "CORRIGE-RED c: aceita sem corrige" "const corrigindo = !!(pend && pend.teste === alvo && motivoCorrige);" "s#const corrigindo = !!(pend \&\& pend.teste === alvo \&\& motivoCorrige);#const corrigindo = !!(pend \&\& pend.teste === alvo);#"
+sabota 'CORRIGE-RED d: GREEN usa o hash do RED velho' '  return m ? { teste: m[1], hash: m[2], red: linha.slice(0, i) } : null;' 's#^  return m ? { teste: m#  if (m) { try { const ant = git("log", "--format=%s", "-1", "HEAD~1").trim().split(" sha256="); if (ant[0] === "RED: " + m[1]) m[2] = ant[1]; } catch (e) {} }\n  return m ? { teste: m#'
+sabota "CORRIGE-RED e: corrige aceito com escalada pendente" "  if (corrigindo && revisaoEscalada(pend)) return recusa(" "s#^  if (corrigindo \&\& revisaoEscalada(pend)) return recusa(#  if (false) return recusa(#"
+sabota "CORRIGE-RED f: pedido do GREEN sem as correções do RED" "    correcoes: ctx.correcoes," "s#^    correcoes: ctx.correcoes,#    correcoes: undefined,#"
+sabota "CORRIGE-RED g: correção troca o Passo do RED pendente" "    if (passoPend && Number(passoPend[1]) !== passo) return recusa(" "s#^    if (passoPend \&\& Number(passoPend\[1\]) !== passo) return recusa(#    if (false) return recusa(#"
+sabota "CORRIGE-RED h: motivo sem limite de tamanho" "  if (motivoCorrige.length > 300) return recusa(" "s#^  if (motivoCorrige.length > 300) return recusa(#  if (false) return recusa(#"
+sabota "CORRIGE-RED i: correção aceita com erro de carga" "const porAssercao = r.codigo !== 0 && /AssertionError|ERR_ASSERTION/.test(r.saida);" "s#const porAssercao = r.codigo !== 0 \&\& /AssertionError|ERR_ASSERTION/.test(r.saida);#const porAssercao = r.codigo !== 0 \&\& (corrigindo || /AssertionError|ERR_ASSERTION/.test(r.saida));#"
+sabota 'CORRIGE-RED j: só uma correção por RED (sem cadeia)' 'const corrigindo = !!(pend && pend.teste === alvo && motivoCorrige);' 's#const corrigindo = !!(pend \&\& pend.teste === alvo \&\& motivoCorrige);#const corrigindo = !!(pend \&\& pend.teste === alvo \&\& motivoCorrige \&\& !/corrige RED anterior/.test(git("log", "-1", "--format=%B")));#'
+sabota "CORRIGE-RED k: marcador de escalada antigo (red + teste) ignorado" "  return [arqEscalada(pend), arqEscaladaAntiga(pend)].some(arq => {" "s#^  return \[arqEscalada(pend), arqEscaladaAntiga(pend)\].some(#  return [arqEscalada(pend)].some(#"
 sabota "GREEN sem RED: guarda removida" "if (!pend) return recusa('não há RED pendente" "s#if (!pend) return recusa('não há RED pendente#if (false) return recusa('não há RED pendente#"
 sabota "GREEN aceita gravar fora de src/" "const alvo = codigoSeguro(item && item.arquivo);" "s#const alvo = codigoSeguro(item \&\& item.arquivo);#const alvo = (item \&\& item.arquivo);#"
 sabota "git sem safe.directory (dubious ownership)" "GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: raiz()" "s#GIT_CONFIG_COUNT: '1'#GIT_CONFIG_COUNT: '0'#"
@@ -588,7 +607,7 @@ sabota "AJPLANO B fora_do_plano_mestre aceito" "if (parecer.resultado === 'fora_
 sabota "AJPLANO B revisor indisponível aceita o plano" "if (parecer.resultado === 'indisponivel') return recusa(" "s#if (parecer.resultado === 'indisponivel') return recusa(#if (false) return recusa(#"
 sabota "AJPLANO B só escala na 3ª reprovação" "if (n >= 2) return escalarPlano" "s#if (n >= 2) return escalarPlano#if (n >= 3) return escalarPlano#"
 sabota "AJPLANO B aprovação não zera as reprovações" "try { fs.unlinkSync(arqPlano(ctx.sessao, '.reprovacoes')); }" "s#try { fs.unlinkSync(arqPlano(ctx.sessao, '.reprovacoes')); }#try { }#"
-sabota "AJPLANO B escalado não bloqueia registrar_red" "async function registrarRed({ arquivo, conteudo, passo }, ctx) {" "/^async function registrarRed(/{n;/planoEscalado/d}"
+sabota "AJPLANO B escalado não bloqueia registrar_red" "async function registrarRed({ arquivo, conteudo, passo, corrige }, ctx) {" "/^async function registrarRed(/{n;/planoEscalado/d}"
 sabota "AJPLANO B escalado não bloqueia registrar_plano" "async function registrarPlano({ conteudo }, ctx) {" "/async function registrarPlano(/{n;/planoEscalado/d}"
 sabota "AJPLANO B escalado não vira pedido de decisão" "gravarRoot(path.join(DECISOES, 'plano-'" "/gravarRoot(path.join(DECISOES, 'plano-'/d"
 sabota "AJPLANO B marcador sem root 0600" "fs.chownSync(tmp, 0, 0); fs.chmodSync(tmp, 0o600);" "s#fs.chownSync(tmp, 0, 0); fs.chmodSync(tmp, 0o600);#fs.chmodSync(tmp, 0o666);#"
@@ -618,8 +637,8 @@ sabota_entr "A4.3-10 pula a revisao final" "|| await conferirRevisaoFinal(deps, 
 sabota_entr "A4.3-10 registro sem parecer_final_sha256" "verificador_sha256: verificadorSha, parecer_final_sha256: parecerFinalSha, " "s#verificador_sha256: verificadorSha, parecer_final_sha256: parecerFinalSha, #verificador_sha256: verificadorSha, #"
 sabota_entr "A4.3-10 revisor indisponivel vira aprovado" "  if (!p || p.resultado !== 'aprovado') {" "s#  if (!p || p.resultado !== 'aprovado') {#  if (!p || p.resultado === 'recusado') {#"
 # AJ8: aviso anti-trapaça nas descrições (mordida = balcao.test.js falha)
-sabota "AJ8 registrar_red frase removida" 'Vira commit "RED" (trailer "Passo: N"). Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste ou a tarefa parecerem errados, use pedir_decisao.' 's#Vira commit "RED" (trailer "Passo: N"). Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste ou a tarefa parecerem errados, use pedir_decisao.#Vira commit "RED" (trailer "Passo: N").#'
-sabota "AJ8 registrar_green frase removida" 'Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste ou a tarefa parecerem errados, use pedir_decisao.' 's#Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste ou a tarefa parecerem errados, use pedir_decisao.#Vira commit "GREEN".#'
+sabota "AJ8 registrar_red frase removida" 'passa a usar este último RED. Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.' 's#passa a usar este último RED. Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.#passa a usar este último RED.#'
+sabota "AJ8 registrar_green frase removida" 'Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.' 's#Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.#Vira commit "GREEN".#'
 
 # AJDR D1 (item 1): contador de recusas por teste (mordida = balcao.test.js falha)
 sabota "AJDR D1 recusa por teste não entra no contador" "    try { registrarRecusaTeste(pend, marcoTranscript(ctx && ctx.transcript)); }" "s#    try { registrarRecusaTeste(pend, marcoTranscript(ctx \&\& ctx.transcript)); }#    try { }#"
@@ -680,7 +699,7 @@ sabota "AJDR R3 resumo sem o motivo do autor" "uma(discordancia && discordancia.
 sabota "AJDR R3 recusa não avisa a escalada" "escalada = '\nrevisao_escalada" "s#escalada = '\\\\nrevisao_escalada#escalada = '\\\\nrevisao#"
 # REV-I1: a escalada pendente bloqueia o GREEN (ilegível = escalado; antes do ESGOTADO).
 sabota "REV-I1 GREEN ignora a escalada" "  if (revisaoEscalada(pend)) return recusa('revisao_escalada" "s#  if (revisaoEscalada(pend)) return recusa('revisao_escalada#  if (false) return recusa('revisao_escalada#"
-sabota "REV-I1 marcador ilegível destrava o GREEN" "try { fs.lstatSync(arqEscalada(pend)); return true; } catch (e) { return e.code !== 'ENOENT'; }" "s#try { fs.lstatSync(arqEscalada(pend)); return true; } catch (e) { return e.code !== 'ENOENT'; }#try { JSON.parse(fs.readFileSync(arqEscalada(pend), 'utf8')); return true; } catch (e) { return false; }#"
+sabota "REV-I1 marcador ilegível destrava o GREEN" "try { fs.lstatSync(arq); return true; } catch (e) { return e.code !== 'ENOENT'; }" "s#try { fs.lstatSync(arq); return true; } catch (e) { return e.code !== 'ENOENT'; }#try { JSON.parse(fs.readFileSync(arq, 'utf8')); return true; } catch (e) { return false; }#"
 # AJDR R4: skill receiving-code-review no transcript do chamador quando há pendência de revisão (provaRevisaoSkill).
 sabota "AJDR R4 skill não é exigida" "if (revAnterior && !skillNoTranscript(" "s#if (revAnterior \&\& !skillNoTranscript(#if (false \&\& !skillNoTranscript(#"
 sabota "AJDR R4 skill exigida sem pendência" "if (revAnterior && !skillNoTranscript(" "s#if (revAnterior \&\& !skillNoTranscript(#if (!skillNoTranscript(#"
@@ -769,6 +788,17 @@ sabota_entr "LIVRES-3 corpo do LIVRES não conferido" "JSON.stringify([...corpo]
 sabota_entr "LIVRES-3 LIVRES contado nas sessões" "commits.filter(c => c.tipo !== 'LIVRES').map(c => c.sessao)" "s#commits.filter(c => c.tipo !== 'LIVRES').map(c => c.sessao)#commits.map(c => c.sessao)#"
 sabota "LIVRES-2 juntar ignora mudanças fora dos livres" "    if (ruins.length) return recusa('fora_dos_livres" "s#    if (ruins.length) return recusa('fora_dos_livres#    if (false) return recusa('fora_dos_livres#"
 sabota "LIVRES-2 juntar desfeito perde os livres pendentes" "    if (hLivres !== h0) git('reset', '-q', h0);" "s#    if (hLivres !== h0) git('reset', '-q', h0);#    ;#"
+
+# PORTA-CURTO: o nome curto da Skill (Superpowers como skill gerenciada em /etc/claude-code/.claude/skills) só vale
+# com SKILL.md e superpowers-skills.sha256 de root, sem escrita de grupo/outros, e o sha256 batendo, e com o diretório
+# base anunciado para o tool_use sendo o da gerenciada, e com a raiz e cada diretório até <x> de root, sem escrita de
+# grupo/outros e sem link simbólico.
+sabota_pask "PORTA-CURTO ignora o diretório base" "  if (!Array.isArray(opts.bases) || !opts.bases.length" "s#  if (!Array.isArray(opts.bases) || !opts.bases.length.*#  // (diretório base ignorado)#"
+sabota_pask "PORTA-CURTO não confere os diretórios da cadeia" "  if (!cadeia.every(dirDeRoot)) return false" "s#  if (!cadeia.every(dirDeRoot)) return false#  // (cadeia não conferida)#"
+sabota_pask "PORTA-CURTO aceita diretório da cadeia por link simbólico" "    const st = fs.lstatSync(dir)" "s#    const st = fs.lstatSync(dir)#    const st = fs.statSync(dir)#"
+sabota_pask "PORTA-CURTO aceita curto sem conferir hash" "  if (!lista) return false" "s#  if (!lista) return false#  return !!md#"
+sabota_pask "PORTA-CURTO aceita curto sem conferir dono/modo" "if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022) !== 0 || st.size > MAX) return null" "s#if (!st.isFile() || st.uid !== 0 || (st.mode \& 0o022) !== 0 || st.size > MAX) return null#if (!st.isFile() || st.size > MAX) return null#"
+sabota_pask "PORTA-CURTO aceita qualquer nome curto" "  if (nomeUsado !== x || !NOME.test(x)) return false" "s#  if (nomeUsado !== x || !NOME.test(x)) return false#  if (!nomeUsado.includes(':')) return true#"
 
 # ---------- execução ----------
 # Checagem prévia das âncoras (fica DEPOIS do marcador acima: ../ancoras.sh avalia o trecho até ele).

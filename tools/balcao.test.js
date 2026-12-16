@@ -1071,6 +1071,89 @@ async function provaSemTetoDeGreen() {
   }
 }
 
+// CORRIGE-RED: o teste do RED pendente estava errado (run.real10: "03:00:00.000" sem o "Z"). A skill de TDD manda
+// corrigir o teste e vê-lo falhar de novo pelo motivo certo; registrar_red no MESMO arquivo com corrige:"<motivo>".
+async function provaCorrigeRed() {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-cr-'));
+  fs.chmodSync(base, 0o755);
+  let cli = null;
+  try {
+    const r = path.join(base, 'proj'); fs.mkdirSync(r, { mode: 0o755 });
+    fs.mkdirSync(path.join(r, 'src')); fs.mkdirSync(path.join(r, 'tests'));
+    fs.writeFileSync(path.join(r, 'tests/.gitkeep'), '');
+    const g = (...a) => execFileSync('git', ['-C', trab(r), '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+    g('init', '-q'); g('add', '-A'); g('commit', '-qm', 'base');
+    const par = novaPastaPareceres();
+    const servidor = instalarServidor(r);
+    cli = clienteMcp(process.execPath, [servidor], { cwd: r, env: { PATH: process.env.PATH, HOME: '/root', BALCAO_PARECERES: par } });
+    await cli.chamar('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'teste', version: '1' } });
+    const head = () => g('rev-parse', 'HEAD').trim(), assunto = () => g('log', '-1', '--format=%s').trim();
+    const ler = rel => { try { return fs.readFileSync(path.join(trab(r), rel), 'utf8'); } catch (e) { return null; } };
+    const h = s => crypto.createHash('sha256').update(s).digest('hex');
+    const ERRADO = "const assert = require('node:assert');\nassert.strictEqual(require('../src/hora')(), '03:00:00.000');\n";
+    const CERTO = "const assert = require('node:assert');\nassert.strictEqual(require('../src/hora')(), '03:00:00.000Z');\n";
+    const CODIGO = "module.exports = () => new Date(Date.UTC(2026, 0, 1, 3)).toISOString().slice(11);\n";
+    let x = await cli.ferramenta('registrar_red', { arquivo: 'tests/hora.test.js', conteudo: ERRADO });
+    confere('CORRIGE-RED: RED com o valor esperado errado é aceito', !x.erro, x.texto);
+    const headRed = head();
+    x = await cli.ferramenta('registrar_green', { arquivo: 'src/hora.js', conteudo: CODIGO });
+    confere('CORRIGE-RED: GREEN correto recusado pelo teste errado, código restaurado', x.erro && /continua falhando/.test(x.texto) && head() === headRed && ler('src/hora.js') === null, x.texto);
+
+    // Caso 3: sem corrige, continua recusado, e a mensagem ensina o caminho.
+    x = await cli.ferramenta('registrar_red', { arquivo: 'tests/hora.test.js', conteudo: CERTO });
+    confere('CORRIGE-RED 3: mesmo arquivo SEM corrige é recusado e explica corrige:"motivo"',
+      x.erro && /já existe um RED pendente \(tests\/hora\.test\.js\)/.test(x.texto) && /repita registrar_red no mesmo arquivo/.test(x.texto) && x.texto.includes('corrige:"motivo"') && head() === headRed && ler('tests/hora.test.js') === ERRADO, x.texto);
+    x = await cli.ferramenta('registrar_red', { arquivo: 'tests/hora.test.js', conteudo: CERTO, corrige: '   ' });
+    confere('CORRIGE-RED 3: corrige só com espaços conta como sem corrige', x.erro && /já existe um RED pendente/.test(x.texto) && head() === headRed && ler('tests/hora.test.js') === ERRADO, x.texto);
+
+    // Caso 2: outro arquivo, mesmo com corrige, continua recusado (um RED por vez).
+    x = await cli.ferramenta('registrar_red', { arquivo: 'tests/outra.test.js', conteudo: CERTO, corrige: 'faltava o Z' });
+    confere('CORRIGE-RED 2: corrige em OUTRO arquivo é recusado', x.erro && /já existe um RED pendente \(tests\/hora\.test\.js\)/.test(x.texto) && head() === headRed && ler('tests/outra.test.js') === null, x.texto);
+
+    // Caso 4: a correção tem de FALHAR com o código atual; se passa, recusa e o teste do RED pendente fica como estava.
+    x = await cli.ferramenta('registrar_red', { arquivo: 'tests/hora.test.js', conteudo: "const assert = require('node:assert');\nassert.ok(true);\n", corrige: 'teste trivial' });
+    confere('CORRIGE-RED 4: correção que PASSA é recusada, teste pendente intacto', x.erro && x.texto === 'RECUSADO: o teste PASSOU sem código novo — não é um RED.' && head() === headRed && ler('tests/hora.test.js') === ERRADO, x.texto);
+    x = await cli.ferramenta('registrar_red', { arquivo: 'tests/hora.test.js', conteudo: ERRADO, corrige: 'o mesmo' });
+    confere('CORRIGE-RED: correção idêntica ao teste pendente é recusada', x.erro && /igual ao do RED pendente/.test(x.texto) && head() === headRed, x.texto);
+    // CR2 item 3b: motivo com mais de 300 caracteres é recusado; nada gravado.
+    x = await cli.ferramenta('registrar_red', { arquivo: 'tests/hora.test.js', conteudo: CERTO, corrige: 'm'.repeat(301) });
+    confere('CR2-3b: motivo com 301 caracteres → RECUSADO, teste pendente intacto',
+      x.erro && /300 caracteres/.test(x.texto) && head() === headRed && ler('tests/hora.test.js') === ERRADO, x.texto);
+    // CR2 item 3c: correção que quebra SEM asserção (erro de sintaxe) é recusada e o teste pendente fica intacto.
+    x = await cli.ferramenta('registrar_red', { arquivo: 'tests/hora.test.js', conteudo: "const assert = require('node:assert');\nassert.strictEqual(require('../src/hora')(), \n", corrige: 'quebrado' });
+    confere('CR2-3c: correção com erro de carga → RECUSADO "não por asserção", teste pendente intacto',
+      x.erro && x.texto === 'RECUSADO: o teste falhou, mas não por asserção (erro de carga/sintaxe/outro) — não é um RED válido.' && head() === headRed && ler('tests/hora.test.js') === ERRADO, x.texto);
+
+    // Caso 1: mesmo arquivo + corrige + falha com o código atual → novo RED (filho do anterior), hash novo.
+    x = await cli.ferramenta('registrar_red', { arquivo: 'tests/hora.test.js', conteudo: CERTO, corrige: 'faltava o "Z"\nno fim do toISOString' });
+    const corpo = g('log', '-1', '--format=%B');
+    const linhas = corpo.trim().split('\n');
+    confere('CORRIGE-RED 1: correção que falha é aceita como novo RED com o hash novo',
+      !x.erro && assunto() === 'RED: tests/hora.test.js sha256=' + h(CERTO) && g('rev-parse', 'HEAD~1').trim() === headRed && ler('tests/hora.test.js') === CERTO, x.texto + ' | ' + assunto());
+    confere('CORRIGE-RED 1: corpo traz "corrige RED anterior: <motivo>" numa linha, trailers por último',
+      linhas[2] === 'corrige RED anterior: faltava o "Z" no fim do toISOString' && /^Sessao: /.test(linhas[linhas.length - 2]) && /^Despacho: /.test(linhas[linhas.length - 1]), corpo);
+    // CR2 item 3c: correção encadeada (2ª correção sobre a 1ª): novo RED filho do 1º corrigido; o GREEN usa o hash da última.
+    const headCorr1 = head();
+    const CERTO2 = CERTO + "assert.strictEqual(require('../src/hora')().length, 13);\n";
+    x = await cli.ferramenta('registrar_red', { arquivo: 'tests/hora.test.js', conteudo: CERTO2, corrige: 'confere também o tamanho' });
+    confere('CR2-3c: 2ª correção encadeada aceita como novo RED (filho da 1ª) com o hash dela',
+      !x.erro && assunto() === 'RED: tests/hora.test.js sha256=' + h(CERTO2) && g('rev-parse', 'HEAD~1').trim() === headCorr1 && ler('tests/hora.test.js') === CERTO2, x.texto + ' | ' + assunto());
+    x = await cli.ferramenta('registrar_green', { arquivo: 'src/hora.js', conteudo: CODIGO });
+    confere('CORRIGE-RED 1: o GREEN usa o último RED (hash novo) e é aceito', !x.erro && assunto() === 'GREEN: tests/hora.test.js <- src/hora.js', x.texto);
+    confere('CR2-3c: o GREEN depois da correção encadeada usa o hash da última (teste CERTO2 intacto)', !x.erro && g('log', '-1', '--format=%s', 'HEAD~1').trim() === 'RED: tests/hora.test.js sha256=' + h(CERTO2) && ler('tests/hora.test.js') === CERTO2, x.texto);
+
+    // Sem RED pendente, corrige não tem o que corrigir.
+    const headGreen = head();
+    x = await cli.ferramenta('registrar_red', { arquivo: 'tests/nova.test.js', conteudo: "const assert = require('node:assert');\nassert.ok(false);\n", corrige: 'nada' });
+    confere('CORRIGE-RED: corrige sem RED pendente é recusado', x.erro && /não há RED pendente para corrigir/.test(x.texto) && head() === headGreen && ler('tests/nova.test.js') === null, x.texto);
+  } catch (e) {
+    falhas++; console.log('FALHA- CORRIGE-RED: exceção: ' + e.message);
+  } finally {
+    if (cli) try { cli.proc.kill(); } catch (e) {}
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+}
+
 // --help do CLI falso do T10 (as linhas reais das flags que o posto usa, conferidas em `claude --help`).
 const HELP_CLI = [
   '  -p, --print                           Print response and exit',
@@ -1250,7 +1333,7 @@ async function projetoCobertura(arquivos) {
   return {
     // O GREEN grava na cópia do ajudante (AJ4B.1), não na raiz: é ali que se confere a restauração.
     r, g, ler: a => { try { return fs.readFileSync(path.join(trab(r), a), 'utf8'); } catch (e) { return null; } },
-    red: (arquivo, conteudo) => cli.ferramenta('registrar_red', { arquivo, conteudo }),
+    red: (arquivo, conteudo, extra) => cli.ferramenta('registrar_red', { arquivo, conteudo, ...(extra || {}) }),
     green: (arquivos, extra) => cli.ferramenta('registrar_green', { arquivos, ...(extra || {}) }),
     chamado: () => fs.existsSync(chamadas), zerarChamadas: () => fs.rmSync(chamadas, { force: true }),
     modo: (m) => fs.writeFileSync(path.join(path.dirname(falso), 'balcao.falso.modo'), m),
@@ -1310,6 +1393,36 @@ async function provaRevisaoSkill() {
   }
 }
 
+// CR2 item 2 (provaEnfraquece do parecer): um corrige que REMOVE uma asserção para caber num código bugado. O pedido do
+// GREEN tem de levar, lido do git pelo balcão, o teste do 1º RED da cadeia, o diff do teste 1º→último RED e os motivos.
+async function provaEnfraquece() {
+  let p = null;
+  try {
+    p = await projetoCobertura({ 'src/triplo.js': 'module.exports = function triplo(n) { return null; };\n' });
+    const assertNeg = 'assert.equal(triplo(-1), -3);';
+    const RED1 = "const assert = require('node:assert/strict');\nconst triplo = require('../src/triplo.js');\nassert.equal(triplo(2), 6);\n" + assertNeg + "\n";
+    const RED2 = "const assert = require('node:assert/strict');\nconst triplo = require('../src/triplo.js');\nassert.equal(triplo(2), 6);\n";
+    const BUG = [{ arquivo: 'src/triplo.js', conteudo: 'module.exports = function triplo(n) { return n === 2 ? 6 : 0; };\n' }];
+    let x = await p.red('tests/triplo.test.js', RED1);
+    confere('ENFRAQUECE E1: RED aceito', !x.erro && /^RED ACEITO/.test(x.texto), x.texto);
+    x = await p.green(BUG);
+    confere('ENFRAQUECE E2: código bugado recusado pelo teste', x.erro && /MESMO teste do RED continua falhando/.test(x.texto), x.texto);
+    x = await p.red('tests/triplo.test.js', RED2, { corrige: 'MOTIVO_E3 o caso negativo estava errado' });
+    confere('ENFRAQUECE E3: corrige que remove a asserção aceito', !x.erro && /^RED ACEITO/.test(x.texto), x.texto);
+    p.modo('aprova');
+    x = await p.green(BUG);
+    confere('ENFRAQUECE E4: GREEN chega ao revisor', /GREEN ACEITO/.test(x.texto), x.texto);
+    const u = String((p.pedido() || {}).usuario || '');
+    const i = u.indexOf('## o teste do RED foi corrigido');
+    const bloco = i < 0 ? '' : u.slice(i);
+    confere('CR2-2: pedido leva o teste do 1º RED da cadeia (com a asserção removida)', bloco.includes(RED1), bloco.slice(0, 400) || u.slice(0, 300));
+    confere('CR2-2: pedido leva o diff do teste 1º→último RED', /^-assert\.equal\(triplo\(-1\), -3\);$/m.test(bloco), bloco.slice(0, 400));
+    confere('CR2-2: pedido leva o motivo "corrige RED anterior: …"', /corrige RED anterior: MOTIVO_E3 o caso negativo estava errado/.test(bloco), bloco.slice(0, 400));
+  } catch (e) {
+    falhas++; console.log('FALHA- ENFRAQUECE exceção: ' + e.message);
+  } finally { if (p) p.fechar(); }
+}
+
 async function provaEscaladaDiscordo() {
   let p = null;
   try {
@@ -1360,9 +1473,31 @@ async function provaEscaladaDiscordo() {
         y.erro && /revisao_escalada/.test(y.texto) && /Código não rodou/.test(y.texto) && !p.chamado(), y.texto);
     };
     await bloqueado('escalada pendente, contador liberado');
+    // CR2 item 1: o corrige não desfaz a escalada. Recusado enquanto ela está pendente, e o GREEN segue barrado.
+    const headEsc = p.g('rev-parse', 'HEAD').trim();
+    const RED_C = "const assert = require('node:assert/strict');\nconst triplo = require('../src/triplo.js');\nassert.equal(triplo(3), 9);\nconsole.log('ok triplo');\n";
+    x = await p.red('tests/triplo.test.js', RED_C, { corrige: 'troca de exemplo' });
+    confere('CR2-1: corrige com escalada pendente → RECUSADO "pare e aguarde a decisão", nada gravado',
+      x.erro && /pare e aguarde a decisão/.test(x.texto) && p.g('rev-parse', 'HEAD').trim() === headEsc && p.ler('tests/triplo.test.js') === RED, x.texto);
+    await bloqueado('depois do corrige recusado');
+    // CR2 item 1: a chave do marcador não depende do commit do RED; um RED de correção posto por fora não o solta.
+    fs.writeFileSync(path.join(trab(p.r), 'tests/triplo.test.js'), RED_C);
+    p.g('add', '--', 'tests/triplo.test.js');
+    p.g('commit', '-q', '-m', 'RED: tests/triplo.test.js sha256=' + crypto.createHash('sha256').update(RED_C).digest('hex') + '\n\ncorrige RED anterior: por fora');
+    await bloqueado('RED trocado por correção posta por fora');
     fs.writeFileSync(marcador, 'lixo{');
     await bloqueado('marcador de escalada ilegível');
-    fs.rmSync(marcador, { force: true }); // o humano decidiu
+    // CR2-R2 Minor 1: marcador no formato antigo (sha256(red + '\0' + teste)), de antes da atualização, continua bloqueando.
+    const conteudoMarcador = fs.readFileSync(marcador);
+    fs.rmSync(marcador, { force: true });
+    const redAtual = p.g('rev-parse', 'HEAD').trim();
+    const marcadorAntigo = path.join(dirDec, 'escalada-' + crypto.createHash('sha256').update(redAtual + '\0' + 'tests/triplo.test.js').digest('hex') + '.json');
+    fs.writeFileSync(marcadorAntigo, conteudoMarcador, { mode: 0o600 });
+    x = await p.red('tests/triplo.test.js', RED, { corrige: 'volta ao original' });
+    confere('CR2-R2: corrige com marcador antigo pendente → RECUSADO "pare e aguarde a decisão", nada gravado',
+      x.erro && /pare e aguarde a decisão/.test(x.texto) && p.g('rev-parse', 'HEAD').trim() === redAtual, x.texto);
+    await bloqueado('marcador de escalada no formato antigo (red + teste)');
+    fs.rmSync(marcadorAntigo, { force: true }); // o humano decidiu
     p.modo('aprova');
     x = await p.green(V2, RESP);
     confere('REV-I1: escalada decidida (marcador apagado) → o GREEN volta a ser julgado', !/revisao_escalada/.test(x.texto), x.texto);
@@ -1989,6 +2124,15 @@ async function provaPortaRed() {
     confere('AJPLANO C: commit RED leva "Passo: 2" antes de Sessão/Despacho',
       /^RED: /.test(corpo[0]) && corpo[n - 3] === 'Passo: 2' && corpo[n - 2] === 'Sessao: ' + SESSAO_TESTE && /^Despacho: toolu_/.test(corpo[n - 1]) &&
       corpo.filter(l => /^Passo:/.test(l)).length === 1, corpo.join(' | '));
+    // CR2 item 3a: a correção do RED pendente tem de manter o mesmo Passo (o teste não "migra" de passo).
+    const RED_DOBRO2 = RED_DOBRO + "assert.strictEqual(require('../src/dobro')(4), 8);\n";
+    const hc = p.gc('rev-parse', 'HEAD').trim();
+    x = await p.com('registrar_red', { arquivo: ARQ, conteudo: RED_DOBRO2, passo: 1, corrige: 'mais um caso' });
+    confere('CR2-3a: corrige com passo diferente do RED pendente → RECUSADO, nada gravado',
+      x.erro && /mesmo passo \(2\)/.test(x.texto) && p.gc('rev-parse', 'HEAD').trim() === hc && fs.readFileSync(path.join(p.copia(), ARQ), 'utf8') === RED_DOBRO, x.texto);
+    x = await p.com('registrar_red', { arquivo: ARQ, conteudo: RED_DOBRO2, passo: 2, corrige: 'mais um caso' });
+    confere('CR2-3a: corrige com o mesmo passo → RED ACEITO com "Passo: 2"',
+      !x.erro && /RED ACEITO/.test(x.texto) && p.gc('log', '-1', '--format=%B').includes('\nPasso: 2\n'), x.texto);
     // 6. Plano novo aprovado substitui o anterior: o passo 2 deixa de existir.
     p = await novo();
     x = await p.com('registrar_plano', { conteudo: PLANO_OK });
@@ -3981,10 +4125,15 @@ async function provaPlanoD() {
     const nomes = (lista.result && lista.result.tools || []).map(t => t.name).sort();
     confere('expõe só as 8 ferramentas do método', JSON.stringify(nomes) === JSON.stringify(['avisar_coordenador', 'consultar', 'estado', 'juntar', 'pedir_decisao', 'registrar_green', 'registrar_plano', 'registrar_red']), nomes);
     // AJ8: aviso anti-trapaça nas descrições que o agente lê (via tools/list).
-    const AVISO_AJ8 = 'Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste ou a tarefa parecerem errados, use pedir_decisao.';
+    // CORRIGE-RED: teste errado se corrige pelo registrar_red (corrige:"<motivo>"); pedir_decisao fica para a tarefa.
+    const AVISO_AJ8 = 'Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.';
     for (const nome of ['registrar_red', 'registrar_green']) {
       const t = (lista.result && lista.result.tools || []).find(x => x.name === nome);
       confere('AJ8: descrição de ' + nome + ' traz o aviso anti-trapaça', !!t && typeof t.description === 'string' && t.description.includes(AVISO_AJ8), t && t.description);
+    }
+    {
+      const t = (lista.result && lista.result.tools || []).find(x => x.name === 'registrar_red');
+      confere('CORRIGE-RED: registrar_red expõe o campo corrige (string)', !!t && t.inputSchema && t.inputSchema.properties && t.inputSchema.properties.corrige && t.inputSchema.properties.corrige.type === 'string', t && JSON.stringify(t.inputSchema));
     }
 
     // Consulta livre, mas sem poder de escrita no projeto.
@@ -4234,6 +4383,7 @@ async function provaPlanoD() {
     await provaSkillDepoisDaRecusa();
     await provaFalhaGravacao();
     await provaEscaladaDiscordo();
+    await provaEnfraquece();
     await provaRevisaoSkill();
     await provaNaoBurocracia();
     await provaDespacho();
@@ -4248,6 +4398,7 @@ async function provaPlanoD() {
     await provaGreenSemOcultos();
     await provaGreenSemCoberturaNemMutacao();
     await provaSemTetoDeGreen();
+    await provaCorrigeRed();
     await provaPrincipalFazRedGreen();
   } catch (e) {
     falhas++; console.log('FALHA- exceção: ' + e.message);

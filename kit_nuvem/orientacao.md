@@ -27,6 +27,7 @@ O balcão faz os commits ("PLANO", "RED", "GREEN"); você não roda git commit. 
 tarefa são esses.
 
 Se a tarefa pedir para gravar algo que o balcão não aceita (por exemplo, um arquivo de evidência fora das pastas da
-config), não force nem contorne: ponha o conteúdo no relatório final. Se o pedido parecer impossível, contraditório
-ou o teste parecer errado, use `mcp__balcao__pedir_decisao`. Para dar notícia do andamento ao coordenador, use
+config), não force nem contorne: ponha o conteúdo no relatório final. Se o pedido parecer impossível ou contraditório,
+use `mcp__balcao__pedir_decisao`; se o teste do RED pendente estiver errado, corrija-o (TDD) com `mcp__balcao__registrar_red`
+no mesmo arquivo e `corrige:"<motivo>"`; afrouxar ou remover asserção para caber no código não é correção. Para dar notícia do andamento ao coordenador, use
 `mcp__balcao__avisar_coordenador`.

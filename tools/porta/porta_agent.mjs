@@ -5,10 +5,14 @@
 // quando quem chama é um ajudante (agent_id), também do transcript do próprio ajudante.
 // Falha fechado: exceção, entrada estranha ou transcript ilegível = nega (exit 2).
 // Corte por tempo por fora: /usr/bin/timeout -s KILL 20 ... || exit 2 (ver hook_porta.json).
+// Nome da Skill: o prefixado ou o curto da skill gerenciada (porta_skill_aceita.mjs; raiz por argv só em teste);
+// o curto precisa da mensagem de diretório base desse tool_use, no mesmo arquivo e nas linhas do mesmo dono.
 import fs from 'node:fs'
 import path from 'node:path'
+import { aceitaSkill, basesDeSkill, raizDoArgv } from './porta_skill_aceita.mjs'
 
 const SKILL = 'superpowers:dispatching-parallel-agents'
+const RAIZ = raizDoArgv(process.argv.slice(2))
 const PORTAS = new Set(['Agent', 'Task'])
 
 function nega(motivo) {
@@ -20,19 +24,22 @@ const temErroNoTexto = c => typeof c === 'string' ? c.includes('<tool_use_error>
 
 // message.id das Skills aceitas nas linhas de "dono" do arquivo; e o message.id do próprio Agent, se já gravado
 function confere(texto, dono, toolUseId) {
-  const usos = new Map()
-  const aceitas = new Set()
-  let midProprio = null
+  const linhas = []
   for (const linha of texto.split('\n')) {
     if (!linha.trim()) continue
     let o
     try { o = JSON.parse(linha) } catch { continue } // linha parcial não conta a favor
-    const c = o && o.message && o.message.content
-    if (!Array.isArray(c) || !dono(o)) continue
-    for (const b of c) {
+    if (o && o.message && Array.isArray(o.message.content) && dono(o)) linhas.push(o)
+  }
+  const bases = basesDeSkill(linhas)
+  const usos = new Map()
+  const aceitas = new Set()
+  let midProprio = null
+  for (const o of linhas) {
+    for (const b of o.message.content) {
       if (!b || typeof b !== 'object') continue
       if (o.type === 'assistant' && b.type === 'tool_use' && b.id === toolUseId) midProprio = o.message.id ?? null
-      if (o.type === 'assistant' && b.type === 'tool_use' && b.name === 'Skill' && b.input && b.input.skill === SKILL && typeof b.id === 'string') usos.set(b.id, o.message.id ?? null)
+      if (o.type === 'assistant' && b.type === 'tool_use' && b.name === 'Skill' && b.input && aceitaSkill(b.input.skill, SKILL, { raiz: RAIZ, bases: bases.get(b.id) }) && typeof b.id === 'string') usos.set(b.id, o.message.id ?? null)
       if (o.type === 'user' && b.type === 'tool_result' && usos.has(b.tool_use_id) && b.is_error !== true && !temErroNoTexto(b.content)) aceitas.add(usos.get(b.tool_use_id))
     }
   }

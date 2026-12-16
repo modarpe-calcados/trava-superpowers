@@ -225,5 +225,24 @@ const basePlano = () => ({
   confere('R3 o prompt do revisor explica a discordância e o `mantem`', falta.length === 0, falta);
 }
 
+{
+  // CR2 item 2: RED corrigido. O balcão lê do git o teste do 1º RED da cadeia, o diff do teste 1º→último RED e os
+  // motivos; vão ao revisor DENTRO do bloco não confiável (teste e motivos são do autor). Campo extra não passa.
+  const e = base();
+  e.correcoes = { testeOriginal: 'TESTE_ORIGINAL_OK', diff: '-DIFF_TESTE_OK', motivos: ['MOTIVO_C1', 'MOTIVO_C2'], extra: 'MARCA_C' };
+  const p = tenta(() => montarPedido(e, { gerarNonce: fixo }));
+  const usuario = String(p && p.usuario);
+  const dentro = (usuario.split(`<dados_nao_confiaveis id="${NONCE_FIXO}">`)[1] || '').split(`</dados_nao_confiaveis id="${NONCE_FIXO}">`)[0];
+  confere('CR2-2 correções vão ao revisor (teste do 1º RED, diff e motivos), dentro dos dados não confiáveis',
+    /## o teste do RED foi corrigido/.test(dentro) && dentro.includes('TESTE_ORIGINAL_OK') && dentro.includes('-DIFF_TESTE_OK') &&
+    dentro.includes('corrige RED anterior: MOTIVO_C1') && dentro.includes('corrige RED anterior: MOTIVO_C2'), usuario);
+  confere('CR2-2 campo extra das correções não passa', !JSON.stringify(p).includes('MARCA_C'));
+  const sem = tenta(() => montarPedido(base(), { gerarNonce: fixo }));
+  confere('CR2-2 sem correções o pedido não ganha a seção', !/foi corrigido/.test(String(sem.usuario)), sem.usuario);
+  const prompt = require('fs').readFileSync(require('path').join(__dirname, 'revisor_prompt.md'), 'utf8');
+  confere('CR2-2 o prompt diz que remover/afrouxar asserção sem base na spec é bloqueante',
+    /remover ou afrouxar uma asserção sem base na spec é bloqueante/.test(prompt));
+}
+
 console.log(falhas ? 'FALHOU (' + falhas + ')' : 'TODOS_OK');
 process.exit(falhas ? 1 : 0);

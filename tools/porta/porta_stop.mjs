@@ -8,10 +8,14 @@
 // Sem estado em disco e sem depender de agent_id: cada chamada decide só pelos transcripts.
 // Bloqueio: {"decision":"block","reason":"..."} no stdout, numa só escrita, com exit 0; se a escrita falhar,
 // exit 2 (o Stop ignora onFailure). Libera: exit 0 sem saída.
+// Nome da Skill: o prefixado ou o curto da skill gerenciada (porta_skill_aceita.mjs; raiz por argv só em teste);
+// o curto precisa da mensagem de diretório base desse tool_use, nas linhas do principal.
 import fs from 'node:fs'
 import path from 'node:path'
+import { aceitaSkill, basesDeSkill, raizDoArgv } from './porta_skill_aceita.mjs'
 
 const SKILL = 'superpowers:verification-before-completion'
+const RAIZ = raizDoArgv(process.argv.slice(2))
 const TRABALHO = new Set(['mcp__balcao__registrar_green', 'mcp__balcao__juntar'])
 const INSTRUCAO = 'Invoque a Skill ' + SKILL + ' antes de encerrar.'
 const MAX_TRANSCRIPT = 64 * 1024 * 1024
@@ -98,7 +102,8 @@ function principal() {
   }
   if (!trabalho.length) return
   const ultimo = Math.max(...trabalho)
-  const verif = resultados(ePrincipal, doPrincipal, b => b.name === 'Skill' && b.input && b.input.skill === SKILL)
+  const bases = basesDeSkill(ePrincipal.filter(doPrincipal))
+  const verif = resultados(ePrincipal, doPrincipal, b => b.name === 'Skill' && b.input && aceitaSkill(b.input.skill, SKILL, { raiz: RAIZ, bases: bases.get(b.id) }))
   if (!verif.some(t => t > ultimo)) bloqueia('a sessão gravou trabalho pelo balcão (registrar_green/juntar) e a verificação não veio depois do último')
 }
 

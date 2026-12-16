@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpd } from './tmp_teste.mjs'
+import { raizGerenciada, gravaRoot, skillMd, baseGerenciada, baseSkill } from './gerenciada_teste.mjs'
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url))
 const HOOK = path.join(process.env.PORTA_DIR || AQUI, 'porta_agent.mjs')
@@ -39,8 +40,8 @@ function cenario(principal = [], ajudante = null) {
 }
 const entrada = (tp, extra = {}) => ({ session_id: SESSAO, transcript_path: tp, hook_event_name: 'PreToolUse', tool_name: 'Agent',
   tool_input: { description: 'd', prompt: 'p' }, tool_use_id: 'toolu_AG', ...extra })
-function roda(ent) {
-  const r = spawnSync(process.execPath, [HOOK], { input: typeof ent === 'string' ? ent : JSON.stringify(ent), encoding: 'utf8', timeout: 20000 })
+function roda(ent, args = []) {
+  const r = spawnSync(process.execPath, [HOOK, ...args], { input: typeof ent === 'string' ? ent : JSON.stringify(ent), encoding: 'utf8', timeout: 20000 })
   return { rc: r.status, err: r.stderr || '' }
 }
 const real = (nome, sid) => { const d = tmpd('porta-real-'); const p = path.join(d, sid + '.jsonl'); fs.copyFileSync(path.join(AQUI, 'fixtures', nome), p); return p }
@@ -109,4 +110,39 @@ test('entrada inválida, transcript de outra sessão ou ilegível, agent_id com 
   assert.equal(roda(entrada(cenario(BOM), { session_id: 'outra' })).rc, 2)
   assert.equal(roda(entrada('/nao/existe/' + SESSAO + '.jsonl')).rc, 2)
   assert.equal(roda(entrada(cenario(BOM), { agent_id: '../../x' })).rc, 2)
+})
+
+// Nome CURTO da Skill (Superpowers como skill gerenciada): só com a gerenciada de root e hash conferido e com a
+// mensagem de diretório base da gerenciada para esse tool_use.
+const CURTO = 'dispatching-parallel-agents'
+const linhasCurto = (base, ag) => [usoSkill('toolu_S1', CURTO, ag), resultado('toolu_S1', ag), ...(base ? [baseSkill('toolu_S1', base, dono(ag))] : [])]
+const comCurto = base => cenario(linhasCurto(base))
+
+test('nome curto da Skill gerenciada (root, hash certo, base gerenciada) abre Agent', () => {
+  const r = raizGerenciada([CURTO]); const g = ['--raiz-gerenciada', r]
+  assert.equal(roda(entrada(comCurto(baseGerenciada(r, CURTO))), g).rc, 0)
+  assert.equal(roda(entrada(cenario([], linhasCurto(baseGerenciada(r, CURTO), AGENTE)), { agent_id: AGENTE }), g).rc, 0)
+})
+
+test('nome curto sem skill gerenciada, com hash diferente ou outro nome curto é negado', () => {
+  const vazia = tmpd('gerenciada-vazia-')
+  assert.equal(roda(entrada(comCurto(baseGerenciada(vazia, CURTO))), ['--raiz-gerenciada', vazia]).rc, 2)
+  const r = raizGerenciada([CURTO]); gravaRoot(skillMd(r, CURTO), 'trocado\n')
+  assert.equal(roda(entrada(comCurto(baseGerenciada(r, CURTO))), ['--raiz-gerenciada', r]).rc, 2)
+  const outra = raizGerenciada([CURTO, 'brainstorming'])
+  assert.equal(roda(entrada(cenario([usoSkill('toolu_S1', 'brainstorming'), resultado('toolu_S1'), baseSkill('toolu_S1', baseGerenciada(outra, 'brainstorming'), dono())])), ['--raiz-gerenciada', outra]).rc, 2)
+})
+
+test('nome curto: sem mensagem de base, com base pessoal, de projeto ou de outro tool_use é negado', () => {
+  const r = raizGerenciada([CURTO]); const g = ['--raiz-gerenciada', r]
+  assert.equal(roda(entrada(comCurto(baseGerenciada(r, CURTO))), g).rc, 0) // controle
+  assert.equal(roda(entrada(comCurto()), g).rc, 2)
+  assert.equal(roda(entrada(comCurto('/root/.claude/skills/' + CURTO)), g).rc, 2)
+  assert.equal(roda(entrada(comCurto('/srv/projeto/.claude/skills/' + CURTO)), g).rc, 2)
+  assert.equal(roda(entrada(cenario([...linhasCurto(), baseSkill('toolu_OUTRO', baseGerenciada(r, CURTO), dono())])), g).rc, 2)
+})
+
+test('prefixado continua abrindo Agent com qualquer raiz, até inválida', () => {
+  assert.equal(roda(entrada(cenario(BOM)), ['--raiz-gerenciada', tmpd('gerenciada-vazia-')]).rc, 0)
+  assert.equal(roda(entrada(cenario(BOM)), ['--raiz-gerenciada', 'relativa']).rc, 0)
 })

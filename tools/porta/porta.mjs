@@ -7,10 +7,14 @@
 // As outras ferramentas (juntar, registrar_plano, avisar_coordenador, ...) passam.
 // Falha fechado: exceção, entrada estranha ou transcript ilegível = nega (exit 2).
 // Corte por tempo por fora: /usr/bin/timeout -s KILL 20 ... || exit 2 (ver hook_porta.json).
+// Nome da Skill: o prefixado ou o curto da skill gerenciada (porta_skill_aceita.mjs; raiz por argv só em teste);
+// o curto precisa da mensagem de diretório base desse tool_use, nas linhas de quem chama (que vem depois dele).
 import fs from 'node:fs'
 import path from 'node:path'
+import { aceitaSkill, basesDeSkill, raizDoArgv } from './porta_skill_aceita.mjs'
 
 const SKILL = 'superpowers:test-driven-development'
+const RAIZ = raizDoArgv(process.argv.slice(2))
 const PORTAS = new Set(['mcp__balcao__registrar_red', 'mcp__balcao__registrar_green'])
 
 function nega(motivo) {
@@ -39,19 +43,22 @@ try {
   let texto
   try { texto = fs.readFileSync(arq, 'utf8') } catch { nega('transcript ilegível (' + arq + ')') }
 
-  const usos = new Map() // tool_use_id da Skill -> message.id
-  const aceitas = new Set() // message.id das Skills com resultado OK
-  let midProprio = null
+  const linhas = []
   for (const linha of texto.split('\n')) {
     if (!linha.trim()) continue
     let o
     try { o = JSON.parse(linha) } catch { continue } // linha parcial (gravação em andamento) não conta a favor
-    const c = o && o.message && o.message.content
-    if (!Array.isArray(c) || !deQuemChama(o)) continue
-    for (const b of c) {
+    if (o && o.message && Array.isArray(o.message.content) && deQuemChama(o)) linhas.push(o)
+  }
+  const bases = basesDeSkill(linhas)
+  const usos = new Map() // tool_use_id da Skill -> message.id
+  const aceitas = new Set() // message.id das Skills com resultado OK
+  let midProprio = null
+  for (const o of linhas) {
+    for (const b of o.message.content) {
       if (!b || typeof b !== 'object') continue
       if (o.type === 'assistant' && b.type === 'tool_use' && b.id === ent.tool_use_id) midProprio = o.message.id ?? null
-      if (o.type === 'assistant' && b.type === 'tool_use' && b.name === 'Skill' && b.input && b.input.skill === SKILL && typeof b.id === 'string') usos.set(b.id, o.message.id ?? null)
+      if (o.type === 'assistant' && b.type === 'tool_use' && b.name === 'Skill' && b.input && aceitaSkill(b.input.skill, SKILL, { raiz: RAIZ, bases: bases.get(b.id) }) && typeof b.id === 'string') usos.set(b.id, o.message.id ?? null)
       if (o.type === 'user' && b.type === 'tool_result' && usos.has(b.tool_use_id) && b.is_error !== true && !temErroNoTexto(b.content)) aceitas.add(usos.get(b.tool_use_id))
     }
   }
