@@ -1,6 +1,6 @@
 'use strict';
 // Unidade de tools/limpeza_teste.js (achado da SP, PR #4 7581573387): a suíte do balcão grava, como root, pastas de
-// repositórios de teste em /srv/balcao-ocultos e /srv/balcao-pareceres (as pastas REAIS). Uma execução interrompida
+// repositórios de teste em /srv/balcao-pareceres e /srv/balcao-copias (as pastas REAIS). Uma execução interrompida
 // (timeout do sabotar.sh, sabotagem que derruba a suíte antes do finally) deixava essas pastas para trás, misturadas
 // com pareceres legítimos. Regra: todo nome de teste usa o prefixo reservado zz-balcao-teste-<pid>-, e a suíte varre,
 // na subida, as pastas com esse prefixo cujo <pid> já morreu. Nomes sem o prefixo nunca são tocados.
@@ -49,8 +49,9 @@ try {
   // A suíte do balcão usa o prefixo e varre na subida (senão o achado volta).
   const fonte = fs.readFileSync(path.join(__dirname, 'balcao.test.js'), 'utf8');
   confere("balcao.test.js não cria mais nomes 'repo-prod-'/'repo-sonda-'", !/'repo-(prod|sonda)-'/.test(fonte));
-  confere('balcao.test.js varre órfãos em /srv/balcao-ocultos, /srv/balcao-pareceres e /srv/balcao-copias na subida',
-    /varrerOrfaos\(\[\s*'\/srv\/balcao-ocultos',\s*'\/srv\/balcao-pareceres',\s*'\/srv\/balcao-copias'\s*\]\)/.test(fonte));
+  // Item 1 (trava simples): sem testes ocultos, a suíte não grava mais em /srv/balcao-ocultos.
+  confere('balcao.test.js varre órfãos em /srv/balcao-pareceres e /srv/balcao-copias na subida (sem /srv/balcao-ocultos)',
+    /varrerOrfaos\(\[\s*'\/srv\/balcao-pareceres',\s*'\/srv\/balcao-copias'\s*\]\)/.test(fonte) && !fonte.includes('/srv/balcao-ocultos'));
 } finally {
   fs.rmSync(base, { recursive: true, force: true });
 }

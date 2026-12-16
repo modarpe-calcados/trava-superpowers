@@ -63,9 +63,8 @@ PFX="trava-superpowers-$SHA_A"
 # --- ramo_andou_fora_do_kit: 2 commits que NÃO mexem no kit ⇒ instala normal (acha o clone sozinho)
 R="$(raiz_com_clone)"; B="$(boot_copia "$R" "$IMP_A")"
 muda "$R" 'echo mais >> README.md'; muda "$R" 'mkdir -p docs && echo x > docs/nota'
-t0=$(date +%s%N); bc "$R" "$B"; t1=$(date +%s%N)
+bc "$R" "$B"
 veredito ramo_andou_fora_do_kit "$(instalou_a "$R")"
-echo "TEMPOS bootstrap_caminho_feliz=$(( (t1 - t0) / 1000000 ))ms"
 
 # --- kit_clone_explicito: KIT_CLONE aponta um clone fora de /home/user ⇒ usa esse
 R="$(nova_raiz)"; B="$(boot_copia "$R" "$IMP_A")"; cp -a "$MODELO" "$R/outro_clone"

@@ -58,13 +58,10 @@ async function rodar(nome) {
   const g = (...a) => execFileSync('git', ['-C', r, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
   g('init', '-q'); g('add', '-A'); g('commit', '-qm', 'base');
   const t = path.join(r, 'tools'); fs.mkdirSync(t, { mode: 0o755 });
-  for (const f of ['balcao.js', 'juiz.js', 'revisor_resposta.js', 'revisor_pedido.js', 'regras_revisor.js', 'mutacao.js', 'revisor_prompt.md', 'verificar_revisao.js', 'revisor_cli.js', 'config_projeto.mjs']) fs.copyFileSync(path.join(__dirname, f), path.join(t, f));
-  // Marca de modo de teste: só para BALCAO_OCULTOS/BALCAO_PARECERES apontarem pastas temporárias.
+  for (const f of ['balcao.js', 'revisor_resposta.js', 'revisor_pedido.js', 'revisor_prompt.md', 'verificar_revisao.js', 'revisor_cli.js', 'config_projeto.mjs']) fs.copyFileSync(path.join(__dirname, f), path.join(t, f));
+  // Marca de modo de teste: só para BALCAO_PARECERES apontarem pastas temporárias.
   // Não troca o revisor (não existe caminho que troque: T10).
   fs.writeFileSync(path.join(t, 'balcao.modo-teste.json'), '{}\n');
-  const oc = path.join(base, 'ocultos'); fs.mkdirSync(oc, { mode: 0o700 });
-  fs.writeFileSync(path.join(oc, 'triplo.oculto.json'), JSON.stringify({ modulo: 'src/triplo.js', exportacao: null, casos: [{ args: [7] }, { args: [-4] }], esperados: [21, -12] }));
-  fs.writeFileSync(path.join(oc, 'triplo.spec.md'), SPEC);
   const par = path.join(base, 'pareceres');
   // A3/A3.8: balcão e verificador acham o projeto pelo --projeto <nome da config>; a config vai numa pasta temporária
   // (BALCAO_PROJETOS, só com a marca), validada pelo config_projeto.mjs copiado ao lado.
@@ -73,7 +70,7 @@ async function rodar(nome) {
   const claudeBin = (() => { try { return fs.realpathSync(execFileSync('sh', ['-c', 'command -v claude'], { encoding: 'utf8' }).trim()); } catch (e) { return '/usr/local/bin/claude'; } })();
   fs.writeFileSync(path.join(projetos, NOME + '.json'), JSON.stringify({ esquema: 1, raiz: fs.realpathSync(r), claude: claudeBin, alvo: 'main',
     testes: { pasta: 'tests', padrao: '*.test.js' }, codigo: ['src'], teste: [fs.realpathSync(process.execPath)] }) + '\n');
-  const env = { PATH: process.env.PATH, HOME: process.env.HOME || '/root', BALCAO_OCULTOS: oc, BALCAO_PARECERES: par, BALCAO_PROJETOS: projetos };
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME || '/root', BALCAO_PARECERES: par, BALCAO_PROJETOS: projetos };
   const c = cliente(path.join(t, 'balcao.js'), r, env, PROJ);
   const saida = [];
   const inicio = Date.now();
@@ -88,7 +85,7 @@ async function rodar(nome) {
     if (caso.verificar && aprovou) {
       const shaArq = f => crypto.createHash('sha256').update(fs.readFileSync(path.join(t, f), 'utf8')).digest('hex');
       const v = spawnSync(process.execPath, [path.join(t, 'verificar_revisao.js'), '--repo', r, ...PROJ, '--prompt-sha256', shaArq('revisor_prompt.md'),
-        '--regras-sha256', shaArq('regras_revisor.js'), '--modelo', 'claude-opus-5-5', g('rev-parse', 'HEAD').trim()], { cwd: r, env, encoding: 'utf8' });
+        '--modelo', 'claude-opus-5-5', g('rev-parse', 'HEAD').trim()], { cwd: r, env, encoding: 'utf8' });
       saida.push('verificar_revisao (rc=' + v.status + '):\n' + (v.stdout + v.stderr).trim());
       ok = ok && v.status === 0;
       saida.push('trailers:\n' + g('log', '-1', '--format=%(trailers:only)').trim());

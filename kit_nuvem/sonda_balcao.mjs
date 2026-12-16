@@ -54,7 +54,7 @@ function montar (T) {
   fs.writeFileSync(pino, JSON.stringify({ exe, sha256: sha256(fs.readFileSync(exe)) }) + '\n', { mode: 0o644 })
   const env = {
     PATH: process.env.PATH, HOME: '/root', LANG: 'C.UTF-8',
-    BALCAO_PROJETOS: projetos, BALCAO_OCULTOS: d('ocultos', 0o700), BALCAO_PARECERES: d('pareceres', 0o700),
+    BALCAO_PROJETOS: projetos, BALCAO_PARECERES: d('pareceres', 0o700),
     BALCAO_LOG_SUBIDA: d('log', 0o700), BALCAO_DESPACHOS: d('sessoes', 0o700), BALCAO_ENTREGAS: d('entregas', 0o700),
     BALCAO_COPIAS: d('copias', 0o755), BALCAO_PINO_CLAUDE: pino,
     BALCAO_TOKEN_REVISOR: path.join(T, 'sem-token-revisor'), BALCAO_PROXY_REVISOR: 'http://127.0.0.1:9/'

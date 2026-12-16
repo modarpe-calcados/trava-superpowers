@@ -2,9 +2,8 @@
 const crypto = require('crypto');
 
 // Monta o pedido ao revisor (desenho §2, §3b, passo 5). Pura: sem rede, sem fs, sem env.
-// Lista branca: só lê sistema, diff, arquivos, dependencias, teste, spec, sinais, causa (AJDR item 3: só hipotese e
-// evidencia, escritas pelo autor, por isso DENTRO do bloco não confiável) e discordancias (R3: só ponto, texto, motivo). Qualquer outro campo
-// (justificativa do autor, saída do teste visível, ocultos) é ignorado sem ser lido.
+// Lista branca: só lê sistema, diff, arquivos, dependencias, teste, spec, sinais e discordancias (R3: só ponto, texto, motivo). Qualquer outro campo
+// (justificativa do autor, saída do teste visível, etc.) é ignorado sem ser lido.
 // O NONCE é sorteado DEPOIS de o conteúdo estar fixado; se aparecer no conteúdo, é descartado.
 
 const BITS_NONCE = 128;
@@ -49,9 +48,7 @@ function montarPedido(entrada, opcoes = {}) {
     ...listaDeArquivos(e.arquivos).map(a => `## arquivo tocado: ${a.caminho}\n${a.texto}`),
     ...listaDeArquivos(e.dependencias).map(a => `## importado por require (um nível): ${a.caminho}\n${a.texto}`),
     '## teste do RED\n' + texto(e.teste),
-    '## sinais da regra determinística\n' + JSON.stringify(e.sinais === undefined ? null : e.sinais, null, 2),
-    ...(e.causa && typeof e.causa === 'object' ? ['## causa declarada pelo autor depois de recusas seguidas por teste\n' +
-      '### hipótese\n' + texto(e.causa.hipotese) + '\n### evidência (trecho da saída da última recusa)\n' + texto(e.causa.evidencia)] : []),
+    '## sinais do balcão\n' + JSON.stringify(e.sinais === undefined ? null : e.sinais, null, 2),
     // R3 (AJDR): pontos da recusa anterior de que o autor discordou (escrito pelo autor: dentro do bloco não confiável).
     ...(Array.isArray(e.discordancias) && e.discordancias.length ? ['## pontos de que o autor discordou na recusa anterior\n' +
       e.discordancias.map(d => `### ponto ${Number(d.ponto)}: ${texto(d.texto)}\nmotivo do autor: ${texto(d.motivo)}`).join('\n')] : []),

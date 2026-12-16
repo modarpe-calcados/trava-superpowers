@@ -3,7 +3,7 @@
 # Falha (exit 1) se qualquer parte faltar, sair com código != 0 ou não terminar em SABOTAGENS_OK.
 # Roda todas as partes mesmo depois de uma falha, para o relatório ficar completo.
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PARTES=(sabotar_regras.sh sabotar_pedido.sh sabotar_resposta.sh sabotar_cli.sh)
+PARTES=(sabotar_pedido.sh sabotar_resposta.sh sabotar_cli.sh)
 falhas=0
 total=0
 for p in "${PARTES[@]}"; do

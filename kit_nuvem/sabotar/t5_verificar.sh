@@ -57,17 +57,16 @@ mut "verificar: instalacao.ok velho só some pelo trap" morto_por_sigkill \
 mut "verificar: versão do Claude não comparada à aprovada" claude_versao_nao_aprovada \
   '[ "$CV" = "$APROV" ] || falha' \
   'true || falha'
-mut "verificar: chaves obrigatórias do trava.json não conferidas" trava_sem_deny_ocultos \
+mut "verificar: chaves obrigatórias do trava.json não conferidas" trava_hooks_nao_gerenciados \
   'if(faltas.length){' \
   'if(false){'
 mut "sonda: só apaga a pasta temporária se montar() terminou" sonda_limpa_se_montar_quebra \
   '    if (T) fs.rmSync(T, { recursive: true, force: true })' \
   '    if (f) fs.rmSync(f.T, { recursive: true, force: true })' sonda_balcao.mjs
-mut "verificar: TEMPOS ignora SETUP_T0" tempos_setup_inteiro \
-  'if [ -n "${SETUP_T0:-}" ]; then
-  TEMPOS=' \
-  'if false; then
-  TEMPOS='
+mut "verificar: volta a gravar TEMPOS no instalacao.ok" tudo_ok \
+  '  echo "arvore_sha256=$SP_ARV"' \
+  '  echo "arvore_sha256=$SP_ARV"
+  echo "TEMPOS=verificacao=1.00 sonda=1.00"'
 mut "verificar: rc da sonda ignorado" sonda_red_sem_falha_aceito \
   '[ "$rc" -eq 0 ] || falha "canário:' \
   'true || falha "canário:'
@@ -79,12 +78,19 @@ mut "sonda: green sem RED aceito sem recusa" sonda_green_sem_red_aceito \
   "if (!(green.erro && /RECUSADO/.test(green.texto) && /não há RED pendente/.test(green.texto))) {" \
   "if (false) {" \
   sonda_balcao.mjs
-mut "verificar: jaula não conferida" jaula_quebrada \
-  '|| falha "jaula do juiz não sobe' \
-  '|| true "jaula do juiz não sobe'
-mut "verificar: orçamento ignorado" orcamento_estourado \
-  '|| falha "verificação levou' \
-  '|| true "verificação levou'
+mut "verificar: volta a exigir o usuário juiz" tudo_ok \
+  'e=$(grep "^balcao:" "$R/etc/passwd" 2>/dev/null)' \
+  'grep -q "^juiz:" "$R/etc/passwd" || falha "usuário juiz ausente"; e=$(grep "^balcao:" "$R/etc/passwd" 2>/dev/null)'
+mut "verificar: volta a exigir /srv/balcao-ocultos" tudo_ok \
+  'p="$R/srv/balcao-pareceres/$NOME"' \
+  'p="$R/srv/balcao-ocultos/$NOME"'
+mut "verificar: pasta de pareceres aberta aceita" pareceres_nao_0700 \
+  '[ "$(modo_red "$p")" = "root 700" ] || falha' \
+  'true || falha'
+mut "verificar: volta o orçamento de tempo" sem_medicoes \
+  'SONDA=$(sonda "$TOOLS_CLONE") || exit 1' \
+  'SONDA=$(sonda "$TOOLS_CLONE") || exit 1
+[ "${VERIFICAR_ORCAMENTO_S:-120}" -gt 0 ] || falha "verificação acima do orçamento"'
 mut "verificar: managed_sha256 do managed antigo (bloqueio)" tudo_ok \
   'echo "managed_sha256=$(sha "$TRAVA")"' \
   'echo "managed_sha256=$(sha "$CC/managed-settings.json")"'
@@ -118,17 +124,38 @@ mut "verificar: Superpowers fora da árvore aceito" superpowers_fora_da_arvore \
   'if [ "$SP_V" = "$FIX_SP_VERSAO" ] && [ "$SP_ARV" = "$FIX_SP_ARVORE" ]; then' \
   'if [ "$SP_V" = "$FIX_SP_VERSAO" ]; then'
 mut "verificar: registro do Superpowers ignorado (nova aprovada recusada)" sp_nova_igual_ao_registro \
-  'IFS=$'"'"'\t'"'"' read -r SP_RV SP_RA < "$SP_REG"; fi' \
-  ':; fi'
+  'SP_RA=$(awk' \
+  'SP_RA=$(: awk'
 mut "verificar: árvore do registro não comparada" sp_nova_arvore_diferente_do_registro \
-  'elif [ "$SP_V" = "$SP_RV" ] && [ "$SP_ARV" = "$SP_RA" ]; then' \
-  'elif [ "$SP_V" = "$SP_RV" ]; then'
+  '[ "$SP_V" = "$SP_RV" ] && [ "$SP_ARV" = "$SP_RA" ]; then' \
+  '[ "$SP_V" = "$SP_RV" ]; then'
 mut "verificar: versão do registro não comparada" sp_nova_versao_diferente_do_registro \
-  'elif [ "$SP_V" = "$SP_RV" ] && [ "$SP_ARV" = "$SP_RA" ]; then' \
-  'elif [ "$SP_ARV" = "$SP_RA" ]; then'
+  "'\$1==v{print \$2; exit}'" \
+  "'{print \$2; exit}'"
+mut "verificar: registro histórico lido só na 1ª linha" sp_nova_no_meio_do_historico \
+  "'\$1==v{print \$2; exit}'" \
+  "'NR==1&&\$1==v{print \$2}'"
 mut "verificar: Superpowers nova aceita sem registro" sp_nova_sem_registro \
-  'elif [ "$SP_V" = "$SP_RV" ] && [ "$SP_ARV" = "$SP_RA" ]; then' \
+  'elif [ "$SP_V" != "$FIX_SP_VERSAO" ] && [ "$SP_V" = "$SP_RV" ] && [ "$SP_ARV" = "$SP_RA" ]; then' \
   'elif true; then'
+mut "verificar: versão fixada aprovada pelo registro" fixada_aprovada_pelo_registro \
+  'elif [ "$SP_V" != "$FIX_SP_VERSAO" ] && [ "$SP_V" = "$SP_RV" ]' \
+  'elif [ "$SP_V" = "$SP_RV" ]'
+mut "verificar: dono do registro/pasta não conferido" sp_registro_dono_modo_reg_dono \
+  '[ "$(stat -c %u -- "$f")" = "$SP_U" ] &&' \
+  'true &&'
+mut "verificar: modo do registro/pasta não conferido" sp_registro_dono_modo_reg_0666 \
+  '[ $(( 0$(stat -c %a -- "$f") & 022 )) -eq 0 ]' \
+  'true'
+mut "verificar: escrita de grupo no registro aceita" sp_registro_dono_modo_reg_0620 \
+  '$(stat -c %a -- "$f") & 022 ))' \
+  '$(stat -c %a -- "$f") & 002 ))'
+mut "verificar: pasta do registro não conferida" sp_registro_dono_modo_dir_0777 \
+  'for f in "$R/var/lib/balcao" "$SP_REG"; do' \
+  'for f in "$SP_REG"; do'
+mut "verificar: arquivo do registro não conferido" sp_registro_dono_modo_reg_dono \
+  'for f in "$R/var/lib/balcao" "$SP_REG"; do' \
+  'for f in "$R/var/lib/balcao"; do'
 mut "verificar: registro link simbólico aceito" sp_registro_link \
   'if [ -f "$SP_REG" ] && [ ! -L "$SP_REG" ]; then' \
   'if [ -f "$SP_REG" ]; then'
@@ -148,5 +175,11 @@ mut "sonda: fixture depende do assinador de commit da máquina" sonda_sem_assina
   "'-c', 'commit.gpgsign=false', " \
   "" \
   sonda_balcao.mjs
+mut "verificar: formato da versão do Superpowers não conferido (bash)" sp_versao_fora_do_formato_1 \
+  '[[ $SP_V =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||' \
+  'true ||'
+mut "verificar: tipo/formato da versão não conferido no JSON (quebra de linha corta no read)" sp_versao_fora_do_formato_4 \
+  '(typeof v==="string"&&/^[0-9]+\.[0-9]+\.[0-9]+$/.test(v)?v:"-")' \
+  'v'
 echo "sabotagens t5: $mortas/$total morderam (problemas=$problemas)"
 [ "$mortas" = "$total" ] && [ "$problemas" = 0 ]

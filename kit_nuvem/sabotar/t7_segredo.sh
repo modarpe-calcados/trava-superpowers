@@ -8,12 +8,28 @@ set -u
 KIT=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 total=0; mordidas=0; problemas=0
 
+# nova_copia: monta em $COPIA a cópia que toda mutação usa (kit_nuvem/ + tools/ do repositório).
+nova_copia() {
+  COPIA=$(mktemp -d "${TMPDIR:-/tmp}/t7_sabot.XXXXXX") || { echo "ERRO: mktemp"; exit 2; }
+  cp -R "$KIT/kit_nuvem" "$KIT/tools" "$COPIA/" || { echo "ERRO: cópia"; rm -rf "$COPIA"; exit 2; }
+}
+
+# controle: a cópia montada como as mutações montam, SEM mutação, tem de passar no mesmo teste; senão toda
+# mutação "morre" sem provar nada (achado na caixa do PC). Falhou -> rc=2 e nenhuma mutação roda.
+controle() {
+  local COPIA saida; nova_copia
+  if ! saida=$(bash "$COPIA/kit_nuvem/testes/t7_segredo.sh" 2>&1); then
+    echo "CONTROLE FALHOU: t7_segredo.sh (cópia sem mutação)"; printf '%s\n' "$saida" | tail -n 15; rm -rf "$COPIA"; exit 2
+  fi
+  echo "controle: cópia sem mutação passa ($(printf '%s\n' "$saida" | tail -n 1))"; rm -rf "$COPIA"
+}
+controle
+
 # muta <caso esperado> <descrição> <arquivo relativo à cópia> <antigo> <novo> [<antigo> <novo> ...]
 muta() {
   local caso="$1" desc="$2" alvo="$3"; shift 3
   total=$((total + 1))
-  local COPIA; COPIA=$(mktemp -d "${TMPDIR:-/tmp}/t7_sabot.XXXXXX") || { echo "ERRO: mktemp"; exit 2; }
-  cp -R "$KIT/kit_nuvem" "$KIT/tools" "$COPIA/" || { echo "ERRO: cópia"; rm -rf "$COPIA"; exit 2; }
+  local COPIA; nova_copia
   if ! python3 - "$COPIA/$alvo" "$@" <<'PY'
 import sys
 arq, pares = sys.argv[1], sys.argv[2:]
@@ -62,12 +78,12 @@ muta token_fechado "revisor_cli sem o marcador (lerToken devolve o texto cru)" t
   "const MARCADOR_REDE = 'REDE_AUTENTICA';" "const MARCADOR_REDE = 'OUTRO_MARCADOR';"
 
 muta sem_segredo_no_texto "token no bootstrap" kit_nuvem/bootstrap_ambiente.sh \
-  "# TRAVA_RAIZ_TESTE e KIT_BASE_TESTE só valem em teste (TRAVA_TESTE=1); KIT_FORNECEDOR=clone: uso local. Sem segredo." "export CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-AAAAAAAAAAAAAAAA"
+  "# TRAVA_RAIZ_TESTE e KIT_BASE_TESTE só valem em teste (TRAVA_TESTE=1); KIT_FORNECEDOR=clone: só em teste. Sem segredo." "export CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-AAAAAAAAAAAAAAAA"
 muta sem_segredo_no_texto "token do GitHub noutro arquivo do kit" kit_nuvem/guarda_projeto.mjs \
   "#!/usr/bin/env node" "#!/usr/bin/env node
 const TOK = 'ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';"
 muta sem_segredo_no_texto "github_pat no bootstrap" kit_nuvem/bootstrap_ambiente.sh \
-  "# TRAVA_RAIZ_TESTE e KIT_BASE_TESTE só valem em teste (TRAVA_TESTE=1); KIT_FORNECEDOR=clone: uso local. Sem segredo." "# github_pat_AAAAAAAAAAAAAAAAAAAAAA_BBBBBBBBBBBBBBBB"
+  "# TRAVA_RAIZ_TESTE e KIT_BASE_TESTE só valem em teste (TRAVA_TESTE=1); KIT_FORNECEDOR=clone: só em teste. Sem segredo." "# github_pat_AAAAAAAAAAAAAAAAAAAAAA_BBBBBBBBBBBBBBBB"
 
 echo "sabotagens t7_segredo: $mordidas/$total mordidas"
 [ "$problemas" = 0 ]

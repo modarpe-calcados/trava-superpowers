@@ -4,7 +4,7 @@
 // saida: "OK" e rc 0, ou "RECUSA: <token>" e rc 3. Tokens: config_ausente, config_dono, config_invalida,
 // caminho_proibido, teste_proibido. Nenhum efeito colateral.
 // esquema: {"esquema":1,"raiz":abs,"claude":abs,"alvo":branch,"testes":{"pasta":rel,"padrao":"*.ext"},"codigo":[rel,...],"teste":[argv]}
-// opcional (A5.1): "extensoes":[ext,...] das pastas de codigo, lista nao vazia de EXTENSOES; ausente = [".js"].
+// opcional (A5.1): "extensoes" — aceita por compatibilidade e ignorada (item 6: qualquer extensao nas pastas de codigo).
 // opcional (A5.4): "ocultos":{"modo":"funcao"} (ausente = este) ou
 // {"modo":"suite_congelada","pasta":abs,"verificador_sha256":"<64 hex minusculo>"}.
 // opcional (AJPLANO D): "exige_plano": booleano (ausente = true; so false desliga a porta do RED) e
@@ -14,8 +14,6 @@ import path from 'node:path'
 
 const CAMPOS = ['esquema', 'raiz', 'claude', 'alvo', 'testes', 'codigo', 'teste']
 const OPCIONAIS = ['extensoes', 'ocultos', 'livres', 'exige_plano', 'plano_mestre']
-// extensoes que o agente pode gravar nas pastas de codigo (lista branca; .sh e afins nunca)
-const EXTENSOES = new Set(['.js', '.mjs', '.cjs', '.sql'])
 // alvo = branch de destino da entrega (A1, REA 7565671507), pelas regras do `git check-ref-format --branch`
 function branchValida (b) {
   if (typeof b !== 'string' || b === '' || b === '@' || b.startsWith('-') || b.startsWith('/')) return false
@@ -58,8 +56,6 @@ if (!deRootSemEscritaAlheia(fs.lstatSync(path.dirname(path.resolve(arq))))) recu
 let c
 try { c = JSON.parse(fs.readFileSync(arq, 'utf8')) } catch { recusa('config_invalida') }
 if (!ehObjeto(c) || !mesmasChaves(c, CAMPOS.concat(OPCIONAIS.filter(k => Object.hasOwn(c, k)))) || c.esquema !== 1) recusa('config_invalida')
-if (Object.hasOwn(c, 'extensoes') && (!Array.isArray(c.extensoes) || c.extensoes.length === 0 ||
-  !c.extensoes.every(e => typeof e === 'string' && EXTENSOES.has(e)))) recusa('config_invalida')
 if (Object.hasOwn(c, 'ocultos') && !(ehObjeto(c.ocultos) && (
   (c.ocultos.modo === 'funcao' && mesmasChaves(c.ocultos, ['modo'])) ||
   (c.ocultos.modo === 'suite_congelada' && mesmasChaves(c.ocultos, ['modo', 'pasta', 'verificador_sha256']) &&

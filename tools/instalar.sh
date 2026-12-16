@@ -2,8 +2,8 @@
 # Instala o balcão nesta máquina. Idempotente: pode rodar quantas vezes quiser.
 # Uso:  sudo bash tools/instalar.sh <usuario-que-roda-o-agente>      (ex.: agent)
 #
-# - cria os usuários de sistema `balcao` e `juiz` (sem login), se não existirem;
-# - cria /srv/balcao-ocultos/<repo> e /srv/balcao-pareceres/<repo> (root:root 0700),
+# - cria o usuário de sistema `balcao` (sem login), se não existir;
+# - cria /srv/balcao-pareceres/<repo> (root:root 0700),
 #   sem apagar o que já estiver dentro;
 # - deixa o projeto com dono root, sem escrita de grupo/outros e com o+rX
 #   (`balcao` lê, não grava);
@@ -35,7 +35,6 @@ PROJ="$(gitp rev-parse --show-toplevel 2>/dev/null || echo "$AQUI")"
 COMUM="$(gitp rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 # Mesmo nome que o balcao.js usa (nomeRepo): pasta que contém o .git comum (vale em worktree).
 if [ -n "$COMUM" ]; then REPO="$(basename "$(dirname "$COMUM")")"; else REPO="$(basename "$PROJ")"; fi
-OCULTOS="$PREFIXO/srv/balcao-ocultos/$REPO"
 PARECERES="$PREFIXO/srv/balcao-pareceres/$REPO"
 
 relatorio=()
@@ -50,7 +49,7 @@ indisponivel() {
   echo "Em contêiner Docker isso costuma exigir --cap-add SYS_ADMIN (ou --privileged) e seccomp que permita unshare." >&2
   exit 1
 }
-# Item 9: sem algum destes binários a jaula do juiz não sobe e todo GREEN com ocultos viraria pane.
+# Item 9: sem algum destes binários o balcão não roda os testes nem o consultar.
 for f in mount unshare setpriv runuser; do
   case "$f" in mount) pacote=mount ;; *) pacote=util-linux ;; esac
   command -v "$f" >/dev/null 2>&1 || indisponivel "comando '$f' não encontrado: falta o pacote $pacote (ex.: apt-get install $pacote)"
@@ -64,7 +63,7 @@ linha "jaula (unshare mount/net/ipc/pid + mount-proc): ok"
 
 # ---------- 2. usuários de sistema ----------
 NOLOGIN="$(command -v nologin || echo /usr/sbin/nologin)"
-for u in balcao juiz; do
+for u in balcao; do
   if id -u "$u" >/dev/null 2>&1; then
     linha "usuário $u: já existe (uid $(id -u "$u"))"
   elif useradd -r -M -d /nonexistent -s "$NOLOGIN" "$u"; then
@@ -74,9 +73,9 @@ for u in balcao juiz; do
   fi
 done
 
-# balcao e juiz não podem ter rota de privilégio: zero regras de sudo e fora de grupos
+# balcao não pode ter rota de privilégio: zero regras de sudo e fora de grupos
 # que dão root na prática. Falha fechada: saída do sudo que não dá para ler também recusa.
-for u in balcao juiz; do
+for u in balcao; do
   if command -v sudo >/dev/null 2>&1; then
     s="$(LC_ALL=C sudo -n -l -U "$u" 2>&1)"
     if printf '%s\n' "$s" | grep -q "is not allowed to run sudo"; then :
@@ -96,16 +95,12 @@ for u in balcao juiz; do
 done
 
 # setpriv e runuser de verdade, com os usuários já existentes.
-setpriv --reuid juiz --regid juiz --clear-groups --no-new-privs true 2>/dev/null \
-  || indisponivel "setpriv --reuid juiz --regid juiz --clear-groups --no-new-privs true falhou"
-unshare --mount --net --ipc --pid --fork --kill-child --mount-proc \
-  setpriv --reuid juiz --regid juiz --clear-groups --no-new-privs true 2>/dev/null \
-  || indisponivel "jaula completa (unshare + setpriv como juiz) falhou"
+setpriv --pdeathsig KILL -- true 2>/dev/null || indisponivel "setpriv --pdeathsig KILL -- true falhou"
 runuser -u balcao -- true 2>/dev/null || indisponivel "runuser -u balcao -- true falhou"
-linha "setpriv (juiz, no-new-privs) e runuser (balcao): ok"
+linha "setpriv e runuser (balcao): ok"
 
-# ---------- 3. pastas de ocultos e pareceres ----------
-for d in "$OCULTOS" "$PARECERES"; do
+# ---------- 3. pasta de pareceres ----------
+for d in "$PARECERES"; do
   if [ -d "$d" ]; then estado="já existia"; else mkdir -p "$d" || { echo "erro: mkdir $d" >&2; exit 1; }; estado="criada"; fi
   chown root:root "$d" && chmod 0700 "$d" || { echo "erro: chown/chmod $d" >&2; exit 1; }
   linha "$d: $estado, root:root 0700"

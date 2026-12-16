@@ -7,12 +7,28 @@ set -u
 KIT=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 total=0; mordidas=0; problemas=0
 
+# nova_copia: monta em $COPIA a cópia que toda mutação usa (kit_nuvem/ + tools/ do repositório).
+nova_copia() {
+  COPIA=$(mktemp -d "${TMPDIR:-/tmp}/t10_sabot.XXXXXX") || { echo "ERRO: mktemp"; exit 2; }
+  cp -R "$KIT/kit_nuvem" "$KIT/tools" "$COPIA/" || { echo "ERRO: cópia"; rm -rf "$COPIA"; exit 2; }
+}
+
+# controle: a cópia montada como as mutações montam, SEM mutação, tem de passar no mesmo teste; senão toda
+# mutação "morre" sem provar nada (achado na caixa do PC). Falhou -> rc=2 e nenhuma mutação roda.
+controle() {
+  local COPIA saida; nova_copia
+  if ! saida=$(bash "$COPIA/kit_nuvem/testes/t10_inbox.sh" 2>&1); then
+    echo "CONTROLE FALHOU: t10_inbox.sh (cópia sem mutação)"; printf '%s\n' "$saida" | tail -n 15; rm -rf "$COPIA"; exit 2
+  fi
+  echo "controle: cópia sem mutação passa ($(printf '%s\n' "$saida" | tail -n 1))"; rm -rf "$COPIA"
+}
+controle
+
 # muta <caso esperado> <descrição> <arquivo relativo à cópia> <antigo> <novo> [<antigo> <novo> ...]
 muta() {
   local caso="$1" desc="$2" alvo="$3"; shift 3
   total=$((total + 1))
-  local COPIA; COPIA=$(mktemp -d "${TMPDIR:-/tmp}/t10_sabot.XXXXXX") || { echo "ERRO: mktemp"; exit 2; }
-  cp -R "$KIT/kit_nuvem" "$KIT/tools" "$COPIA/" || { echo "ERRO: cópia"; rm -rf "$COPIA"; exit 2; }
+  local COPIA; nova_copia
   if ! python3 - "$COPIA/$alvo" "$@" <<'PY'
 import sys
 arq, pares = sys.argv[1], sys.argv[2:]

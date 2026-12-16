@@ -1,0 +1,57 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__balcao__registrar_red|mcp__balcao__registrar_green|mcp__balcao__consultar|mcp__balcao__estado|mcp__balcao__juntar|mcp__balcao__pedir_decisao|mcp__balcao__avisar_coordenador|mcp__balcao__registrar_plano",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/timeout -s KILL 20 /usr/bin/node /etc/claude-code/porta.mjs || exit 2",
+            "timeout": 30,
+            "onFailure": "block"
+          },
+          {
+            "type": "command",
+            "command": "/usr/bin/timeout -s KILL 20 /usr/bin/sudo -n __NODE__ __BALCAO__ --despacho || exit 2",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/timeout -s KILL 20 /usr/bin/node /etc/claude-code/porta_agent.mjs || exit 2",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "VERSAO_JSON=/etc/claude-code/versao.json /usr/bin/timeout -s KILL 20 /usr/bin/node /etc/claude-code/porta_versao.mjs || exit 2",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "VERSAO_JSON=/etc/claude-code/versao.json /usr/bin/timeout -s KILL 20 /usr/bin/node /etc/claude-code/porta_versao.mjs || exit 2",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}

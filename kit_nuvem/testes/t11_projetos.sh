@@ -4,9 +4,8 @@
 #    tools/config_projeto.mjs (o mesmo do PC e do balcão).
 # 2. estoque_config: existe a config estoque do repositório real do sistema novo de estoque, com os valores
 #    combinados (alvo = ramo só de teste, nunca o ramo de trabalho da sessão do estoque).
-# 3. estoque_ocultos: existe a pasta kit_nuvem/projetos/estoque.ocultos/.
-# 4. estoque_proibidos: nenhum caminho que a sessão do estoque proibiu cai em codigo, testes ou livres.
-# 5. estoque_detectar: com um clone do worker-estoque-calcados e um clone da ponte (sem config) em /home/user,
+# 3. sem_ocultos: kit_nuvem/projetos/ só tem configs <nome>.json (o balcão novo não tem testes ocultos).
+# 4. estoque_detectar: com um clone do worker-estoque-calcados e um clone da ponte (sem config) em /home/user,
 #    detectar_projeto acha "estoque".
 # Saída: "OK <caso>" ou "FALHOU <caso>: <motivo>"; rc 0 só se todos passarem.
 # Os caminhos são relativos a ESTE arquivo (a sabotagem roda numa cópia de kit_nuvem/ + tools/).
@@ -58,32 +57,12 @@ else
   if [ -n "$dif" ]; then falhou estoque_config "campos diferentes do combinado: $dif"; else ok estoque_config; fi
 fi
 
-# --- 3. estoque_ocultos ---
-if [ -d "$KN/projetos/estoque.ocultos" ] && [ ! -L "$KN/projetos/estoque.ocultos" ]; then ok estoque_ocultos
-else falhou estoque_ocultos "sem a pasta kit_nuvem/projetos/estoque.ocultos/"; fi
+# --- 3. sem_ocultos: só configs <nome>.json em projetos/ ---
+outros=$(cd "$KN/projetos" && find . -mindepth 1 -maxdepth 1 ! -name '*.json' -printf '%P ')
+if [ -z "$outros" ]; then ok sem_ocultos
+else falhou sem_ocultos "kit_nuvem/projetos/ tem o que não é config: $outros"; fi
 
-# --- 4. estoque_proibidos: nenhum caminho proibido (nem pasta que o contenha) em codigo, testes ou livres ---
-if [ ! -f "$EST" ]; then falhou estoque_proibidos "sem kit_nuvem/projetos/estoque.json"
-else
-  cruza=$(node -e '
-    const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
-    const PROIBIDOS = ["src", "wrangler.toml", "novo/wrangler.toml", "novo/wrangler*.toml", "novo/publicar.sh",
-      "novo/LIBERACAO.txt", "novo/ferramentas/cadastrar_segredos_vigia.ps1", ".github/workflows",
-      "docs/superpowers/plans", ".superpowers/sdd/2026-11-12-sistema-novo-estoque"]
-    const partes = s => s.replace(/\/\*\*$/, "").split("/").filter(p => p !== "" && p !== ".")
-    const casa = (glob, nome) => new RegExp("^" + glob.split("*").map(x => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$").test(nome)
-    // a é prefixo (por componente, com glob * em cada lado) de b, ou b de a
-    const cruzam = (a, b) => { const n = Math.min(a.length, b.length)
-      for (let i = 0; i < n; i++) if (!casa(a[i], b[i]) && !casa(b[i], a[i])) return false
-      return true }
-    const escrita = [...(c.codigo || []), ...(c.testes ? [c.testes.pasta] : []), ...(c.livres || [])]
-    const ruins = []
-    for (const e of escrita) for (const p of PROIBIDOS) if (cruzam(partes(String(e)), partes(p))) ruins.push(e + "×" + p)
-    console.log(ruins.join(","))' "$EST" 2>&1)
-  if [ -n "$cruza" ]; then falhou estoque_proibidos "caminho proibido gravável: $cruza"; else ok estoque_proibidos; fi
-fi
-
-# --- 5. estoque_detectar (raiz falsa) ---
+# --- 4. estoque_detectar (raiz falsa) ---
 R=$(mktemp -d /tmp/t11_raiz.XXXXXX) || exit 1; TMPS+=("$R"); chmod 0755 "$R"; mkdir -p "$R/home/user"
 repo_falso() { local d="$R/home/user/$1"; mkdir -p "$d" && git init -q "$d" && git -C "$d" remote add origin "$2"; }
 repo_falso worker-estoque-calcados "http://local_proxy@127.0.0.1:43121/git/modarpe-calcados/worker-estoque-calcados"

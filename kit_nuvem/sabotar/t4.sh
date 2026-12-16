@@ -12,6 +12,11 @@ falhas=0; mordidas=0
 roda() { TRAVA_MODELO="$1" timeout 60 node --test "$TESTE" >"$T/saida" 2>&1; }
 
 roda "$MOD" || { echo "BASE_VERMELHA: t4_trava.mjs falha sem sabotagem"; exit 1; }
+# controle: a cópia montada como sabota monta (cp para $T/<nome>.json), SEM sabotagem, tem de passar; a base acima roda
+# no modelo real, não na cópia. Senão toda sabotagem "morde" sem provar nada (achado na caixa do PC). Falhou -> rc=2.
+cp "$MOD" "$T/controle.json"
+roda "$T/controle.json" || { echo "CONTROLE FALHOU: t4.sh (cópia sem sabotagem $T/controle.json)"; tail -n 15 "$T/saida"; exit 2; }
+echo "controle: cópia sem sabotagem passa"
 
 sabota() {
   local nome="$1"; shift
@@ -40,15 +45,19 @@ sabota sendmessage_fora '"SendMessage", ' ''
 sabota remote_fora_allow ' "mcp__claude-code-remote__*",' ''
 sabota remote_negado '"Agent(isolation:*)",' '"Agent(isolation:*)", "mcp__claude-code-remote__send_message",'
 sabota strict_allowlist '"network": {' '"network": { "strictAllowlist": true,'
-sabota rede_sem_com '"*.com", ' ''
+# rede livre: voltar a uma lista de domínios (só .com, ou .com + .org) ou negar um host tem de morder
+sabota rede_so_com '"allowedDomains": ["*"]' '"allowedDomains": ["*.com"]'
+sabota rede_lista_tld '"allowedDomains": ["*"]' '"allowedDomains": ["*", "*.com", "*.org"]'
+sabota rede_negada '"allowedDomains": ["*"]' '"allowedDomains": ["*"], "deniedDomains": ["*.org"]'
 # terminal_livre
 sabota bash_fora_allow '"Bash", ' ''
 sabota sem_escrita_tmp '"allowWrite": ["/tmp", ' '"allowWrite": ['
 sabota sem_escrita_casa '"/tmp", "~", ' '"/tmp", '
 # codigo_so_pelo_balcao
-sabota edit_raiz_livre '"Edit(/@RAIZ@/**)",' ''
+sabota edit_fechado_livre '"Edit(/@FECHADO@/**)",' ''
+sabota edit_arquivo_fechado_livre '"Edit(/@FECHADO@)",' ''
 sabota edit_srv_livre '"Edit(//srv/**)",' ''
-sabota bash_grava_raiz '"denyWrite": ["@RAIZ@", ' '"denyWrite": ['
+sabota bash_grava_fechado '"denyWrite": ["@FECHADO@", ' '"denyWrite": ['
 # (só tirar /opt/balcao do denyWrite não é violação: /opt não está no allowWrite; por isso libera "/" junto)
 sabota bash_grava_opt '"/opt/balcao", "/var/lib/balcao",' '"/var/lib/balcao",' '"allowWrite": ["/tmp", ' '"allowWrite": ["/", "/tmp", '
 sabota bash_grava_etc '"/etc", ' '' '"allowWrite": ["/tmp", ' '"allowWrite": ["/", "/tmp", '
@@ -59,11 +68,14 @@ sabota fura_sandbox '"allowUnsandboxedCommands": false' '"allowUnsandboxedComman
 sabota falha_aberta '"failIfUnavailable": true' '"failIfUnavailable": false'
 sabota comando_excluido '"failIfUnavailable": true,' '"failIfUnavailable": true, "excludedCommands": ["git *"],'
 # sem_bypass
-sabota modo_default '"defaultMode": "dontAsk"' '"defaultMode": "default"'
 sabota bypass_liberado '"disableBypassPermissionsMode": "disable"' '"disableBypassPermissionsMode": "enable"'
-sabota auto_liberado '"disableAutoMode": "disable"' '"disableAutoMode": "enable"'
 sabota regras_do_usuario '"allowManagedPermissionRulesOnly": true' '"allowManagedPermissionRulesOnly": false'
 sabota agent_isolado '"Agent(isolation:*)",' ''
+# ferramenta_livre: voltar a lista fechada (dontAsk), travar o modo auto ou negar ferramenta inteira tem de morder
+sabota lista_fechada '"permissions": {' '"permissions": { "defaultMode": "dontAsk",'
+sabota auto_travado '"permissions": {' '"permissions": { "disableAutoMode": "disable",'
+sabota outro_mcp_negado '"Agent(isolation:*)",' '"Agent(isolation:*)", "mcp__*",'
+sabota ferramenta_nova_negada '"Agent(isolation:*)",' '"Agent(isolation:*)", "FerramentaNova",'
 # hooks_so_managed
 sabota hooks_do_usuario '"allowManagedHooksOnly": true' '"allowManagedHooksOnly": false'
 sabota sem_porta_agent '"matcher": "Agent|Task"' '"matcher": "Agentx"'
@@ -78,13 +90,13 @@ for n in $DESP; do
   SEM="$(printf '%s' "$MATCHER_DESP" | tr '|' '\n' | grep -vx "mcp__balcao__$n" | paste -sd'|')"
   sabota "despacho_sem_$n" "\"matcher\": \"$MATCHER_DESP\"" "\"matcher\": \"$SEM\""
 done
-sabota hook_fora_opt '/opt/balcao/@SHA@/porta/porta_canario.mjs' '/tmp/porta_canario.mjs'
+sabota hook_fora_porta '/etc/claude-code/porta/porta_stop.mjs' '/tmp/porta_stop.mjs'
+sabota hook_porta_inexistente '/etc/claude-code/porta/porta_stop.mjs' '/etc/claude-code/porta/porta_parar.mjs'
 sabota sp_nao_forcado '"superpowers@superpowers-marketplace": true' '"superpowers@superpowers-marketplace": false'
 sabota sem_stop '"Stop": [' '"StopX": ['
 
-# ocultos_sem_leitura
-sabota read_ocultos_livre '"Read(//srv/balcao-ocultos/**)",' ''
-sabota bash_le_ocultos '"denyRead": ["/srv/balcao-ocultos", ' '"denyRead": ['
+# sem_ocultos
+sabota volta_ocultos '"Read(//srv/balcao-pareceres/**)",' '"Read(//srv/balcao-ocultos/**)", "Read(//srv/balcao-pareceres/**)",'
 # pareceres_sem_leitura
 sabota read_pareceres_livre '"Read(//srv/balcao-pareceres/**)",' ''
 sabota bash_le_pareceres '"/srv/balcao-pareceres", "/etc/balcao"' '"/etc/balcao"'
@@ -95,8 +107,11 @@ sabota bash_le_etc_balcao '"/etc/balcao", "@KIT@"' '"@KIT@"'
 sabota edit_var_lib_livre '"Edit(//var/lib/balcao*/**)",' ''
 sabota bash_grava_entregas '"/var/lib/balcao-entregas", ' '' '"allowWrite": ["/tmp", ' '"allowWrite": ["/", "/tmp", '
 # arvore_do_projeto_sem_escrita (tools/ e testes/ além de src e .git)
-sabota edit_so_src_git '"Edit(/@RAIZ@/**)",' '"Edit(/@RAIZ@/src/**)", "Edit(/@RAIZ@/.git/**)",'
-sabota bash_grava_tools '"denyWrite": ["@RAIZ@", ' '"denyWrite": ["@RAIZ@/src", "@RAIZ@/.git", '
+sabota edit_so_src_git '"Edit(/@FECHADO@/**)",' '"Edit(/@RAIZ@/src/**)", "Edit(/@RAIZ@/.git/**)",'
+sabota bash_grava_tools '"denyWrite": ["@FECHADO@", ' '"denyWrite": ["@RAIZ@/src", "@RAIZ@/.git", '
+# raiz_livre_fora_do_fechado (prova real 16/12): voltar a fechar a raiz inteira tem de ser pego
+sabota edit_raiz_inteira_fechada '"Edit(/@FECHADO@/**)",' '"Edit(/@FECHADO@/**)", "Edit(/@RAIZ@/**)",'
+sabota bash_raiz_inteira_fechada '"denyWrite": ["@FECHADO@", ' '"denyWrite": ["@FECHADO@", "@RAIZ@", '
 # item 5 do parecer: ferramenta a mais no matcher do despacho (o matcher é exatamente FERRAMENTAS_DESPACHO)
 sabota despacho_a_mais "\"matcher\": \"$MATCHER_DESP\"" "\"matcher\": \"$MATCHER_DESP|mcp__balcao__fantasma\""
 # kit_sem_leitura
@@ -109,7 +124,7 @@ sabota read_tudo_negado '"Read(/@KIT@/**)"' '"Read(/@KIT@/**)", "Read(//**)"'
 sabota read_negado_inteiro '"Read(/@KIT@/**)"' '"Read(/@KIT@/**)", "Read"'
 sabota bash_nao_le_casa '"denyRead": [' '"denyRead": ["/home/user", "~", '
 sabota bash_nao_le_etc '"/etc/balcao", "@KIT@"' '"/etc", "@KIT@"'
-sabota bash_nao_le_srv '"denyRead": ["/srv/balcao-ocultos", ' '"denyRead": ["/srv", '
+sabota bash_nao_le_srv '"denyRead": ["/srv/balcao-pareceres", ' '"denyRead": ["/srv", "/srv/balcao-pareceres", '
 sabota allowread_reabre '"denyRead": [' '"allowRead": ["/srv"], "denyRead": ['
 
 echo "mordidas=$mordidas falhas=$falhas"

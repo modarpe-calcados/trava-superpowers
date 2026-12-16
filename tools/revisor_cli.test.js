@@ -437,9 +437,9 @@ confere('flagsAusentes: help vazio → acusa todas', cli.flagsAusentes('').lengt
   }
 }
 
-// AJEF 2: o balcão roda o revisor em PARALELO com os ocultos. Para isso o CLI roda fora do laço de eventos:
+// AJEF 2: o CLI do revisor roda fora do laço de eventos do balcão:
 // executarAssincrono tem o contrato do spawnSync (status, signal, stdout, stderr, error; timeout com killSignal;
-// maxBuffer; input pelo stdin) mas devolve uma promessa, e aceita `signal` (AbortSignal) para cancelar.
+// maxBuffer; input pelo stdin) mas devolve uma promessa.
 (async () => {
   const BASE = { encoding: 'utf8', killSignal: 'SIGKILL', maxBuffer: 1024, cwd: os.tmpdir(), env: { PATH: '/usr/bin:/bin' } };
   const ex = cli.executarAssincrono;
@@ -454,25 +454,19 @@ confere('flagsAusentes: help vazio → acusa todas', cli.flagsAusentes('').lengt
     const r2 = await ex('/bin/sh', ['-c', 'sleep 5'], Object.assign({ timeout: 200 }, BASE));
     confere('assíncrono: prazo mata com SIGKILL e devolve error (ETIMEDOUT)', r2.error && r2.error.code === 'ETIMEDOUT' &&
       r2.signal === 'SIGKILL' && Date.now() - t < 2000, { e: r2.error && r2.error.code, s: r2.signal, ms: Date.now() - t });
-    const ac = new AbortController(); setTimeout(() => ac.abort(), 100); t = Date.now();
-    const r3 = await ex('/bin/sh', ['-c', 'sleep 5'], Object.assign({ timeout: 5000, signal: ac.signal }, BASE));
-    confere('assíncrono: cancelar (signal) mata o CLI e devolve error', r3.error && r3.signal === 'SIGKILL' && Date.now() - t < 2000,
-      { e: r3.error && r3.error.message, s: r3.signal, ms: Date.now() - t });
     const r4 = await ex('/bin/sh', ['-c', 'head -c 5000 /dev/zero; sleep 5'], Object.assign({ timeout: 5000 }, BASE));
     confere('assíncrono: saída acima do maxBuffer mata e devolve error', r4.error && r4.signal === 'SIGKILL', { e: r4.error && r4.error.message, s: r4.signal });
     const r5 = await ex('/caminho/que/nao/existe', [], Object.assign({ timeout: 5000 }, BASE));
     confere('assíncrono: erro de spawn vira error (não lança)', r5.error && r5.error.code === 'ENOENT', r5.error && r5.error.code);
   }
-  // criarRevisorCli com um executor que devolve promessa: devolve promessa, repassa o cancelamento e só apaga o
-  // cwd depois da resposta; as regras de resposta (status, JSON, token) são as mesmas.
+  // criarRevisorCli com um executor que devolve promessa: devolve promessa e só apaga o cwd depois da
+  // resposta; as regras de resposta (status, JSON, token) são as mesmas.
   {
-    const ac = new AbortController();
     const { visto, executar } = falso(Promise.resolve({ status: 0, signal: null, stdout: JSON.stringify(OK), stderr: '' }));
-    let p; try { p = cli.criarRevisorCli(executar, SEM_GER)(PEDIDO, { tempoMs: 1234, sinal: ac.signal }); } catch (e) { p = e; }
+    let p; try { p = cli.criarRevisorCli(executar, SEM_GER)(PEDIDO, { tempoMs: 1234 }); } catch (e) { p = e; }
     confere('executor assíncrono → revisorReal devolve promessa', !!p && typeof p.then === 'function', typeof p);
     const v = await Promise.resolve(p).catch(e => e);
     confere('executor assíncrono → JSON do envelope', JSON.stringify(v) === JSON.stringify(OK), String(v));
-    confere('executor assíncrono → cancelamento repassado como signal', visto.opcoes.signal === ac.signal);
     confere('executor assíncrono → cwd apagado depois da resposta', visto.cwdVazio && !fs.existsSync(visto.opcoes.cwd), visto.opcoes.cwd);
     let p2; try { p2 = cli.criarRevisorCli(falso(Promise.resolve({ status: 7, signal: null, stdout: '', stderr: '' })).executar, SEM_GER)(PEDIDO, { tempoMs: 1000 }); } catch (e) { p2 = Promise.reject(e); }
     const e2 = await Promise.resolve(p2).then(() => null, e => e);

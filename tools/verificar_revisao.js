@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 'use strict';
 // Verificador do posto revisor (desenho §4), para o portão da sessão do PC, que roda uma CÓPIA FIXA fora do repo:
-// `node /opt/balcao-portao/verificar_revisao.js --repo <raiz do projeto> --projeto <nome da config> --prompt-sha256 <H1> --regras-sha256 <H2> --modelo <id> <commit>...`.
-// --repo é obrigatório e tem de ser a raiz de um repositório git; sem ele (ou sem H1/H2/--modelo), falha fechado.
+// `node /opt/balcao-portao/verificar_revisao.js --repo <raiz do projeto> --projeto <nome da config> --prompt-sha256 <H1> --modelo <id> <commit>...`.
+// --repo é obrigatório e tem de ser a raiz de um repositório git; sem ele (ou sem H1/--modelo), falha fechado.
 // --projeto (A3.8) é obrigatório: nome ^[a-z0-9][a-z0-9._-]{0,63}$ sem '..'; config /etc/balcao/projetos/<nome>.json
 // (BALCAO_PROJETOS só com a marca de teste) validada por config_projeto.mjs AO LADO deste arquivo (!= OK → "config — <token>")
 // e com realpath(raiz) == realpath(--repo) (senão "config — raiz_divergente"). Nunca cai para o nome do repo.
-// Para cada commit que toca src/, exige: trailer "Revisao: aprovado sha256=<H>", registro <PARECERES>/<H>.json existente,
+// Para cada commit que toca as pastas de código da config (config.codigo), exige: trailer "Revisao: aprovado sha256=<H>", registro <PARECERES>/<H>.json existente,
 // sha256(JSON canônico do registro) = H, aprovado === true, red_commit = pai do commit e diff_sha256 = sha256 do diff
-// real (`git diff <commit>^ <commit> -- src/`), só src/ no commit, teste do RED = teste_sha256, prompt_sha256 = H1,
-// regras_versao = H2, modelo = <id> e as chaves de resposta_bruta.modelUsage (o modelo EFETIVO) exatamente [<id>]
+// real (`git diff <commit>^ <commit> -- <pastas>`), só as pastas de código no commit, teste do RED = teste_sha256, prompt_sha256 = H1,
+// modelo = <id> e as chaves de resposta_bruta.modelUsage (o modelo EFETIVO) exatamente [<id>]
 // (valores esperados fixados por quem chama; sem eles, falha fechado). Só o trailer não basta:
-// qualquer um com permissão de commit escreve essa string. Commit que não toca src/ passa sem trailer. Saída: "REVISAO_OK" (rc 0) ou "REVISAO_FALHOU: ..." (rc 1).
+// qualquer um com permissão de commit escreve essa string. Commit que não toca as pastas de código passa sem trailer. Saída: "REVISAO_OK" (rc 0) ou "REVISAO_FALHOU: ..." (rc 1).
 // PARECERES = /srv/balcao-pareceres/<nome da config de --projeto> (onde o balcão grava; nunca o nome do repo); BALCAO_PARECERES só vale com a marca de modo de teste ao lado (como no balcão).
 const fs = require('fs');
 const path = require('path');
@@ -23,22 +23,24 @@ const sha256 = txt => crypto.createHash('sha256').update(txt).digest('hex');
 const canonico = o => Array.isArray(o) ? '[' + o.map(canonico).join(',') + ']'
   : (o && typeof o === 'object') ? '{' + Object.keys(o).sort().map(k => JSON.stringify(k) + ':' + canonico(o[k])).join(',') + '}'
   : JSON.stringify(o);
-// Diff de src/ com flags fixas (o mesmo comando no balcão, antes do commit, e aqui, depois).
+// Diff das pastas de código com flags fixas (o mesmo comando no balcão, antes do commit, e aqui, depois).
 const DIFF_SRC = ['diff', '--no-ext-diff', '--no-color', '--no-renames', '--full-index'];
 const TRAILER = /^Revisao: aprovado sha256=([0-9a-f]{64})$/m;
 
-function verificarCommit(git, pareceres, esperados, commit) {
+function verificarCommit(git, pareceres, esperados, codigo, commit) {
   let c;
   try { c = git('rev-parse', '--verify', '--quiet', commit + '^{commit}').trim(); } catch (e) { return 'commit inexistente: ' + commit; }
   let pai;
   try { pai = git('rev-parse', '--verify', '--quiet', c + '^').trim(); } catch (e) { return c + ': commit sem pai (raiz) não é verificável'; }
-  const diff = git(...DIFF_SRC, pai, c, '--', 'src/');
-  if (diff === '') return null; // não toca src/
-  // Achado 1: o GREEN só pode tocar src/ (diff completo do commit = diff de src/). Fora de src/ → falha nomeando.
-  const fora = git('diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', pai, c).split('\0').filter(a => a && !a.startsWith('src/'));
-  if (fora.length) return c + ': GREEN mexe fora de src/: ' + fora.join(', ');
+  // Item 11: as pastas de código são as da config (config.codigo), as mesmas do diff_sha256 do balcão.
+  const diff = git(...DIFF_SRC, pai, c, '--', ...codigo);
+  if (diff === '') return null; // não toca as pastas de código
+  // Achado 1: o GREEN só pode tocar as pastas de código (diff completo do commit = diff delas). Fora → falha nomeando.
+  const dentro = a => codigo.some(d => a === d || a.startsWith(d + '/'));
+  const fora = git('diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', pai, c).split('\0').filter(a => a && !dentro(a));
+  if (fora.length) return c + ': GREEN mexe fora das pastas de código (' + codigo.join(', ') + '): ' + fora.join(', ');
   const m = TRAILER.exec(git('log', '-1', '--format=%B', c));
-  if (!m) return c + ': toca src/ e não tem trailer "Revisao: aprovado sha256=<H>"';
+  if (!m) return c + ': toca as pastas de código e não tem trailer "Revisao: aprovado sha256=<H>"';
   const H = m[1];
   let texto;
   // Achado 3: ausente e sem permissão são falhas diferentes (as duas falham); outro erro vai com o código.
@@ -60,9 +62,8 @@ function verificarCommit(git, pareceres, esperados, commit) {
   let teste;
   try { teste = git('cat-file', 'blob', c + ':' + red[1]); } catch (e) { return c + ': teste do RED ' + red[1] + ' não existe no commit'; }
   if (sha256(teste) !== reg.teste_sha256) return c + ': teste do RED ' + red[1] + ' no commit não bate com teste_sha256 do registro';
-  // Achado 2: o registro foi feito com o prompt e as regras esperados por quem chama (o portão fixa os valores).
+  // Achado 2: o registro foi feito com o prompt esperado por quem chama (o portão fixa o valor).
   if (reg.prompt_sha256 !== esperados.prompt) return c + ': prompt_sha256 do registro não é o esperado (--prompt-sha256)';
-  if (reg.regras_versao !== esperados.regras) return c + ': regras_versao do registro não é a esperada (--regras-sha256)';
   // Achado 3 do Auditor (PR #135): o modelo declarado é o esperado, e o EFETIVO (chaves de modelUsage na resposta
   // bruta do CLI) é exatamente esse, sem outro modelo no meio.
   if (reg.modelo !== esperados.modelo) return c + ': modelo do registro não é o esperado (--modelo)';
@@ -76,11 +77,11 @@ function verificarCommit(git, pareceres, esperados, commit) {
   return null;
 }
 
-// Argumentos: --repo <raiz> --prompt-sha256 <H1> --regras-sha256 <H2> --modelo <id> <commit>... Devolve { repo, esperados, commits } ou { erro }.
+// Argumentos: --repo <raiz> --prompt-sha256 <H1> --modelo <id> <commit>... Devolve { repo, esperados, commits } ou { erro }.
 const SHA = /^[0-9a-f]{64}$/;
 const MODELO = /^[a-z0-9][a-z0-9.-]*$/;
 const NOME_PROJETO = /^[a-z0-9][a-z0-9._-]{0,63}$/; // A3.8: mesma regra do balcão
-const OPCOES = { '--prompt-sha256': 'prompt', '--regras-sha256': 'regras' };
+const OPCOES = { '--prompt-sha256': 'prompt' };
 function lerArgs(argv) {
   const esperados = {}, commits = [];
   let repo, projeto;
@@ -108,11 +109,9 @@ function lerArgs(argv) {
   // A3.8: --projeto é obrigatório; nunca cai de volta para o nome do repo.
   if (projeto === undefined) return { erro: '--projeto ausente: falta --projeto <nome da config>; sem ele o verificador falha fechado (nunca usa o nome do repo)' };
   // Achado 2: sem os valores esperados, falha fechado.
-  if (!esperados.prompt && !esperados.regras) return { erro: 'faltam os valores esperados --prompt-sha256 <sha256 de revisor_prompt.md> e --regras-sha256 <sha256 de regras_revisor.js>; sem eles o verificador falha fechado' };
-  if (!esperados.prompt) return { erro: 'falta o valor esperado --prompt-sha256 <sha256 de revisor_prompt.md>' };
-  if (!esperados.regras) return { erro: 'falta o valor esperado --regras-sha256 <sha256 de regras_revisor.js>' };
+  if (!esperados.prompt) return { erro: 'falta o valor esperado --prompt-sha256 <sha256 de revisor_prompt.md>; sem ele o verificador falha fechado' };
   if (!esperados.modelo) return { erro: 'falta o valor esperado --modelo <id do modelo revisor>; sem ele o verificador falha fechado' };
-  if (!commits.length) return { erro: 'uso: verificar_revisao.js --repo <raiz do projeto> --projeto <nome da config> --prompt-sha256 <H1> --regras-sha256 <H2> --modelo <id> <commit>...' };
+  if (!commits.length) return { erro: 'uso: verificar_revisao.js --repo <raiz do projeto> --projeto <nome da config> --prompt-sha256 <H1> --modelo <id> <commit>...' };
   return { repo, projeto, esperados, commits };
 }
 
@@ -126,12 +125,15 @@ function motivoConfig(projetos, nome, raizReal) {
     cwd: '/', encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 });
   const saida = String(r.stdout || '').trim();
   if (r.status === 0 && saida === 'OK') {
-    let raiz;
-    try { raiz = fs.realpathSync(JSON.parse(fs.readFileSync(arquivo, 'utf8')).raiz); } catch (e) { return 'raiz_divergente'; }
-    return raiz === raizReal ? null : 'raiz_divergente';
+    let cfg, raiz;
+    try { cfg = JSON.parse(fs.readFileSync(arquivo, 'utf8')); raiz = fs.realpathSync(cfg.raiz); } catch (e) { return { motivo: 'raiz_divergente' }; }
+    if (raiz !== raizReal) return { motivo: 'raiz_divergente' };
+    // config.codigo normalizado como pastasDe() do balcão (mesmo pathspec do diff_sha256)
+    const norm = e => path.posix.normalize(e).split('/').filter(p => p !== '' && p !== '.').join('/');
+    return { motivo: null, codigo: cfg.codigo.map(norm) };
   }
   const m = r.status === 3 && /^RECUSA: ([a-z_]+)$/.exec(saida);
-  return m ? m[1] : 'validador_falhou';
+  return { motivo: m ? m[1] : 'validador_falhou' };
 }
 
 function principal(argv) {
@@ -149,11 +151,11 @@ function principal(argv) {
   if (topo !== real) { console.log('REVISAO_FALHOU: --repo ' + RAIZ + ' não é a raiz do repositório (' + topo + ')'); return 1; }
   // A3.8: config em /etc/balcao/projetos/<nome>.json (BALCAO_PROJETOS só com a marca de teste, como no balcão).
   const projetos = (modoTeste && process.env.BALCAO_PROJETOS) || '/etc/balcao/projetos';
-  const motivo = motivoConfig(projetos, args.projeto, real);
+  const { motivo, codigo } = motivoConfig(projetos, args.projeto, real);
   if (motivo) { console.log('REVISAO_FALHOU: config — ' + motivo); return 1; }
   // A3.8: pareceres pelo nome da config (já validado acima: padrão do balcão, config existe e é deste --repo).
   const pareceres = (modoTeste && process.env.BALCAO_PARECERES) || path.join('/srv/balcao-pareceres', args.projeto);
-  const erros = args.commits.map(c => verificarCommit(git, pareceres, args.esperados, c)).filter(Boolean);
+  const erros = args.commits.map(c => verificarCommit(git, pareceres, args.esperados, codigo, c)).filter(Boolean);
   if (erros.length) { for (const e of erros) console.log('REVISAO_FALHOU: ' + e); return 1; }
   console.log('REVISAO_OK (' + args.commits.length + ' commit(s))');
   return 0;

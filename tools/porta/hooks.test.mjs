@@ -1,0 +1,53 @@
+// hooks.test.mjs - os hook_porta*.json do PC só chamam os ganchos que ficaram (porta, porta_agent, porta_stop,
+// porta_versao), cada comando aponta para um arquivo que existe em tools/porta, e o matcher do balcão cobre
+// registrar_red/green, registrar_plano e avisar_coordenador. porta_despacho, porta_canario, ferramentas_despacho
+// e o registro /var/lib/balcao-portas/despachos saíram.
+// Uso: node --test tools/porta/hooks.test.mjs
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const AQUI = path.dirname(fileURLToPath(import.meta.url))
+const FICAM = ['porta.mjs', 'porta_agent.mjs', 'porta_stop.mjs', 'porta_versao.mjs']
+const SAIRAM = ['porta_despacho.mjs', 'porta_canario.mjs', 'ferramentas_despacho.mjs']
+const ler = f => JSON.parse(fs.readFileSync(path.join(AQUI, f), 'utf8'))
+const comandos = cfg => Object.entries(cfg.hooks).flatMap(([ev, gs]) => gs.flatMap(g => g.hooks.map(h => ({ ev, matcher: g.matcher, cmd: h.command }))))
+const todos = () => [...comandos(ler('hook_porta.json')), ...comandos(ler('hook_porta_stop.json'))]
+
+test('os ganchos que ficaram existem em tools/porta e os que saíram não', () => {
+  for (const f of FICAM) assert.ok(fs.existsSync(path.join(AQUI, f)), f)
+  for (const f of SAIRAM) assert.ok(!fs.existsSync(path.join(AQUI, f)), f + ' devia ter saído')
+})
+
+test('todo /etc/claude-code/*.mjs chamado pelos hooks existe em tools/porta e é um dos que ficaram', () => {
+  const chamados = new Set()
+  for (const { cmd } of todos()) for (const m of cmd.matchAll(/\/etc\/claude-code\/([A-Za-z0-9_.-]+\.mjs)/g)) chamados.add(m[1])
+  for (const f of chamados) { assert.ok(FICAM.includes(f), f + ' não é um gancho que ficou'); assert.ok(fs.existsSync(path.join(AQUI, f)), f) }
+  for (const f of FICAM) assert.ok(chamados.has(f), f + ' não é chamado por nenhum hook')
+})
+
+test('nenhum hook usa o registro de despachos da porta nem o SubagentStart', () => {
+  for (const { ev, cmd } of todos()) {
+    assert.ok(!cmd.includes('/var/lib/balcao-portas/despachos'), cmd)
+    assert.notEqual(ev, 'SubagentStart')
+  }
+})
+
+test('o matcher da porta do balcão cobre registrar_red/green, registrar_plano e avisar_coordenador', () => {
+  const g = ler('hook_porta.json').hooks.PreToolUse.find(x => x.hooks.some(h => h.command.includes('/porta.mjs')))
+  assert.ok(g, 'hook da porta.mjs ausente')
+  const nomes = g.matcher.split('|')
+  for (const t of ['registrar_red', 'registrar_green', 'registrar_plano', 'avisar_coordenador']) assert.ok(nomes.includes('mcp__balcao__' + t), t)
+})
+
+test('os PreToolUse das portas mantêm onFailure block e "|| exit 2"', () => {
+  for (const g of ler('hook_porta.json').hooks.PreToolUse) for (const h of g.hooks) {
+    assert.equal(h.onFailure, 'block', h.command); assert.match(h.command, /\|\| exit 2$/)
+  }
+})
+
+test('a porta do Stop não usa estado em disco (sem PORTA_STOP_ESTADO nem /var/lib/balcao-portas)', () => {
+  for (const { cmd } of todos()) { assert.ok(!cmd.includes('PORTA_STOP_ESTADO'), cmd); assert.ok(!cmd.includes('/var/lib/balcao-portas'), cmd) }
+})

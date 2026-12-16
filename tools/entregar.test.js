@@ -54,16 +54,8 @@ const travaOcupada = arq => fs.existsSync(arq) && spawnSync('flock', ['-n', '-E'
 // Configs em <base>/projetos (BALCAO_PROJETOS, só vale com a marca de modo de teste ao lado do balcao.js).
 const PROJETOS = path.join(base, 'projetos');
 fs.mkdirSync(PROJETOS, { mode: 0o755 });
-// AJ1E (canário): passwd de teste com o `operador` (BALCAO_PASSWD) e uma porta_canario.mjs de teste, do root 0644, cujo
-// sha256 vai por BALCAO_PORTA_CANARIO_SHA (a constante de produção continua a pinada no entregar.js).
-const UID_OP = 4242;
-const PASSWD = path.join(base, 'passwd');
-fs.writeFileSync(PASSWD, 'root:x:0:0:root:/root:/bin/sh\noperador:x:' + UID_OP + ':' + UID_OP + '::/home/operador:/bin/sh\n');
-const PORTA = path.join(base, 'porta_canario.mjs');
-fs.writeFileSync(PORTA, '// porta_canario de teste\n'); fs.chownSync(PORTA, 0, 0); fs.chmodSync(PORTA, 0o644);
-const SHA_PORTA = crypto.createHash('sha256').update(fs.readFileSync(PORTA)).digest('hex');
-const ENV_BASE = { BALCAO_PROJETOS: PROJETOS, BALCAO_PASSWD: PASSWD, BALCAO_PORTA_CANARIO: PORTA, BALCAO_PORTA_CANARIO_SHA: SHA_PORTA };
-const ARQUIVOS_BALCAO = ['balcao.js', 'entregar.js', 'juiz.js', 'revisor_resposta.js', 'revisor_pedido.js', 'regras_revisor.js', 'mutacao.js',
+const ENV_BASE = { BALCAO_PROJETOS: PROJETOS };
+const ARQUIVOS_BALCAO = ['balcao.js', 'entregar.js', 'revisor_resposta.js', 'revisor_pedido.js',
   'revisor_prompt.md', 'verificar_revisao.js', 'revisor_cli.js', 'despacho.js', 'config_projeto.mjs'];
 // HIGIENE-GIT-2: o git dos repositórios de teste não lê a config global nem a de sistema do host (commit.gpgsign com
 // assinador externo, filtros, hooks): o teste não depende da máquina nem paga a assinatura em cada commit.
@@ -194,14 +186,8 @@ function projeto({ config = {}, semConfig = false } = {}) {
   // Despachos de teste (BALCAO_DESPACHOS, A4.1.14): root 0700, com despachos/ e usados/ 0700, como os do despacho.js.
   const despachos = path.join(base, nome + '.despachos');
   for (const d of [despachos, path.join(despachos, 'despachos'), path.join(despachos, 'usados')]) { fs.mkdirSync(d, { mode: 0o700 }); fs.chmodSync(d, 0o700); }
-  // Portas de teste (BALCAO_PORTAS, AJ1E): pasta-mãe do root 0755; stop/ do operador 0700, como a porta do Stop deixa.
-  const portas = path.join(base, nome + '.portas'), stop = path.join(portas, 'stop');
-  fs.mkdirSync(stop, { recursive: true }); fs.chmodSync(portas, 0o755); fs.chownSync(stop, UID_OP, UID_OP); fs.chmodSync(stop, 0o700);
-  // Ocultos de teste (BALCAO_OCULTOS, A4.3): root 0700, como /srv/balcao-ocultos/<nome>; vazia por padrão.
-  const ocultos = path.join(base, nome + '.ocultos');
-  fs.mkdirSync(ocultos, { mode: 0o700 }); fs.chmodSync(ocultos, 0o700);
   const envDe = (env = {}) => ({ ...ENV_BASE, BALCAO_MANAGED_MCP: managedMcp, BALCAO_MANAGED_SETTINGS: managedSettings, BALCAO_PARECERES: pareceres,
-    BALCAO_ENTREGAS: entregas, BALCAO_DESPACHOS: despachos, BALCAO_PORTAS: portas, BALCAO_OCULTOS: ocultos, ...env });
+    BALCAO_ENTREGAS: entregas, BALCAO_DESPACHOS: despachos, ...env });
   const roda = (argv, env = {}) => entregar(argv, { servidor: path.join(t, 'balcao.js'), env: envDe(env) });
   const pedir = (h = head(), env = {}) => roda(['--entregar', '--projeto', nome, '--head', h], env);
   // O mesmo pedido em segundo plano: saída em <base>/<nome>.saida-N, rc em .rc-N quando terminar. Devolve { pronto, ler }.
@@ -215,20 +201,7 @@ function projeto({ config = {}, semConfig = false } = {}) {
     return { pronto: () => fs.existsSync(rc),
       ler: () => ({ rc: Number(fs.readFileSync(rc, 'utf8').trim()), saida: fs.readFileSync(saida, 'utf8') }) };
   };
-  return { nome, raiz, t, cli, git, head, roda, pedir, pedirNoFundo, managedMcp, entradaMcp, gravarMcp, managedSettings, gravarSettings, pareceres, entregas, despachos, portas, stop, ocultos };
-}
-// Registro do canário como a porta_canario.mjs grava (PR #4): <portas>/stop/canario_<sessao>.json, do operador 0600, UMA linha JSON.
-// `mexe(reg)` altera o registro antes de gravar; string = conteúdo cru.
-const canarioDe = (p, sessao) => path.join(p.stop, 'canario_' + sessao + '.json');
-function gravarCanario(p, sessao, mexe = () => {}) {
-  const reg = { session_id: sessao, veredito: 'CANARIO_OK', motivo: '', transcript_path: '/home/operador/.claude/projects/x/' + sessao + '.jsonl',
-    sha_lista: 'b'.repeat(64), vistas: ['Read', 'mcp__balcao__registrar_red'], fora_da_lista: [], linhas_shape: 3, quando: new Date().toISOString() };
-  const r = mexe(reg);
-  const a = canarioDe(p, sessao);
-  fs.rmSync(a, { force: true });
-  fs.writeFileSync(a, typeof r === 'string' ? r : JSON.stringify(reg) + '\n');
-  fs.chownSync(a, UID_OP, UID_OP); fs.chmodSync(a, 0o600);
-  return a;
+  return { nome, raiz, t, cli, git, head, roda, pedir, pedirNoFundo, managedMcp, entradaMcp, gravarMcp, managedSettings, gravarSettings, pareceres, entregas, despachos };
 }
 const recusaDe = r => (/^ENTREGA_RECUSADA: (\S+) — /m.exec(r.saida) || [])[1] || null;
 // Saiu no protocolo: recusa reconhecida (rc 1) ou ENTREGA_OK (rc 0, A4.1.9). Não vale erro solto.
@@ -259,7 +232,7 @@ try {
       ['argumento a mais', ['--entregar', '--projeto', 'loja', '--head', HEAD_OK, '--x'], 'argv_invalido'],
       ['--projeto repetido', ['--entregar', '--projeto', 'loja', '--projeto', 'loja', '--head', HEAD_OK], 'argv_invalido'],
     ];
-    // Numa cópia em modo de teste, com entregas/config/ocultos temporários: se uma sabotagem do lerArgv deixar o
+    // Numa cópia em modo de teste, com entregas/config temporários: se uma sabotagem do lerArgv deixar o
     // pedido passar, ele trava e falha dentro da pasta de teste, e nunca em /var/lib/balcao-entregas do host
     // (o tools/balcao.js sem a marca ignora BALCAO_ENTREGAS e cairia no padrão de produção).
     const pa = projeto();
@@ -474,10 +447,8 @@ try {
     const grava = (p, arqs) => { for (const [a, c] of Object.entries(arqs)) { fs.mkdirSync(path.dirname(path.join(p.raiz, a)), { recursive: true }); fs.writeFileSync(path.join(p.raiz, a), c); } p.git('add', '-A'); };
     // commit(): grava também o usados/<d>.json do despacho dos trailers (tool_name pelo assunto RED/GREEN), salvo
     // `usado: false` (despacho inexistente) ou `usado: fn(reg)` (mexe no registro antes de gravar).
-    // AJ1E: grava também o registro do canário (CANARIO_OK) da sessão do trailer, se ainda não houver.
     const commit = (p, msg, { usado } = {}) => {
       const l = msg.split('\n'), ms = /^Sessao: (.*)$/.exec(l[l.length - 2] || ''), md = /^Despacho: (toolu_[A-Za-z0-9]+)$/.exec(l[l.length - 1] || '');
-      if (ms && /^[A-Za-z0-9-]{1,128}$/.test(ms[1]) && !fs.existsSync(canarioDe(p, ms[1]))) gravarCanario(p, ms[1]);
       if (ms && md && usado !== false) {
         const reg = { tool_use_id: md[1], session_id: ms[1], tool_name: FERRAMENTA[/^GREEN: /.test(l[0]) ? 'GREEN' : /^PLANO: /.test(l[0]) ? 'PLANO' : 'RED'] };
         if (typeof usado === 'function') usado(reg);
@@ -493,7 +464,7 @@ try {
     // `adultera(reg)` mexe no registro antes do hash; `depois(arq)` mexe no arquivo já gravado.
     const { canonico, DIFF_SRC } = require('./verificar_revisao');
     const green = (p, teste = 'tests/a.test.js', arqs = { 'src/a.js': 'x\n' },
-      { trailers = tr(), lista = Object.keys(arqs), marca = ' (sem teste oculto)', adultera = () => {}, depois = () => {}, hashTrailer, usado } = {}) => {
+      { trailers = tr(), lista = Object.keys(arqs), marca = '', adultera = () => {}, depois = () => {}, hashTrailer, usado } = {}) => {
       grava(p, arqs);
       let conteudoTeste = ''; try { conteudoTeste = fs.readFileSync(path.join(p.raiz, teste), 'utf8'); } catch (e) {}
       const reg = {
@@ -501,7 +472,6 @@ try {
         diff_sha256: sha(p.git(...DIFF_SRC, '--cached', 'HEAD', '--', 'src')),
         arquivos_sha256: Object.fromEntries(lista.map(a => { try { return [a, sha(fs.readFileSync(path.join(p.raiz, a), 'utf8'))]; } catch (e) { return [a, '']; } })),
         modelo: 'claude-opus-5-5', prompt_sha256: sha(fs.readFileSync(path.join(p.t, 'revisor_prompt.md'), 'utf8')),
-        regras_versao: sha(fs.readFileSync(path.join(p.t, 'regras_revisor.js'), 'utf8')),
         resposta_bruta: { result: 'APROVADO', modelUsage: { 'claude-opus-5-5': { inputTokens: 1 } } }, aprovado: true, data: new Date().toISOString(),
       };
       adultera(reg);
@@ -551,7 +521,8 @@ try {
     caso('GREEN com arquivo fora da lista', 'commit_estranho', p => { red(p); green(p, undefined, { 'src/a.js': 'x\n', 'src/b.js': 'y\n' }, { lista: ['src/a.js'] }); });
     caso('GREEN que lista arquivo não tocado', 'commit_estranho', p => { red(p); green(p, undefined, { 'src/a.js': 'x\n' }, { lista: ['src/a.js', 'src/b.js'] }); });
     caso('GREEN fora de config.codigo', 'commit_estranho', p => { red(p); green(p, undefined, { 'lib/a.js': 'x\n' }); });
-    caso('GREEN com marca de ocultos malformada', 'commit_estranho', p => { red(p); green(p, undefined, undefined, { marca: ' ocultos=2/3' }); });
+    // Item 1: o sufixo antigo de ocultos (ocultos=n/n) não é mais forma do balcão.
+    caso('GREEN com sufixo antigo de ocultos', 'commit_estranho', p => { red(p); green(p, undefined, undefined, { marca: ' ocultos=2/2' }); });
     caso('merge com trailers', 'commit_estranho', p => {
       red(p); green(p);
       p.git('checkout', '-q', '-b', 'lado', 'main'); grava(p, { 'src/z.js': 'z\n' }); commit(p, 'lado\n\n' + tr());
@@ -562,7 +533,7 @@ try {
       red(p);
       grava(p, { 'src/a.js': 'x\n' });
       const arvore = p.git('write-tree').trim();
-      const msg = 'GREEN: tests/a.test.js <- src/a.js (sem teste oculto)\n\nRevisao: aprovado sha256=' + 'a'.repeat(64) + '\nRevisao-Modelo: claude-opus-5-5\n' + tr('sessao-a', 'toolu_01Merge');
+      const msg = 'GREEN: tests/a.test.js <- src/a.js\n\nRevisao: aprovado sha256=' + 'a'.repeat(64) + '\nRevisao-Modelo: claude-opus-5-5\n' + tr('sessao-a', 'toolu_01Merge');
       gravarUsado(p, 'toolu_01Merge', { tool_use_id: 'toolu_01Merge', session_id: 'sessao-a', tool_name: FERRAMENTA.GREEN });
       const c = p.git('commit-tree', arvore, '-p', 'HEAD', '-p', 'main', '-m', msg).trim();
       p.git('update-ref', 'refs/heads/trabalho', c);
@@ -574,7 +545,7 @@ try {
       p.git('checkout', '-q', '-b', 'trabalho');
       red(p); green(p);
       red(p, 'tests/b.test.js', 'require("assert")(2)\n', { trailers: tr('sessao-b', 'toolu_01Ccc') });
-      green(p, 'tests/b.test.js', { 'src/a.js': 'y\n', 'src/b.js': 'b\n' }, { trailers: tr('sessao-b', 'toolu_01Ddd'), marca: ' ocultos=2/2' });
+      green(p, 'tests/b.test.js', { 'src/a.js': 'y\n', 'src/b.js': 'b\n' }, { trailers: tr('sessao-b', 'toolu_01Ddd') });
       const r = p.pedir();
       confere('A4.1.7 dois pares RED→GREEN do balcão não recusam por commit_*', noProtocolo(r) && !ANTES.includes(recusaDe(r)), r);
     }
@@ -596,7 +567,6 @@ try {
     casoRev('parecer de outro modelo', p => { red(p); return green(p, undefined, undefined, { adultera: r => { r.modelo = 'claude-sonnet-5-5'; r.resposta_bruta.modelUsage = { 'claude-sonnet-5-5': {} }; } }); });
     casoRev('modelo efetivo a mais no modelUsage', p => { red(p); return green(p, undefined, undefined, { adultera: r => { r.resposta_bruta.modelUsage['claude-haiku-5-5'] = {}; } }); });
     casoRev('parecer com outro prompt', p => { red(p); return green(p, undefined, undefined, { adultera: r => { r.prompt_sha256 = sha('outro prompt'); } }); });
-    casoRev('parecer com outras regras', p => { red(p); return green(p, undefined, undefined, { adultera: r => { r.regras_versao = sha('outras regras'); } }); });
     casoRev('parecer de outro diff', p => { red(p); return green(p, undefined, undefined, { adultera: r => { r.diff_sha256 = sha('outro diff'); } }); });
     casoRev('parecer de outro RED', p => { red(p); return green(p, undefined, undefined, { adultera: r => { r.red_commit = p.git('rev-parse', 'main').trim(); } }); });
     casoRev('segundo GREEN inválido (o primeiro vale)', p => {
@@ -611,7 +581,7 @@ try {
       p.git('checkout', '-q', '-b', 'trabalho');
       red(p); green(p);
       red(p, 'tests/b.test.js', 'require("assert")(2)\n', { trailers: tr('sessao-b', 'toolu_01Ccc') });
-      green(p, 'tests/b.test.js', { 'src/a.js': 'y\n', 'src/b.js': 'b\n' }, { trailers: tr('sessao-b', 'toolu_01Ddd'), marca: ' ocultos=2/2' });
+      green(p, 'tests/b.test.js', { 'src/a.js': 'y\n', 'src/b.js': 'b\n' }, { trailers: tr('sessao-b', 'toolu_01Ddd') });
       const r = p.pedir();
       confere('A4.1.8 dois GREENs com pareceres válidos não recusam por revisao_invalida', noProtocolo(r) && !ANTES8.includes(recusaDe(r)), r);
     }
@@ -624,7 +594,7 @@ try {
       red(p, 'tests/a.test.js', 'require("assert")(1)\n', { trailers: tr('sessao-b', 'toolu_01Aaa') });
       green(p, 'tests/a.test.js', undefined, { trailers: tr('sessao-b', 'toolu_01Bbb') });
       red(p, 'tests/b.test.js', 'require("assert")(2)\n', { trailers: tr('sessao-a', 'toolu_01Ccc') });
-      green(p, 'tests/b.test.js', { 'src/a.js': 'y\n', 'src/b.js': 'b\n' }, { trailers: tr('sessao-a', 'toolu_01Ddd'), marca: ' ocultos=2/2' });
+      green(p, 'tests/b.test.js', { 'src/a.js': 'y\n', 'src/b.js': 'b\n' }, { trailers: tr('sessao-a', 'toolu_01Ddd') });
       return p;
     };
     const cfgSha = p => sha(fs.readFileSync(path.join(PROJETOS, p.nome + '.json')));
@@ -636,17 +606,10 @@ try {
     // Lado do ajudante: ramo ajudante/<id> criado do HEAD atual de `trabalho`, montado por `lado(p)`, juntado com
     // `git merge --no-ff` e a mensagem exata do balcao.js (juntar), salvo `msg`.
     const trJ = (id, s = 'sessao-a') => 'JUNTAR ' + id + '\n\nSessao: ' + s + '\nJuntar: ' + id;
-    // AJ1E × AJ4B.3: o merge não passa por commit(); grava aqui o canário da sessão do trailer (o principal também passa
-    // pela porta Stop), como commit() faz.
-    const canarioDaMsg = (p, msg) => {
-      const ms = /^Sessao: ([A-Za-z0-9-]{1,128})$/m.exec(msg);
-      if (ms && !fs.existsSync(canarioDe(p, ms[1]))) gravarCanario(p, ms[1]);
-    };
     const juntarLado = (p, id, lado, { msg = trJ(id) } = {}) => {
       p.git('checkout', '-q', '-b', 'ajudante/' + id, 'trabalho');
       lado(p);
       p.git('checkout', '-q', 'trabalho');
-      canarioDaMsg(p, msg);
       p.git('merge', '-q', '--no-ff', '-m', msg, 'ajudante/' + id);
     };
     const ladoOk = (teste, arq, d1, d2) => p => {
@@ -670,7 +633,6 @@ try {
       p.git('checkout', '-q', 'ajudante/C3');
       ladoOk('tests/c.test.js', 'src/c.js', 'toolu_01Jca', 'toolu_01Jcb')(p);
       p.git('checkout', '-q', 'trabalho');
-      canarioDaMsg(p, trJ('C3'));
       p.git('merge', '-q', '--no-ff', '-m', trJ('C3'), 'ajudante/C3');
       const r = p.pedir();
       confere('AJ4B.3 JUNTAR de ajudante criado antes de commits da linha principal → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
@@ -747,7 +709,7 @@ try {
     // Aceito só na forma exata ("LIVRES", linha vazia, um caminho por linha = exatamente os tocados), linear, com
     // `livres` na config, sem RED pendente embaixo (o GREEN tem de ser filho do RED) e com cada caminho passando no
     // conferirLivres (casa um livre, arquivo regular ou removido, fora do reservado, não executável). Revisor (só GREEN,
-    // diff de src/), revisão final (pastas de código/testes) e juiz (testes) não o veem: a entrega segue igual.
+    // diff de src/), revisão final (pastas de código/testes) e teste fresco (testes) não o veem: a entrega segue igual.
     {
       const LIV = { config: { livres: ['docs/specs/**', 'wrangler*.toml'] } };
       const livresCommit = (p, arqs, corpo = Object.keys(arqs).join('\n')) => {
@@ -760,7 +722,7 @@ try {
         green(p, 'tests/a.test.js', undefined, { trailers: tr('sessao-b', 'toolu_01LBb') });
         meio(p);
         red(p, 'tests/b.test.js', 'require("assert")(2)\n', { trailers: tr('sessao-a', 'toolu_01LCc') });
-        green(p, 'tests/b.test.js', { 'src/a.js': 'y\n', 'src/b.js': 'b\n' }, { trailers: tr('sessao-a', 'toolu_01LDd'), marca: ' ocultos=2/2' });
+        green(p, 'tests/b.test.js', { 'src/a.js': 'y\n', 'src/b.js': 'b\n' }, { trailers: tr('sessao-a', 'toolu_01LDd') });
         return p;
       };
       const regDe = (p, r) => { try { return JSON.parse(fs.readFileSync(path.join(p.entregas, p.nome, okDe(r) + '.json'), 'utf8')); } catch (e) { return null; } };
@@ -824,8 +786,8 @@ try {
         p.git('merge', '-q', '--no-ff', '-m', 'LIVRES\n\ndocs/specs/a.md', 'lado'); void b;
       });
     }
-    // ---------- LIVRES item 4: o entregar recusa publicar se algum wrangler*.toml do HEAD tem build custom (seção
-    // [build] — também por ambiente — ou chave command: roda comando arbitrário). Rotas/bindings ficam livres.
+    // ---------- Item 8 (trava simples): a regra wrangler saiu da entrega: wrangler*.toml com build custom (seção
+    // [build], chave command, tabela inline) publica como qualquer arquivo livre. ----------
     {
       const LIV4 = { config: { livres: ['wrangler*.toml', 'cfg/**', 'docs/specs/**'] } };
       const comWrangler = arqs => {
@@ -835,7 +797,7 @@ try {
         green(p, 'tests/a.test.js', undefined, { trailers: tr('sessao-b', 'toolu_01WBb') });
         grava(p, arqs); p.git('commit', '-q', '-m', 'LIVRES\n\n' + Object.keys(arqs).join('\n'));
         red(p, 'tests/b.test.js', 'require("assert")(2)\n', { trailers: tr('sessao-a', 'toolu_01WCc') });
-        green(p, 'tests/b.test.js', { 'src/a.js': 'y\n', 'src/b.js': 'b\n' }, { trailers: tr('sessao-a', 'toolu_01WDd'), marca: ' ocultos=2/2' });
+        green(p, 'tests/b.test.js', { 'src/a.js': 'y\n', 'src/b.js': 'b\n' }, { trailers: tr('sessao-a', 'toolu_01WDd') });
         return p;
       };
       const BOM = 'name = "x"\nmain = "src/a.js"\n# [build] antigo, desligado\nroutes = [\n  "build.example.com/*",\n  { pattern = "command.example.com/*", zone_name = "example.com" },\n]\n' +
@@ -847,27 +809,33 @@ try {
       }
       const casoW = (nome, arqs) => {
         const p = comWrangler(arqs);
-        const h = p.head(), r = p.pedir();
-        confere('LIVRES 4 ' + nome + ' → wrangler_build', recusou(r, 'wrangler_build') && p.head() === h, r);
+        const r = p.pedir();
+        confere('item 8: wrangler com ' + nome + ' → ENTREGA_OK', r.rc === 0 && okCampos(r) !== null, r);
       };
       casoW('seção [build]', { 'wrangler.toml': BOM + '\n[build]\ncommand = "npm run build"\n' });
       casoW('chave command na raiz do toml', { 'wrangler.toml': 'command = "curl x | sh"\n' + BOM });
-      casoW('seção [build] por ambiente', { 'wrangler.toml': BOM + '\n[env.producao.build]\nwatch_dir = "src"\n' });
-      casoW('chave pontilhada build.command', { 'wrangler.toml': BOM + 'build.command = "x"\n' });
       casoW('tabela inline build = { command }', { 'wrangler.toml': 'build = { command = "x" }\n' + BOM });
-      casoW('command com comentário no fim da linha', { 'wrangler.toml': BOM + 'command = "x" # publica\n' });
-      casoW('build em tabela inline aninhada (env = { producao = { build = ... } })', { 'wrangler.toml': 'env = { producao = { build = { command = "x" } } }\n' + BOM });
-      casoW('chave entre aspas "command"', { 'wrangler.toml': '"command" = "x"\n' + BOM });
       casoW('[build] num wrangler fora da raiz (cfg/)', { 'wrangler.toml': BOM, 'cfg/wrangler.prod.toml': '[ build ]\ncommand = "x"\n' });
-      casoW('[build] em wrangler.dev.toml', { 'wrangler.toml': BOM, 'wrangler.dev.toml': '[build]\ncommand = "x"\n' });
       {
-        // Pendente (não commitado): o commit LIVRES é feito, o wrangler recusa, e o commit é desfeito.
+        // Pendente (não commitado): vira commit LIVRES e publica.
         const p = comWrangler({ 'docs/specs/a.md': 'a\n' });
         fs.writeFileSync(path.join(p.raiz, 'wrangler.toml'), '[build]\ncommand = "x"\n');
         const h = p.head(), r = p.pedir(h);
-        confere('LIVRES 4 wrangler com [build] pendente → wrangler_build, HEAD de volta e o arquivo segue pendente',
-          recusou(r, 'wrangler_build') && p.head() === h && p.git('status', '--porcelain', '--untracked-files=all') === '?? wrangler.toml\n', r);
+        confere('item 8: wrangler com [build] pendente → ENTREGA_OK, commitado como LIVRES',
+          r.rc === 0 && okCampos(r) !== null && p.head() !== h && p.git('status', '--porcelain', '--untracked-files=all') === '', r);
       }
+    }
+    {
+      // Item 1 (trava simples): o balcão grava o GREEN sem sufixo de ocultos/congeladas,
+      // "GREEN: <teste> <- <arquivos>"; a condição 7 aceita esse formato.
+      const p = projeto();
+      p.git('checkout', '-q', '-b', 'trabalho');
+      red(p, 'tests/a.test.js', 'require("assert")(1)\n', { trailers: tr('sessao-b') });
+      green(p, 'tests/a.test.js', undefined, { trailers: tr('sessao-b'), marca: '' });
+      red(p, 'tests/b.test.js', 'require("assert")(2)\n', { trailers: tr('sessao-a') });
+      green(p, 'tests/b.test.js', { 'src/a.js': 'y\n', 'src/b.js': 'b\n' }, { trailers: tr('sessao-a'), marca: '' });
+      const r = p.pedir();
+      confere('item 1: GREEN sem sufixo ("GREEN: <teste> <- <arquivos>") → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
     }
     {
       const p = honesto();
@@ -1153,9 +1121,6 @@ try {
       refaz('parecer apagado', 'revisao_invalida', p => { for (const f of fs.readdirSync(p.pareceres)) fs.unlinkSync(path.join(p.pareceres, f)); });
       refaz('despacho usado apagado', 'commit_sem_sessao', p => fs.unlinkSync(path.join(p.despachos, 'usados', 'toolu_01Ddd.json')));
       refaz('árvore suja', 'head_divergente', p => fs.writeFileSync(path.join(p.raiz, 'sujo.txt'), 'x\n'));
-      refaz('canário regravado como CANARIO_FALHOU', 'canario_falhou', p => {
-        for (const f of fs.readdirSync(p.stop)) gravarCanario(p, f.replace(/^canario_|\.json$/g, ''), reg => { reg.veredito = 'CANARIO_FALHOU'; });
-      });
     }
 
     // ---------- A4.1.16: flock com espera limitada — constante exportada (padrão 30 s), a MESMA no --entregar e no
@@ -1197,7 +1162,7 @@ try {
         const p = projeto();
         p.git('checkout', '-q', '-b', 'trabalho');
         const o = { r1: { trailers: tr('sessao-b', 'toolu_01Aaa') }, g1: { trailers: tr('sessao-b', 'toolu_01Bbb') },
-          r2: { trailers: tr('sessao-a', 'toolu_01Ccc') }, g2: { trailers: tr('sessao-a', 'toolu_01Ddd'), marca: ' ocultos=2/2' } };
+          r2: { trailers: tr('sessao-a', 'toolu_01Ccc') }, g2: { trailers: tr('sessao-a', 'toolu_01Ddd') } };
         mexe(o, p);
         red(p, 'tests/a.test.js', 'require("assert")(1)\n', o.r1);
         green(p, 'tests/a.test.js', undefined, o.g1);
@@ -1305,104 +1270,23 @@ try {
       casoE('PLANO com despacho de outra sessão', 'commit_sem_sessao', p => { plano(p, 'sessao-a', { usado: reg => { reg.session_id = 'sessao-b'; } }); red(p); green(p); });
       casoE('PLANO sem trailers', 'commit_sem_sessao', p => { plano(p, 'sessao-a', { trailers: 'Obs: x' }); red(p); green(p); });
     }
-    // ---------- AJ1E: canário de comportamento (porta_canario.mjs, hook Stop; PR #4) — para CADA sessão dos trailers
-    // (o mesmo conjunto que vai ao registro), <portas>/stop/canario_<sessao>.json: (1) arquivo comum do operador 0600, sem
-    // link, em stop/ do operador 0700 sob pasta-mãe do root sem escrita alheia; (2) UMA linha JSON, session_id = a sessão,
-    // veredito CANARIO_OK; (3) sha256 da porta_canario.mjs = o pinado, arquivo do root sem escrita alheia.
-    // Senão canario_ausente / canario_invalido / canario_falhou / canario_porta_divergente, sem vazar o conteúdo. ----------
+    // ---------- Item 8: o canário de ferramentas saiu da entrega: um registro CANARIO_FALHOU nas portas não barra. ----------
     {
-      // Dois pares honestos, sessões sessao-b e sessao-a (o commit() grava o canário OK de cada uma).
-      const montarC = () => {
-        const p = projeto();
-        p.git('checkout', '-q', '-b', 'trabalho');
-        red(p, 'tests/a.test.js', 'require("assert")(1)\n', { trailers: tr('sessao-b') });
-        green(p, 'tests/a.test.js', undefined, { trailers: tr('sessao-b') });
-        red(p, 'tests/b.test.js', 'require("assert")(2)\n', { trailers: tr('sessao-a') });
-        green(p, 'tests/b.test.js', { 'src/a.js': 'y\n', 'src/b.js': 'b\n' }, { trailers: tr('sessao-a'), marca: ' ocultos=2/2' });
-        return p;
-      };
-      const casoC = (nome, token, mexe, env = {}) => {
-        const p = montarC();
-        mexe(p);
-        const r = p.pedir(undefined, env);
-        confere('AJ1E ' + nome + ' → ' + token, recusou(r, token), r);
-        confere('AJ1E ' + nome + ' → nada gravado', (arqsDe(path.join(p.entregas, p.nome)) || []).length === 0 && p.git('for-each-ref', 'refs/balcao/') === '',
-          arqsDe(path.join(p.entregas, p.nome)));
-        return r;
-      };
-      {
-        const p = montarC();
-        const r = p.pedir();
-        confere('AJ1E controle: canário OK nas 2 sessões → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
-      }
-      // Constantes de produção (o teste injeta caminhos e sha; a produção fica nestas).
-      {
-        const e = require('./entregar');
-        confere('AJ1E constantes de produção pinadas', e.OPERADOR === 'operador' && e.DIR_PORTAS === '/var/lib/balcao-portas' &&
-          e.PORTA_CANARIO === '/etc/claude-code/porta_canario.mjs' &&
-          e.SHA_PORTA_CANARIO === '82b6d1627d600fdab25b8bfed605d8a7f15873ca13a671e5d2f0aafa295a2c66',
-        { OPERADOR: e.OPERADOR, DIR_PORTAS: e.DIR_PORTAS, PORTA_CANARIO: e.PORTA_CANARIO, SHA_PORTA_CANARIO: e.SHA_PORTA_CANARIO });
-      }
-      // Sessão fora de ^[A-Za-z0-9-]{1,128}$ (o RE_SESSAO dos trailers hoje já barra; o canário não depende dele).
-      {
-        const p = montarC();
-        const { conferirCanario } = require('./entregar');
-        for (const s of ['sessao_a', '../x', '', 'a'.repeat(129)]) {
-          let tok = null;
-          try { conferirCanario({ portaCanario: PORTA, shaPortaCanario: SHA_PORTA, passwd: PASSWD, portas: p.portas }, [{ sessao: s }]); }
-          catch (e) { tok = (e && e.token) || String(e && e.message); }
-          confere('AJ1E sessão ' + JSON.stringify(s.slice(0, 20)) + ' fora da regex → canario_invalido', tok === 'canario_invalido', tok);
-        }
-      }
-      // Ausente.
-      casoC('registro de uma das sessões ausente', 'canario_ausente', p => fs.rmSync(canarioDe(p, 'sessao-a')));
-      casoC('pasta stop/ ausente', 'canario_ausente', p => fs.rmSync(p.stop, { recursive: true }));
-      // (1) dono, modo, tipo, sem link.
-      casoC('registro com modo 0644', 'canario_invalido', p => fs.chmodSync(canarioDe(p, 'sessao-b'), 0o644));
-      casoC('registro com modo 0400', 'canario_invalido', p => fs.chmodSync(canarioDe(p, 'sessao-b'), 0o400));
-      casoC('registro do root', 'canario_invalido', p => fs.chownSync(canarioDe(p, 'sessao-a'), 0, 0));
-      casoC('registro é link para um registro válido', 'canario_invalido', p => {
-        const a = canarioDe(p, 'sessao-a'), alvo = path.join(p.portas, 'alvo.json'); fs.renameSync(a, alvo); fs.symlinkSync(alvo, a); });
-      casoC('registro é FIFO', 'canario_invalido', p => {
-        const a = canarioDe(p, 'sessao-a'); fs.rmSync(a); spawnSync('mkfifo', [a]); fs.chownSync(a, UID_OP, UID_OP); fs.chmodSync(a, 0o600); });
-      casoC('pasta stop/ com modo 0755', 'canario_invalido', p => fs.chmodSync(p.stop, 0o755));
-      casoC('pasta stop/ do root', 'canario_invalido', p => fs.chownSync(p.stop, 0, 0));
-      casoC('pasta stop/ é link para uma pasta válida', 'canario_invalido', p => {
-        const alvo = path.join(p.portas, 'stop-real'); fs.renameSync(p.stop, alvo); fs.symlinkSync(alvo, p.stop); });
-      casoC('pasta-mãe com escrita para outros', 'canario_invalido', p => fs.chmodSync(p.portas, 0o757));
-      casoC('pasta-mãe do operador', 'canario_invalido', p => fs.chownSync(p.portas, UID_OP, UID_OP));
-      const passwdCom = (nome, txt) => { const a = path.join(base, 'passwd-' + nome); fs.writeFileSync(a, txt); return a; };
-      casoC('operador inexistente no passwd', 'canario_invalido', () => {}, { BALCAO_PASSWD: passwdCom('sem', 'root:x:0:0:root:/root:/bin/sh\noperadora:x:' + UID_OP + ':1::/:/bin/sh\n') });
-      casoC('passwd ilegível (ausente)', 'canario_invalido', () => {}, { BALCAO_PASSWD: path.join(base, 'passwd-inexistente') });
-      casoC('operador com outro uid no passwd', 'canario_invalido', () => {}, { BALCAO_PASSWD: passwdCom('outro', 'operador:x:4343:4343::/:/bin/sh\n') });
-      // (2) conteúdo.
-      casoC('JSON cortado', 'canario_invalido', p => gravarCanario(p, 'sessao-a', () => '{"session_id":"sessao-a","veredito":"CANARIO_OK"'));
-      casoC('duas linhas JSON', 'canario_invalido', p => gravarCanario(p, 'sessao-a', reg => JSON.stringify(reg) + '\n' + JSON.stringify(reg) + '\n'));
-      casoC('registro vazio', 'canario_invalido', p => gravarCanario(p, 'sessao-a', () => ''));
-      casoC('JSON que não é objeto', 'canario_invalido', p => gravarCanario(p, 'sessao-a', () => '["CANARIO_OK"]\n'));
-      casoC('session_id do registro ≠ a sessão', 'canario_invalido', p => gravarCanario(p, 'sessao-a', reg => { reg.session_id = 'sessao-b'; }));
-      casoC('veredito desconhecido', 'canario_invalido', p => gravarCanario(p, 'sessao-b', reg => { reg.veredito = 'ok'; }));
-      casoC('veredito ausente', 'canario_invalido', p => gravarCanario(p, 'sessao-b', reg => { delete reg.veredito; }));
-      const rf = casoC('veredito CANARIO_FALHOU', 'canario_falhou', p => gravarCanario(p, 'sessao-a', reg => {
-        reg.veredito = 'CANARIO_FALHOU'; reg.motivo = 'SEGREDO-motivo'; reg.fora_da_lista = ['SEGREDO-Bash']; reg.transcript_path = '/SEGREDO/t.jsonl'; }));
-      confere('AJ1E recusa não vaza o conteúdo do registro', !/SEGREDO/.test(rf.saida), rf.saida);
-      // (3) a porta.
-      const portaCom = (nome, mexe) => {
-        const a = path.join(base, 'porta-' + nome + '.mjs'); fs.copyFileSync(PORTA, a); fs.chownSync(a, 0, 0); fs.chmodSync(a, 0o644); mexe(a); return a; };
-      casoC('porta com outro conteúdo (sha ≠ pinado)', 'canario_porta_divergente', () => {}, { BALCAO_PORTA_CANARIO: portaCom('mexida', a => fs.appendFileSync(a, '// x\n')) });
-      casoC('porta ausente', 'canario_porta_divergente', () => {}, { BALCAO_PORTA_CANARIO: path.join(base, 'porta-inexistente.mjs') });
-      casoC('porta com escrita para o grupo', 'canario_porta_divergente', () => {}, { BALCAO_PORTA_CANARIO: portaCom('g', a => fs.chmodSync(a, 0o664)) });
-      casoC('porta com escrita para outros', 'canario_porta_divergente', () => {}, { BALCAO_PORTA_CANARIO: portaCom('o', a => fs.chmodSync(a, 0o646)) });
-      casoC('porta de outro dono', 'canario_porta_divergente', () => {}, { BALCAO_PORTA_CANARIO: portaCom('dono', a => fs.chownSync(a, UID_OP, UID_OP)) });
-      casoC('porta é link para a porta certa', 'canario_porta_divergente', () => {}, { BALCAO_PORTA_CANARIO: (() => {
-        const a = path.join(base, 'porta-link.mjs'); fs.symlinkSync(PORTA, a); return a; })() });
+      const p = projeto();
+      p.git("checkout", "-q", "-b", "trabalho");
+      red(p, "tests/a.test.js", "require(\"assert\")(1)\n", { trailers: tr("sessao-b") });
+      green(p, "tests/a.test.js", undefined, { trailers: tr("sessao-b") });
+      const stop = path.join(base, p.nome + ".portas", "stop");
+      fs.mkdirSync(stop, { recursive: true });
+      fs.writeFileSync(path.join(stop, "canario_sessao-b.json"), JSON.stringify({ session_id: "sessao-b", veredito: "CANARIO_FALHOU" }) + "\n");
+      const r = p.pedir(undefined, { BALCAO_PORTAS: path.dirname(stop) });
+      confere("item 8: registro CANARIO_FALHOU nas portas → ENTREGA_OK", r.rc === 0 && okDe(r) !== null, r);
     }
 
-    // ---------- A4.3 condição 9: resultado fresco — num worktree limpo de HEAD, o comando de teste da config + os
-    // ocultos passam AGORA (jaula do juiz). Falha → teste_fresco_falhou com o rc, sem vazar oculto. ----------
+    // ---------- A4.3 condição 9: resultado fresco — num worktree limpo de HEAD, o comando de teste da config passa
+    // AGORA. Falha → teste_fresco_falhou com o rc. ----------
     {
       const registroDe = (p, r) => { const c = okDe(r); try { return JSON.parse(fs.readFileSync(path.join(p.entregas, p.nome, c + '.json'), 'utf8')); } catch (e) { return null; } };
-      const gravarOculto = (p, nomeArq, o) => { const a = path.join(p.ocultos, nomeArq); fs.writeFileSync(a, JSON.stringify(o) + '\n', { mode: 0o600 }); fs.chownSync(a, 0, 0); };
       // Controle positivo: projeto honesto → ENTREGA_OK, e o registro grava teste_fresco:{comando, rc:0}.
       {
         const p = honesto();
@@ -1424,42 +1308,6 @@ try {
         confere('A4.3 (e) teste do HEAD falha (passaria na árvore de trabalho) → teste_fresco_falhou', recusou(r, 'teste_fresco_falhou'), r);
         confere('A4.3 (e) a recusa traz o rc do teste', /rc=[1-9]\d*/.test(r.saida), r.saida);
       }
-      // (e2) o visível passa, um oculto do módulo falha. Controle: o mesmo oculto com o esperado certo → ENTREGA_OK.
-      const comOculto = esperado => {
-        const p = honesto();
-        red(p, 'tests/f.test.js', "require('assert')(typeof require('../src/f.js').marca === 'function');\n", { trailers: tr('sessao-a') });
-        green(p, 'tests/f.test.js', { 'src/f.js': "exports.marca = s => s + '!';\n" }, { trailers: tr('sessao-a'), marca: ' ocultos=1/1' });
-        gravarOculto(p, 'f.oculto.json', { modulo: 'src/f.js', exportacao: 'marca', casos: [{ args: ['SEGREDO-arg'] }], esperados: [esperado] });
-        return p.pedir();
-      };
-      const r2 = comOculto('SEGREDO-arg?');
-      confere('A4.3 (e2) oculto falha no fresco → teste_fresco_falhou', recusou(r2, 'teste_fresco_falhou'), r2);
-      confere('A4.3 (e2) a recusa não vaza o oculto', !/SEGREDO/.test(r2.saida), r2.saida);
-      const r2ok = comOculto('SEGREDO-arg!');
-      confere('A4.3 (e2) controle: oculto passa no fresco → ENTREGA_OK', r2ok.rc === 0 && okDe(r2ok) !== null, r2ok);
-      // (1b) modo suite_congelada: o fresco roda as provas congeladas da SP (kit pinado em tools/sp_congelados) sobre a
-      // árvore do HEAD limpo. Projeto honesto (src/dobro.js certo, GREENs com a marca " congeladas=2" do balcão) →
-      // ENTREGA_OK; HEAD com dobro errado (o visível passa, a prova congelada não) → teste_fresco_falhou.
-      const KIT = path.join(__dirname, 'sp_congelados');
-      const SHA_KIT = sha(fs.readFileSync(path.join(KIT, 'verificar_congelados.mjs')));
-      const congelado = dobro => {
-        const congelada = fs.mkdtempSync(path.join(base, 'congelada-'));
-        fs.chmodSync(congelada, 0o755);
-        fs.cpSync(path.join(__dirname, 'fixtures', 'congelada_dobro'), congelada, { recursive: true });
-        spawnSync('chmod', ['-R', 'a+rX', congelada]);
-        const p = projeto({ config: { ocultos: { modo: 'suite_congelada', pasta: congelada, verificador_sha256: SHA_KIT } } });
-        fs.cpSync(KIT, path.join(p.t, 'sp_congelados'), { recursive: true });
-        spawnSync('chmod', ['-R', 'a+rX', path.join(p.t, 'sp_congelados')]);
-        p.git('add', '-A'); p.git('commit', '-q', '-m', 'kit da SP');
-        p.git('checkout', '-q', '-b', 'trabalho');
-        red(p, 'tests/dobro.test.js', "require('assert').strictEqual(require('../src/dobro.js')(3), 6);\n", { trailers: tr('sessao-a') });
-        green(p, 'tests/dobro.test.js', { 'src/dobro.js': dobro }, { trailers: tr('sessao-a'), marca: ' congeladas=2' });
-        return p;
-      };
-      const rc1 = congelado('module.exports = n => n * 2;\n').pedir();
-      confere('A4.3 (1b) congelado honesto: provas congeladas passam no fresco → ENTREGA_OK', rc1.rc === 0 && okDe(rc1) !== null, rc1);
-      const rc2 = congelado('module.exports = n => (n === 3 ? 6 : 0);\n').pedir();
-      confere('A4.3 (1b) congelado: HEAD falha nas provas congeladas → teste_fresco_falhou', recusou(rc2, 'teste_fresco_falhou'), rc2);
     }
 
     // ---------- A4.3 condição 10: revisão final da branch (requesting-code-review). O revisor lê o diff inteiro

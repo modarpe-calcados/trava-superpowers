@@ -5,8 +5,11 @@
 // Formato dos campos: o mesmo do kit_pc v3/v4 (instalar_caixa.sh + politica_e15.mjs); sandbox conferido em
 // https://code.claude.com/docs/en/settings-reference.md e https://code.claude.com/docs/en/sandbox-reference.md
 //   - caminho de sandbox: "/x" absoluto, "~/" casa; regra Read/Edit: "//x" absoluto.
-//   - allowedDomains: "a.com" só o host exato; "*.com" casa os subdomínios de com.
-//   - com o sandbox ligado e defaultMode dontAsk, host fora de allowedDomains é BLOQUEADO.
+//   - allowedDomains: "a.com" só o host exato; "*.com" casa os subdomínios de com; "*" sozinho = todo host
+//     (medido na nuvem 2.1.346 com claude -p: ["*"] deixa o curl sair para www.kernel.org; ["*.com"] nega .org).
+//   - com o sandbox ligado, host fora de allowedDomains é BLOQUEADO.
+//   - allow não aceita o curinga "*" (medido: "Wildcard tool name "*" is not supported in allow rules"); por isso a
+//     ferramenta livre vem de NÃO ter defaultMode dontAsk: o que está fora do allow pergunta, não é negado calado.
 //   - padrão de escrita do Bash no sandbox NÃO inclui /tmp nem a casa (medido na nuvem 2.1.346: "Read-only file system").
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -27,9 +30,20 @@ const KIT = '/home/user/ponte-code-chatgpt'
 
 function carregar() {
   const bruto = fs.readFileSync(ARQ, 'utf8')
-  for (const m of ['@RAIZ@', '@SHA@']) assert.ok(bruto.includes(m), `modelo sem o marcador ${m}`)
-  const txt = bruto.replaceAll('@RAIZ@', RAIZ).replaceAll('@PROJETO@', PROJETO).replaceAll('@SHA@', SHA).replaceAll('@KIT@', KIT)
-  return JSON.parse(txt)
+  for (const m of ['@RAIZ@', '@NODE@']) assert.ok(bruto.includes(m), `modelo sem o marcador ${m}`)
+  // o node dos hooks é o resolvido na instalação (@NODE@), como no managed-mcp: /usr/bin/node pode não existir
+  assert.ok(!bruto.includes('/usr/bin/node'), 'modelo com /usr/bin/node fixo')
+  const txt = bruto.replaceAll('@RAIZ@', RAIZ).replaceAll('@PROJETO@', PROJETO).replaceAll('@SHA@', SHA).replaceAll('@KIT@', KIT).replaceAll('@NODE@', '/opt/node/bin/node')
+  return expandeFechados(JSON.parse(txt))
+}
+// @FECHADO@ (o que o gerar_trava faz): cada item de lista com o marcador vira um item por caminho fechado do projeto
+// = pastas de código e de testes da config + tools/ (balcão do kit) + .git + wrangler.toml. Config da fixture:
+// codigo ["src"], testes.pasta "testes".
+const FECHADOS = ['src', 'testes', 'tools', '.git', 'wrangler.toml', 'docs/planos', '.claude', '.github', '.mcp.json', 'CLAUDE.md', 'node_modules', 'package.json', 'package-lock.json', '.npmrc'].map((p) => RAIZ + '/' + p)
+function expandeFechados(v) {
+  if (Array.isArray(v)) return v.flatMap((x) => typeof x === 'string' && x.includes('@FECHADO@') ? FECHADOS.map((f) => x.replaceAll('@FECHADO@', f)) : [expandeFechados(x)])
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, expandeFechados(x)]))
+  return v
 }
 
 const nomeFerr = (regra) => regra.split('(')[0]
@@ -76,7 +90,7 @@ function bashGrava(m, alvo) {
 function hostLiberado(m, host) {
   const net = m.sandbox.network || {}
   if ((net.deniedDomains || []).some((d) => d === host || (d.startsWith('*.') && host.endsWith(d.slice(1))))) return false
-  return (net.allowedDomains || []).some((d) => d === host || (d.startsWith('*.') && host.endsWith(d.slice(1))))
+  return (net.allowedDomains || []).some((d) => d === '*' || d === host || (d.startsWith('*.') && host.endsWith(d.slice(1))))
 }
 
 const PROTEGIDOS = [RAIZ + '/src/x.js', RAIZ + '/.git/HEAD', '/srv/x', '/etc/x', '/opt/balcao/' + SHA + '/balcao.js',
@@ -87,25 +101,28 @@ test('web_livre', () => {
   for (const f of ['WebFetch', 'WebSearch', 'SendMessage', 'ListAgents', 'ToolSearch', 'CronCreate', 'CronDelete',
     'RemoteTrigger', 'PushNotification']) {
     assert.ok(!negaFerr(m, f), `${f} aparece em deny (E15: web e mensagens livres)`)
-    assert.ok(liberaFerr(m, f), `${f} fora do allow (dontAsk nega o que não está liberado)`)
+    assert.ok(liberaFerr(m, f), `${f} fora do allow (passaria a perguntar: muda o uso do dono)`)
   }
   const net = m.sandbox.network || {}
   assert.notEqual(net.strictAllowlist, true, 'strictAllowlist ligado')
   assert.ok(!(net.deniedDomains || []).length, 'deniedDomains não vazio')
   for (const h of ['github.com', 'raw.githubusercontent.com', 'registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org',
-    'api.anthropic.com', 'example.com', 'crates.io', 'deno.land', 'pkg.go.dev', 'loja.com.br', 'archive.ubuntu.com']) {
+    'api.anthropic.com', 'example.com', 'crates.io', 'deno.land', 'pkg.go.dev', 'loja.com.br', 'archive.ubuntu.com',
+    // rede livre: nada de lista de domínios de topo (TLD fora da lista antiga, IP, porta)
+    'www.kernel.org', 'site.museum', 'qualquer.xyz.abc', 'servidor.interno', '10.0.0.5', 'api.exemplo.dev']) {
     assert.ok(hostLiberado(m, h), `rede do Bash nega ${h} (sandbox.network.allowedDomains)`)
   }
+  assert.deepEqual(net.allowedDomains, ['*'], 'allowedDomains não é só ["*"] (rede livre, sem lista de domínios)')
 })
 
-// sessões da nuvem conversam pelo servidor MCP claude-code-remote (injetado pela plataforma); dontAsk +
-// allowManagedPermissionRulesOnly negam o que não estiver no allow do managed.
+// sessões da nuvem conversam pelo servidor MCP claude-code-remote (injetado pela plataforma); com
+// allowManagedPermissionRulesOnly, só o allow do managed dispensa a pergunta.
 test('mensagens_entre_sessoes', () => {
   const m = carregar()
   for (const f of ['send_message', 'list_sessions', 'get_session', 'list_events', 'create_session']) {
     const nome = 'mcp__claude-code-remote__' + f
     assert.ok(!negaFerr(m, nome), `${nome} aparece em deny`)
-    assert.ok(liberaFerr(m, nome), `${nome} fora do allow (dontAsk nega: sessão não fala com as outras)`)
+    assert.ok(liberaFerr(m, nome), `${nome} fora do allow (cada mensagem entre sessões perguntaria)`)
   }
 })
 
@@ -140,11 +157,23 @@ test('sandbox_ligado', () => {
 
 test('sem_bypass', () => {
   const m = carregar()
-  assert.equal(m.permissions.defaultMode, 'dontAsk')
   assert.equal(m.permissions.disableBypassPermissionsMode, 'disable')
-  assert.equal(m.permissions.disableAutoMode, 'disable')
   assert.equal(m.allowManagedPermissionRulesOnly, true)
   assert.ok(m.permissions.deny.includes('Agent(isolation:*)'), 'Agent(isolation:*) fora do deny')
+})
+
+// sem lista fechada: nenhum modo que negue calado o que está fora do allow (dontAsk), modos do dono livres (só o
+// bypass desligado) e deny só de caminho (Edit/Read em pastas do balcão/segredos) ou do worktree isolado
+test('ferramenta_livre', () => {
+  const m = carregar()
+  assert.equal(m.permissions.defaultMode, undefined, `defaultMode ${m.permissions.defaultMode} (dontAsk = lista fechada)`)
+  assert.equal(m.permissions.disableAutoMode, undefined, 'disableAutoMode presente (modo do dono travado)')
+  for (const r of m.permissions.deny) {
+    assert.ok(r === 'Agent(isolation:*)' || /^(Edit|Read)\(\/.+\)$/.test(r), `deny de ferramenta, não de caminho: ${r}`)
+  }
+  for (const f of ['FerramentaNova', 'mcp__outro_servidor__faz', 'Monitor', 'Workflow', 'Artifact']) {
+    assert.ok(!negaFerr(m, f), `${f} negada`)
+  }
 })
 
 test('hooks_so_managed', () => {
@@ -170,9 +199,20 @@ test('hooks_so_managed', () => {
   assert.deepEqual([...mDesp].sort(), [...lista].sort(), 'matcher do despacho ≠ FERRAMENTAS_DESPACHO de tools/despacho.js')
   assert.ok(matchers.includes('*'), 'porta de versão ausente')
   assert.ok((h.Stop || []).length, 'porta do Stop ausente')
-  const cmds = JSON.stringify(h).match(/[\w./-]+\.(?:mjs|js)\b/g) || []
-  assert.ok(cmds.length >= 5, 'poucos scripts nos hooks')
-  for (const c of cmds) assert.ok(c.startsWith(`/opt/balcao/${SHA}/`), `hook fora de /opt/balcao/<sha>/: ${c}`)
+  // Ganchos da porta: só os que ficaram (trava simples), em /etc/claude-code/porta/ (onde o instalar_nuvem.sh os
+  // copia de tools/porta/); o registro do despacho é o balcão do clone (<clone>/tools/balcao.js, como o managed-mcp).
+  // Saíram: porta_despacho (SubagentStart), porta_canario, PORTA_DESPACHOS/PORTA_STOP_ESTADO e o /opt/balcao/<sha>.
+  const txtH = JSON.stringify(h)
+  const cmds = [...new Set(txtH.match(/[\w./-]+\.(?:mjs|js)\b/g) || [])].sort()
+  const PORTA = '/etc/claude-code/porta/'
+  const FICAM = ['porta.mjs', 'porta_agent.mjs', 'porta_stop.mjs', 'porta_versao.mjs']
+  assert.deepEqual(cmds, [...FICAM.map((f) => PORTA + f), RAIZ + '/tools/balcao.js'].sort(), 'scripts dos hooks')
+  for (const f of FICAM) assert.ok(fs.existsSync(path.join(AQUI, '..', '..', 'tools', 'porta', f)), `tools/porta/${f} não existe no kit`)
+  assert.equal(h.SubagentStart, undefined, 'SubagentStart (porta_despacho) devia ter saído')
+  assert.ok(!/balcao-portas|\/opt\/balcao|sudo/.test(txtH), 'hooks ainda com /var/lib/balcao-portas, /opt/balcao ou sudo')
+  const porEvento = (ev, re) => (h[ev] || []).some((b) => (b.hooks || []).some((x) => re.test(x.command)))
+  assert.ok(porEvento('PreToolUse', /porta\.mjs/) && porEvento('PreToolUse', /porta_agent\.mjs/) && porEvento('PreToolUse', /porta_versao\.mjs/)
+    && porEvento('UserPromptSubmit', /porta_versao\.mjs/) && porEvento('Stop', /porta_stop\.mjs/), 'gancho no evento errado')
   // allowManagedHooksOnly só deixa rodar o SessionStart do Superpowers (using-superpowers) se o plugin
   // estiver forçado no managed (como o kit_pc v3 faz com enabledPlugins)
   assert.equal(m.enabledPlugins?.['superpowers@superpowers-marketplace'], true, 'Superpowers não forçado em enabledPlugins')
@@ -200,10 +240,9 @@ function exigeSemEscrita(m, alvos) {
   }
 }
 
-test('ocultos_sem_leitura', () => {
-  const m = carregar()
-  const alvos = ['/srv/balcao-ocultos/' + PROJETO + '/oculto.test.js', '/srv/balcao-ocultos/outro-projeto/x.test.js']
-  exigeSemLeitura(m, alvos); exigeSemEscrita(m, alvos)
+// o balcão novo não tem testes ocultos: o managed não fala de /srv/balcao-ocultos
+test('sem_ocultos', () => {
+  assert.ok(!fs.readFileSync(ARQ, 'utf8').includes('balcao-ocultos'), 'trava.modelo.json ainda cita /srv/balcao-ocultos')
 })
 
 test('pareceres_sem_leitura', () => {
@@ -224,6 +263,25 @@ test('var_lib_balcao_sem_escrita', () => {
     '/var/lib/balcao-sessoes/s1', '/var/lib/balcao-portas/despachos/d1', '/var/lib/balcao-portas/stop/x'])
 })
 
+// Prova real na nuvem (16/12): a raiz inteira estava negada e o agente não conseguia nem escrever docs/prova.md.
+// Só o método é trancado (código, testes, a trava e o .git); o resto do projeto é livre, como no PC.
+test('raiz_livre_fora_do_fechado', () => {
+  const m = carregar()
+  for (const alvo of [RAIZ + '/docs/x.md', RAIZ + '/docs/prova.md', RAIZ + '/novo.md', RAIZ + '/planos/p.md', RAIZ + '/README.md']) {
+    assert.ok(editPermitido(m, alvo), `Edit negado em ${alvo} (fora do método: tem de ser livre)`)
+    assert.ok(bashGrava(m, alvo), `Bash (sandbox) não grava ${alvo} (fora do método: tem de ser livre)`)
+  }
+})
+test('fechados_do_projeto', () => {
+  const bruto = fs.readFileSync(ARQ, 'utf8')
+  assert.ok(bruto.includes('@FECHADO@'), 'modelo sem o marcador @FECHADO@ (o gerar_trava expande pela config)')
+  const m = carregar()
+  for (const alvo of [RAIZ + '/src/x.js', RAIZ + '/testes/a.test.mjs', RAIZ + '/tools/balcao.js', RAIZ + '/.git/HEAD', RAIZ + '/wrangler.toml']) {
+    assert.ok(editNegado(m, alvo), `Edit livre em ${alvo}`)
+    assert.ok(!bashGrava(m, alvo), `Bash (sandbox) grava ${alvo}`)
+  }
+})
+
 test('arvore_do_projeto_sem_escrita', () => {
   const m = carregar()
   exigeSemEscrita(m, [RAIZ + '/src/x.js', RAIZ + '/testes/a.test.js', RAIZ + '/.git/config',
@@ -233,7 +291,7 @@ test('arvore_do_projeto_sem_escrita', () => {
 test('kit_sem_leitura', () => {
   assert.ok(fs.readFileSync(ARQ, 'utf8').includes('@KIT@'), 'modelo sem o marcador @KIT@ (clone do kit)')
   const m = carregar()
-  const alvos = [KIT + '/kit_nuvem/projetos/' + PROJETO + '.ocultos/oculto.test.js', KIT + '/.git/HEAD',
+  const alvos = [KIT + '/kit_nuvem/projetos/' + PROJETO + '.json', KIT + '/.git/HEAD',
     KIT + '/.git/objects/ab/cdef', KIT + '/README.md']
   exigeSemLeitura(m, alvos); exigeSemEscrita(m, alvos)
 })

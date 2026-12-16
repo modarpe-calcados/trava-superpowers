@@ -109,7 +109,7 @@ function mudancas(deps, pai, c) {
 }
 
 // Condição 7: todo commit de BASE..HEAD é RED ou GREEN do balcão, na forma exata que o balcao.js grava:
-//   RED: <teste> sha256=<h>                       GREEN: <teste> <- <a>,<b>( ocultos=n/n| congeladas=n| (sem teste oculto))
+//   RED: <teste> sha256=<h>                       GREEN: <teste> <- <a>,<b>
 //                                                 
 //   Sessao: <s>                                   Revisao: aprovado sha256=<H>
 //   Despacho: <d>                                 Revisao-Modelo: <m>
@@ -143,7 +143,7 @@ function conferirUsado(deps, c, sessao, d, tipo, vistos) {
 }
 
 const RE_RED = /^RED: (\S+) sha256=([0-9a-f]{64})$/;
-const RE_GREEN = /^GREEN: (\S+) <- (\S+?)( ocultos=([1-9]\d*)\/\4| congeladas=[1-9]\d*| \(sem teste oculto\))$/;
+const RE_GREEN = /^GREEN: (\S+) <- (\S+)$/;
 // AJPLANO: plano da sessão (registrar_plano) e o trailer do passo no RED ("Passo: N", N inteiro ≥ 1, logo antes de Sessao).
 const RE_PLANO = /^PLANO: (\S+)$/;
 const RE_PASSO = /^Passo: [1-9]\d*$/;
@@ -252,7 +252,7 @@ function conferirJuntar(deps, c, st) {
 //   <caminho>          (um por linha: exatamente os caminhos que o commit toca)
 // Linear sobre o anterior, com `livres` na config, sem RED pendente embaixo (o GREEN tem de ser filho do RED) e
 // cada caminho passando no conferirLivres (arquivo regular = blob 100644/100755; removido; o resto é 'outro').
-// Não entra nas sessões nem no verificador (só GREEN); a revisão final e o juiz só olham código e testes.
+// Não entra nas sessões nem no verificador (só GREEN); a revisão final e o teste fresco só olham código e testes.
 function conferirCommitLivres(deps, c, st, livres, reservadas) {
   const estranho = motivo => recusa('commit_estranho', c + ' (LIVRES ' + motivo + ')');
   const { pais, linhas, n } = lerCommit(deps, c);
@@ -294,70 +294,11 @@ function conferirCommits(deps, base, head, cfg = {}) {
 // As sessões da entrega: os trailers Sessao dos commits que a condição 7 aceitou, sem repetição, ordenadas (vão ao registro).
 const sessoesDe = commits => [...new Set(commits.filter(c => c.tipo !== 'LIVRES').map(c => c.sessao))].sort();
 
-// Canário de comportamento (AJ1E): a porta_canario.mjs (hook Stop da SP, PR #4, comentário 7610466858) grava, ao fim de
-// cada sessão, <portas>/stop/canario_<session_id>.json com o veredito sobre as ferramentas oferecidas. Para CADA sessão
-// da entrega: (1) arquivo comum (sem link) do operador, 0600, em stop/ do operador 0700 sob a pasta-mãe do root sem
-// escrita alheia; (2) UMA linha JSON (objeto), session_id = a sessão, veredito CANARIO_OK; (3) a porta instalada é a
-// pinada (sha256), arquivo do root sem escrita alheia. Só leituras de arquivo; erro de leitura = recusa; o conteúdo do
-// registro nunca vai à saída. Caminhos, passwd e sha da porta só mudam por deps (modo de teste do balcão).
-const OPERADOR = 'operador';
-const DIR_PORTAS = '/var/lib/balcao-portas';
-const PORTA_CANARIO = '/etc/claude-code/porta_canario.mjs';
-const SHA_PORTA_CANARIO = '82b6d1627d600fdab25b8bfed605d8a7f15873ca13a671e5d2f0aafa295a2c66';
-const RE_SESSAO_CANARIO = /^[A-Za-z0-9-]{1,128}$/; // a da porta (linha 21), sem sublinhado
-const SO_LEITURA = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
-// uid do operador pelo passwd (como o getent faz com arquivos): usuário ausente ou passwd ilegível → recusa.
-function uidDoOperador(passwd, nome) {
-  let txt;
-  try { txt = fs.readFileSync(passwd, 'utf8'); } catch (e) { recusa('canario_invalido', 'passwd ilegível: ' + passwd); }
-  const l = txt.split('\n').map(x => x.split(':')).find(c => c[0] === nome);
-  if (!l || l.length < 7 || !/^\d+$/.test(l[2])) recusa('canario_invalido', 'usuário ' + nome + ' inexistente em ' + passwd);
-  return Number(l[2]);
-}
-// Abre sem seguir link e confere pelo fd (sem janela entre o stat e a leitura); devolve o conteúdo.
-function lerPorFd(arq, confere, falha) {
-  let fd;
-  try { fd = fs.openSync(arq, SO_LEITURA); } catch (e) { falha(e); }
-  try { confere(fs.fstatSync(fd)); return fs.readFileSync(fd); }
-  catch (e) { if (e instanceof Recusa) throw e; falha(e); }
-  finally { fs.closeSync(fd); }
-}
-function conferirCanario(deps, commits) {
-  const sessoes = sessoesDe(commits);
-  for (const s of sessoes) if (typeof s !== 'string' || !RE_SESSAO_CANARIO.test(s)) recusa('canario_invalido', 'sessão fora de ' + RE_SESSAO_CANARIO.source);
-  const porta = deps.portaCanario || PORTA_CANARIO;
-  const div = motivo => recusa('canario_porta_divergente', porta + ': ' + motivo);
-  const bytes = lerPorFd(porta, st => { if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022)) div('não é arquivo do root sem escrita alheia'); },
-    e => div('ilegível (' + ((e && e.code) || 'erro') + ')'));
-  if (crypto.createHash('sha256').update(bytes).digest('hex') !== (deps.shaPortaCanario || SHA_PORTA_CANARIO)) div('sha256 ≠ o pinado');
-  const uid = uidDoOperador(deps.passwd || '/etc/passwd', deps.operador || OPERADOR);
-  const mae = deps.portas || DIR_PORTAS, stop = path.join(mae, 'stop');
-  const ausente = m => recusa('canario_ausente', m), invalido = m => recusa('canario_invalido', m);
-  const porErro = (arq, e) => (e && e.code === 'ENOENT' ? ausente : invalido)(arq + ' (' + ((e && e.code) || 'erro') + ')');
-  for (const [p, dono, modo] of [[mae, 0, null], [stop, uid, 0o700]]) {
-    let st; try { st = fs.lstatSync(p); } catch (e) { porErro(p, e); }
-    if (!st.isDirectory() || st.uid !== dono || (modo === null ? (st.mode & 0o022) : (st.mode & 0o7777) !== modo))
-      invalido(p + (modo === null ? ' não é pasta do root sem escrita alheia' : ' não é pasta do operador 0700'));
-  }
-  for (const s of sessoes) {
-    const arq = path.join(stop, 'canario_' + s + '.json');
-    const txt = lerPorFd(arq, st => { if (!st.isFile() || st.uid !== uid || (st.mode & 0o7777) !== 0o600) invalido(arq + ' não é arquivo comum do operador 0600'); },
-      e => porErro(arq, e)).toString('utf8');
-    const linha = txt.endsWith('\n') ? txt.slice(0, -1) : txt;
-    let reg = null;
-    if (!linha.includes('\n')) try { reg = JSON.parse(linha); } catch (e) { /* abaixo */ }
-    if (!reg || typeof reg !== 'object' || Array.isArray(reg)) invalido(arq + ' não é UMA linha JSON (objeto)');
-    if (reg.session_id !== s) invalido(arq + ': session_id ≠ ' + s);
-    if (reg.veredito === 'CANARIO_FALHOU') recusa('canario_falhou', 'sessão ' + s + ' (' + arq + ')');
-    if (reg.veredito !== 'CANARIO_OK') invalido(arq + ': veredito desconhecido');
-  }
-}
-
 // Condição 8 (desenho §2, linha 7): cada GREEN passa no verificar_revisao.js, com o sha fixado aqui (o mesmo que
 // vai ao registro) e os valores esperados de quem chama: --projeto, --modelo claude-opus-5-5, sha256 do
-// revisor_prompt.md e do regras_revisor.js do balcão. O arquivo é conferido pelo sha antes de rodar; ele mora na pasta
+// revisor_prompt.md do balcão. O arquivo é conferido pelo sha antes de rodar; ele mora na pasta
 // root do balcão (o balcao.js já o carrega), então não troca entre a conferência e o exec.
-const SHA_VERIFICADOR = '644d00a7dc1792f915a8f3c1cdcd38d7a500942b96ecaaf99a344f6304420dbd';
+const SHA_VERIFICADOR = 'd4aff2ff9726024418fe5476911b86a7495836b4b39ebb76aeecfd0c2e061c5d';
 const MODELO_REVISAO = 'claude-opus-5-5';
 function conferirRevisoes(deps, projeto, commits) {
   const v = deps.verificador();
@@ -368,7 +309,7 @@ function conferirRevisoes(deps, projeto, commits) {
   for (const c of commits) {
     if (c.tipo !== 'GREEN') continue;
     const r = spawnSync(v.node, [v.caminho, '--repo', v.raiz, '--projeto', projeto, '--prompt-sha256', v.prompt,
-      '--regras-sha256', v.regras, '--modelo', MODELO_REVISAO, c.sha],
+      '--modelo', MODELO_REVISAO, c.sha],
       { env: v.env, cwd: '/', encoding: 'utf8', timeout: 60000, maxBuffer: 1024 * 1024 });
     const saida = String(r.stdout || '').trim();
     if (r.status !== 0 || !/^REVISAO_OK \(1 commit\(s\)\)$/.test(saida))
@@ -523,8 +464,8 @@ function conferirDecisoes(deps) {
 }
 
 // Condição 9 (A4.3): resultado FRESCO. deps.fresco(head) (do balcao.js) roda, numa árvore descartável feita só de
-// `head`, o comando de teste da config em cada teste visível + os ocultos dos módulos, na jaula do juiz. Devolve
-// { comando, rc, detalhe }; rc ≠ 0 → recusa com o rc (o detalhe nunca traz conteúdo de oculto).
+// `head`, o comando de teste da config em cada teste visível, na jaula do teste. Devolve { comando, rc, detalhe };
+// rc ≠ 0 → recusa com o rc.
 async function conferirFresco(deps, head) {
   if (typeof deps.fresco !== 'function') recusa('erro_interno', 'teste fresco não informado');
   const f = await deps.fresco(head);
@@ -548,8 +489,7 @@ async function conferirRevisaoFinal(deps, base, head) {
 }
 
 // Devolve { rc, linha }; nunca lança. deps (do balcao.js): { motivoConfig, caminhoConfig, managedMcp, managedSettings,
-// balcaoJs, git, testeSeguro, codigoSeguro, verificador, entregas, flock, esperaTravaMs, env, despachos, decisoes, fresco, revisaoFinal } e, só em
-// modo de teste, { portas, passwd, portaCanario, shaPortaCanario } (AJ1E; ausentes = as constantes de produção).
+// balcaoJs, git, testeSeguro, codigoSeguro, verificador, entregas, flock, esperaTravaMs, env, despachos, decisoes, fresco, revisaoFinal }.
 async function entregar(argv, deps) {
   let trava = null;
   const travasCopias = [];
@@ -579,10 +519,8 @@ async function entregar(argv, deps) {
       const h = livresParaCommit(deps, config.cfg, livres);
       if (h !== head) { livresFeito = { antes: head, depois: h }; head = h; }
     }
-    conferirWrangler(deps, head); // LIVRES item 4: depois do commit LIVRES (recusa o desfaz)
     const base = conferirBase(deps, config.cfg.alvo, head);
     const commits = conferirCommits(deps, base, head, config.cfg);
-    conferirCanario(deps, commits); // AJ1E: só leituras de arquivo, antes do verificador (que sobe processos)
     // AJ4B.4: e a trava de cada cópia juntada no intervalo (depois da do projeto; cópias em ordem alfabética).
     for (const ag of [...new Set(commits.filter(c => c.tipo === 'JUNTAR').map(c => c.agente))].sort())
       travasCopias.push(tomarTrava({ entregas: deps.entregas, nome: projeto, copia: ag, flock: deps.flock, esperaMs: deps.esperaTravaMs }));
@@ -600,30 +538,6 @@ async function entregar(argv, deps) {
   } finally {
     for (const t of travasCopias.reverse()) t.solta();
     if (trava) trava.solta();
-  }
-}
-
-// LIVRES item 4: build custom do wrangler roda comando arbitrário na publicação. Todo wrangler*.toml da árvore do
-// HEAD (qualquer pasta) é lido do git; seção [build] (também [env.x.build]) ou chave command/build (nua, entre aspas,
-// pontilhada ou dentro de tabela inline) → recusa. Linha comentada é ignorada; "build"/"command" em valor não conta.
-// Wrangler que não é arquivo regular (symlink) → recusa: não dá para ler o que a publicação leria.
-const WR_SEG = `(?:[A-Za-z0-9_-]+|"[^"\n]*"|'[^'\n]*')`;
-const WR_CHAVE = `(?:build|command|"build"|"command"|'build'|'command')`;
-const WR_LINHA = new RegExp(`^\\s*\\[{0,2}\\s*(?:${WR_SEG}\\s*\\.\\s*)*${WR_CHAVE}\\s*(?:\\]|=|\\.)`);
-const WR_INLINE = new RegExp(`[{,]\\s*(?:${WR_SEG}\\s*\\.\\s*)*${WR_CHAVE}\\s*[=.]`);
-function conferirWrangler(deps, head) {
-  const itens = deps.git('ls-tree', '-r', '-z', '--full-tree', head).split('\0').filter(Boolean);
-  for (const it of itens) {
-    const tab = it.indexOf('\t');
-    const [modo, tipo, sha] = it.slice(0, tab).split(' ');
-    const caminho = it.slice(tab + 1);
-    if (!/^wrangler[^/]*\.toml$/i.test(path.posix.basename(caminho))) continue;
-    if (tipo !== 'blob' || (modo !== '100644' && modo !== '100755')) recusa('wrangler_build', caminho + ' não é arquivo regular');
-    const linhas = deps.git('cat-file', 'blob', sha).split(/\r?\n/);
-    for (const l of linhas) {
-      if (/^\s*#/.test(l)) continue;
-      if (WR_LINHA.test(l) || WR_INLINE.test(l)) recusa('wrangler_build', caminho + ': build custom (' + l.trim().slice(0, 80) + ') não é publicado');
-    }
   }
 }
 
@@ -690,4 +604,4 @@ function conferirLivres(padroes, mudancas, reservadas) {
   return ruins;
 }
 
-module.exports = { casaLivre, conferirLivres, mudancasForaDeHead, commitLivres, reservadasDe, entregar, lerArgv, tomarTrava, tomarTravaAssincrona, Recusa, ESPERA_TRAVA_PADRAO_MS, RE_AGENTE, conferirCanario, OPERADOR, DIR_PORTAS, PORTA_CANARIO, SHA_PORTA_CANARIO };
+module.exports = { casaLivre, conferirLivres, mudancasForaDeHead, commitLivres, reservadasDe, entregar, lerArgv, tomarTrava, tomarTravaAssincrona, Recusa, ESPERA_TRAVA_PADRAO_MS, RE_AGENTE };

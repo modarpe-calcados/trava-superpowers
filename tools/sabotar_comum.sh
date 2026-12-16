@@ -1,5 +1,5 @@
 #!/bin/bash
-# Auxiliar das baterias de sabotagem dos módulos puros do revisor (sabotar_regras.sh, sabotar_pedido.sh, sabotar_resposta.sh).
+# Auxiliar das baterias de sabotagem dos módulos puros do revisor (sabotar_pedido.sh, sabotar_resposta.sh, sabotar_cli.sh).
 # Não é executado sozinho: é carregado com `source`. Não toca no repo: cada sabotagem roda numa cópia em diretório temporário,
 # com cwd nesse diretório (uma sabotagem que grava no cwd não suja o worktree).
 #

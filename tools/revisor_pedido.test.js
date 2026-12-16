@@ -193,24 +193,9 @@ const basePlano = () => ({
   confere('plano mestre: nonce presente nele é descartado', r.nonce === bom && i === 2, r);
 }
 
-// AJDR item 3: a causa declarada (hipótese + evidência) vai ao revisor DENTRO do bloco não confiável; sem causa, nada muda.
-{
-  const e = base(); e.causa = { hipotese: 'HIPOTESE_OK', evidencia: 'EVIDENCIA_OK', extra: 'MARCA_V' };
-  const p = tenta(() => montarPedido(e, { gerarNonce: fixo }));
-  const usuario = String(p && p.usuario);
-  const dentro = (usuario.split(`<dados_nao_confiaveis id="${NONCE_FIXO}">`)[1] || '').split(`</dados_nao_confiaveis id="${NONCE_FIXO}">`)[0];
-  confere('AJDR3 hipótese e evidência vão ao revisor, dentro dos dados não confiáveis', /HIPOTESE_OK/.test(dentro) && /EVIDENCIA_OK/.test(dentro), usuario);
-  confere('AJDR3 campo extra da causa não passa', !JSON.stringify(p).includes('MARCA_V'));
-  const sem = tenta(() => montarPedido(base(), { gerarNonce: fixo }));
-  const prompt = require('fs').readFileSync(require('path').join(__dirname, 'revisor_prompt.md'), 'utf8');
-  confere('AJDR3 o prompt do revisor manda julgar se a mudança ataca a causa declarada (e recusar tentativa às cegas)',
-    /causa declarada/.test(prompt) && /evidência/.test(prompt) && /às cegas/.test(prompt) && /causa declarada pelo autor/.test(String(p.usuario)));
-  confere('AJDR3 sem causa o pedido não ganha seção de causa', !/causa declarada/.test(String(sem.usuario)), sem.usuario);
-}
-
 {
   // R1 (AJDR): o prompt pede `pontos` numerados (pela ordem), cada um `bloqueante` ou `nit`, texto curto (até 200
-  // caracteres); avisa que o autor vê SÓ o texto dos bloqueantes (nada de ocultos ou detalhes dos motivos ali) e que
+  // caracteres); avisa que o autor vê SÓ o texto dos bloqueantes (nada de detalhes dos motivos ali) e que
   // recusa exige ao menos um bloqueante, aprovação nenhum.
   const prompt = require('fs').readFileSync(require('path').join(__dirname, 'revisor_prompt.md'), 'utf8');
   const falta = ['`pontos`', '`bloqueante`', '`nit`', '200 caracteres', 'o autor vê só o texto dos pontos bloqueantes',

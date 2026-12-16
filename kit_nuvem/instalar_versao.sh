@@ -3,12 +3,16 @@
 # Biblioteca: a Tarefa 3 (instalar_nuvem.sh) faz ". kit_nuvem/instalar_versao.sh" e chama, nesta ordem:
 #   instalar_superpowers_pxpipe   -> imprime SP_VERSAO=, SP_ARVORE=, SP_DIR=, PX_VERSAO= (para o instalacao.ok)
 #   conferir_claude_versao        -> imprime CLAUDE_VERSAO=
+#   gravar_versao_json "<saída do 1º>" "<saída do 2º>" -> grava /etc/claude-code/versao.json (o que a porta
+#                                    tools/porta/porta_versao.mjs lê), root 0644. Roda a cada instalação, então a
+#                                    aprovação sozinha de versão nova (Claude ou Superpowers) também o regrava.
 # Qualquer falha: mensagem "BLOQUEIO: ..." no stderr e código 1 (falha fechada; quem chama mantém o bloqueio).
 #
 # Como o ambiente Default já faz: pxpipe-proxy@0.18.4 pelo npm, atalho /usr/local/bin/claude-comprimido e plugin
 # superpowers do marketplace obra/superpowers-marketplace. A diferença: a árvore do plugin instalado é conferida
 # contra superpowers.arvore_sha256 do versao_fixada.json do kit_pc (mesmo algoritmo do arvoreSha de
-# kit_pc/porta_versao.mjs), e a versão do plugin contra superpowers.versao. Divergiu -> bloqueia, sem claude-comprimido.
+# kit_pc/porta_versao.mjs). Na versão fixada a árvore tem de bater; versão nova (string N.N.N) é aprovada sozinha
+# se tem as skills da trava e fica no histórico /var/lib/balcao/superpowers.aprovada. Senão bloqueia, sem claude-comprimido.
 # Ignora só o diretório <plugin>/.in_use do topo (o claude grava ali um marcador por processo enquanto roda).
 #
 # Versão do Claude (decisão do Ewerton, substitui o "padrão: bloqueia" do plano): se a versão difere da última
@@ -22,6 +26,7 @@
 
 PX_VERSAO_FIXA=0.18.4
 INSTALAR_VERSAO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PORTA_VERSAO_MJS=${PORTA_VERSAO_MJS:-$INSTALAR_VERSAO_DIR/../tools/porta/porta_versao.mjs}
 
 _bloq() { echo "BLOQUEIO: $*" >&2; return 1; }
 
@@ -84,14 +89,24 @@ EOF
 }
 
 # Superpowers numa versão que não é a fixada (decisão do Ewerton, 13/12/2026, mesma regra do conferir_claude_versao):
-# já aprovada com a mesma árvore -> ok sem regravar; mesma versão aprovada com outra árvore -> bloqueia;
-# senão confere que as skills que a trava usa existem e grava "<versao>\t<arvore>" em superpowers.aprovada.
+# superpowers.aprovada é histórico, uma linha "<versao>\t<arvore>" por versão, só acrescenta. Versão já no
+# histórico com a mesma árvore -> ok sem regravar; com outra árvore -> bloqueia (mesmo que outra versão tenha vindo depois);
+# senão confere que as skills que a trava usa existem e acrescenta a linha nova no fim (tmp de mktemp + mv).
+# O registro e a pasta dele: dono root (na raiz falsa, quem roda o teste), sem escrita de grupo/outros; senão bloqueia.
+_dono_modo_ok() { # <caminho> <uid esperado>
+  [ "$(stat -c %u -- "$1" 2>/dev/null)" = "$2" ] && [ $(( 0$(stat -c %a -- "$1") & 022 )) -eq 0 ]
+}
 _aprovar_superpowers_nova() {
-  local spv=$1 a=$2 ip=$3 arq=$4 av aa s
+  local spv=$1 a=$2 ip=$3 arq=$4 aa s t d u=0
+  d=$(dirname "$arq"); [ -z "${TRAVA_RAIZ_TESTE:-}" ] || u=$(id -u)
+  if [ -e "$d" ] || [ -L "$d" ]; then
+    _dono_modo_ok "$d" "$u" || { _bloq "superpowers.aprovada: pasta $d com dono ou modo errado (quero uid $u, sem escrita de grupo/outros)"; return 1; }
+  fi
   if [ -e "$arq" ] || [ -L "$arq" ]; then
     { [ -f "$arq" ] && [ ! -L "$arq" ]; } || { _bloq "superpowers.aprovada não é arquivo comum: $arq"; return 1; }
-    IFS=$'\t' read -r av aa < "$arq"
-    if [ "$av" = "$spv" ]; then
+    _dono_modo_ok "$arq" "$u" || { _bloq "superpowers.aprovada com dono ou modo errado (quero uid $u, sem escrita de grupo/outros): $arq"; return 1; }
+    aa=$(awk -F'\t' -v v="$spv" '$1==v{print $2; exit}' "$arq") || { _bloq "não li $arq"; return 1; }
+    if [ -n "$aa" ]; then
       [ "$aa" = "$a" ] && return 0
       _bloq "versão: Superpowers $spv já aprovada com outra árvore ($aa; instalável $a): mesma versão, conteúdo diferente"
       return 1
@@ -100,8 +115,9 @@ _aprovar_superpowers_nova() {
   for s in test-driven-development systematic-debugging receiving-code-review requesting-code-review verification-before-completion; do
     [ -f "$ip/skills/$s/SKILL.md" ] || { _bloq "Superpowers nova $spv sem a skill $s; não instalei o claude-comprimido"; return 1; }
   done
-  install -d "$(dirname "$arq")" && printf '%s\t%s\n' "$spv" "$a" > "$arq.tmp.$$" && mv -f "$arq.tmp.$$" "$arq" \
-    || { rm -f "$arq.tmp.$$"; _bloq "não gravei a Superpowers aprovada em $arq"; return 1; }
+  { [ -d "$d" ] || install -d -m 0755 "$d"; } && t=$(mktemp "$arq.XXXXXX") \
+    && { if [ -f "$arq" ]; then awk 1 "$arq"; fi; printf '%s\t%s\n' "$spv" "$a"; } > "$t" && chmod 0644 "$t" && mv -f "$t" "$arq" \
+    || { [ -z "$t" ] || rm -f "$t"; _bloq "não gravei a Superpowers aprovada em $arq"; return 1; }
   echo "Superpowers nova: $spv (árvore $a); conferência passou; aprovada sozinha (decisão do Ewerton)"
 }
 
@@ -129,9 +145,11 @@ instalar_superpowers_pxpipe() {
 const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=j.plugins["superpowers@superpowers-marketplace"];
 if(!Array.isArray(e)||e.length!==1||typeof e[0].installPath!=="string")throw new Error("entrada");
 const pj=JSON.parse(require("fs").readFileSync(e[0].installPath+"/.claude-plugin/plugin.json","utf8"));
-process.stdout.write(e[0].installPath+"\t"+String(pj.version));' "$H/.claude/plugins/installed_plugins.json" 2>/dev/null) \
+const v=pj.version;process.stdout.write(e[0].installPath+"\t"+(typeof v==="string"&&/^[0-9]+\.[0-9]+\.[0-9]+$/.test(v)?v:"-"));' \
+    "$H/.claude/plugins/installed_plugins.json" 2>/dev/null) \
     || { _bloq "Superpowers não instalado (claude plugin install falhou ou installed_plugins.json ilegível)"; return 1; }
   IFS=$'\t' read -r ip spv <<< "$linha"
+  [[ $spv =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { _bloq "versão do Superpowers fora do formato (string N.N.N) em $ip"; return 1; }
   # resolve ".." e links antes de comparar: "<cache>../../x" começa com o cache mas está fora dele
   ip=$(realpath -e -- "$ip" 2>/dev/null) || { _bloq "Superpowers instalado fora do cache esperado: caminho ilegível"; return 1; }
   cache=$(realpath -m -- "$cache")/
@@ -181,4 +199,45 @@ conferir_claude_versao() {
     echo "versão do Claude nova: $v; canário passou; aprovada sozinha (decisão do Ewerton)"
   fi
   echo "CLAUDE_VERSAO=$v"
+}
+
+# versao.json da porta de versão (tools/porta/porta_versao.mjs):
+#   {"claude":{"versao","exe","sha256","dev","ino","tamanho","ctime_ns"},"superpowers":{"versao","dir","arvore_sha256"}}
+# claude.exe = realpath do binário que o processo do Claude roda (o porta_versao procura um ancestral com
+# /proc/<pid>/exe igual a ele); dev/ino/tamanho/ctime_ns/sha256 desse arquivo, do jeito que o porta_versao compara
+# (stat bigint do node). superpowers.dir = pasta instalada (SP_DIR) e a árvore conferida de novo PELO PRÓPRIO
+# porta_versao.mjs --arvore (tem de bater com SP_ARVORE: algoritmo único). CLAUDE_EXE troca o exe, só com raiz falsa
+# (lá o CLAUDE_BIN é um script falso). Os caminhos ficam como resolvidos (sem raiz falsa = como o agente os vê).
+gravar_versao_json() {
+  local R=${TRAVA_RAIZ_TESTE:-}
+  _conferir_falsos CLAUDE_BIN CLAUDE_EXE || return 1
+  local spv spd spa cv exe a dest="$R/etc/claude-code/versao.json"
+  spv=$(printf '%s\n' "$1" | sed -n 's/^SP_VERSAO=//p'); spd=$(printf '%s\n' "$1" | sed -n 's/^SP_DIR=//p')
+  spa=$(printf '%s\n' "$1" | sed -n 's/^SP_ARVORE=//p'); cv=$(printf '%s\n' "$2" | sed -n 's/^CLAUDE_VERSAO=//p')
+  [ -n "$spv" ] && [ -n "$spd" ] && [ -n "$spa" ] && [ -n "$cv" ] \
+    || { _bloq "versao.json: faltam SP_VERSAO/SP_DIR/SP_ARVORE/CLAUDE_VERSAO"; return 1; }
+  if [ -n "$R" ]; then exe=$CLAUDE_EXE; else exe=$(command -v "${CLAUDE_BIN:-claude}") || exe=; fi
+  exe=$(readlink -e -- "$exe" 2>/dev/null) && [ -f "$exe" ] || { _bloq "versao.json: binário do Claude ilegível"; return 1; }
+  a=$("${NODE:-node}" "$PORTA_VERSAO_MJS" --arvore "$spd" 2>/dev/null) \
+    || { _bloq "versao.json: porta_versao.mjs --arvore falhou em $spd"; return 1; }
+  [ "$a" = "$spa" ] || { _bloq "versao.json: árvore do porta_versao.mjs ($a) ≠ SP_ARVORE ($spa)"; return 1; }
+  install -d -o root -g root -m 0755 "$R/etc/claude-code" || return 1
+  "${NODE:-node}" -e '
+const fs = require("fs"), c = require("crypto"); const [saida, cv, exe, spv, spd, spa] = process.argv.slice(1)
+const st = fs.statSync(exe, { bigint: true })
+const v = { claude: { versao: cv, exe, sha256: c.createHash("sha256").update(fs.readFileSync(exe)).digest("hex"),
+  dev: String(st.dev), ino: String(st.ino), tamanho: String(st.size), ctime_ns: String(st.ctimeNs) },
+  superpowers: { versao: spv, dir: spd, arvore_sha256: spa } }
+fs.writeFileSync(saida, JSON.stringify(v, null, 2) + "\n", { mode: 0o644 })' "$dest.novo" "$cv" "$exe" "$spv" "$spd" "$spa" \
+    && chown root:root "$dest.novo" && chmod 0644 "$dest.novo" && mv -f "$dest.novo" "$dest" \
+    || { rm -f "$dest.novo"; _bloq "versao.json: não gravei $dest"; return 1; }
+  # Pino do balcão (/etc/balcao/claude.json = {exe, sha256} do MESMO Claude): o balcão só aceita registrar_* vindo
+  # dele (tools/despacho.js carregarPino). Sem o pino toda chamada é recusada (achado da prova real na nuvem).
+  local pino="$R/etc/balcao/claude.json"
+  install -d -o root -g root -m 0755 "$R/etc/balcao" \
+    && "${NODE:-node}" -e 'const fs=require("fs");const v=JSON.parse(fs.readFileSync(process.argv[1],"utf8")).claude
+fs.writeFileSync(process.argv[2],JSON.stringify({exe:v.exe,sha256:v.sha256})+"\n",{mode:0o644})' "$dest" "$pino.novo" \
+    && chown root:root "$pino.novo" && chmod 0644 "$pino.novo" && mv -f "$pino.novo" "$pino" \
+    || { rm -f "$pino.novo"; _bloq "pino do balcão: não gravei $pino"; return 1; }
+  echo "VERSAO_JSON=$dest"
 }

@@ -51,6 +51,10 @@ mut "guarda: ignora a lista de ferramentas guardadas" aberta_no_default \
 mut "guarda: Monitor fora de GUARDADAS" aberta_no_default \
   "'Bash', 'Monitor', 'PowerShell'" \
   "'Bash', 'PowerShell'"
+mut "guarda: volta a gravar guarda.log" aberta_no_default \
+  "    if (motivo) negar(motivo);" \
+  "    try { const fs = process.getBuiltinModule('node:fs'); fs.mkdirSync(RAIZ + '/var/log/balcao', { recursive: true }); fs.appendFileSync(RAIZ + '/var/log/balcao/guarda.log', ferramenta + '\\n'); } catch {}
+    if (motivo) negar(motivo);"
 mut "guarda: managed ausente aceito" managed_ausente \
   "catch { return 'managed-settings.json ausente'; }" \
   "catch { return null; }"

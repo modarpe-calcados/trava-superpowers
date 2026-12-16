@@ -143,10 +143,10 @@ else ok cabe_no_setup; fi
 #     setup é o mesmo para todo projeto, não traz nome): o instalar tem de achar o projeto sozinho e instalar.
 #     Só as peças com suíte própria viram stubs (instalar_versao.sh: t6; verificar_instalacao.sh: t5), o que o
 #     instalar só aceita com raiz falsa. SEM KIT_SHA no ambiente (a nuvem não tem): o bootstrap passa o KIT_COMMIT.
-#     Exige root e os usuários balcao e juiz (a instalação faz chown/runuser), como o t3: só na nuvem.
+#     Exige root e o usuário balcao (a instalação faz chown/runuser), como o t3: só na nuvem.
 liga_instalar() {
-  [ "$(id -u)" -eq 0 ] && id -u balcao >/dev/null 2>&1 && id -u juiz >/dev/null 2>&1 \
-    || { echo "ambiente: exige root e os usuários balcao e juiz (só na nuvem, Tarefa 9)"; return; }
+  [ "$(id -u)" -eq 0 ] && id -u balcao >/dev/null 2>&1 \
+    || { echo "ambiente: exige root e o usuário balcao (só na nuvem, Tarefa 9)"; return; }
   local R="$1" C F S A B H
   [ -d "$R" ] || { echo "SETUP: mktemp"; return; }
   chmod 0755 "$R"   # em /tmp e 0755: runuser (balcao, nobody) precisa atravessar a raiz
@@ -159,7 +159,8 @@ liga_instalar() {
     && git -C "$F" init -q && git -C "$F" remote add origin https://github.com/modarpe-calcados/fixture-balcao.git \
     && echo "console.log('código do projeto')" > "$F/a.js"; } || { echo "SETUP: clones de brinquedo"; return; }
   printf '%s\n' 'instalar_superpowers_pxpipe() { echo "SP_VERSAO=7.0.1"; }' \
-    'conferir_claude_versao() { echo "CLAUDE_VERSAO=2.1.337 (Claude Code)"; }' > "$S/versao.sh"
+    'conferir_claude_versao() { echo "CLAUDE_VERSAO=2.1.337 (Claude Code)"; }' \
+    'gravar_versao_json() { :; }' > "$S/versao.sh"
   printf '#!/usr/bin/env bash\necho "verificar (stub) chamado"\n' > "$S/verificar.sh"
   H=$(publica "$C" "$R/pub") || { echo "SETUP: publica"; return; }
   B=$(boot_copia "$R" "$(impressao "$A")" "$H")   # impressão calculada à parte, sobre o que o git archive entrega

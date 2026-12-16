@@ -46,6 +46,15 @@ bwrap_falso() {
   chmod +x "$R/usr/bin/bwrap"
 }
 
+# grava_vj <versão do Superpowers>: versao.json pelo gravar_versao_json de verdade, como o passo 8 do instalar_nuvem.sh
+# (a cada instalação, então também depois de uma versão nova aprovada)
+grava_vj() {
+  ( export TRAVA_RAIZ_TESTE="$R" CLAUDE_BIN="$T/cli/claude" CLAUDE_EXE="$T/cli/claude-exe" NODE="$NODE_REAL" \
+      PORTA_VERSAO_MJS="$K/tools/porta/porta_versao.mjs"
+    . "$K/kit_nuvem/instalar_versao.sh" && gravar_versao_json "$(printf 'SP_VERSAO=%s\nSP_DIR=%s\nSP_ARVORE=%s' "$1" "$SP_DIR" "$(arvore_ref "$SP_DIR")")" \
+      "CLAUDE_VERSAO=2.1.337 (Claude Code)" ) > /dev/null || { echo "ERRO DO TESTE: gravar_versao_json"; exit 2; }
+}
+
 # cenario [sed do balcao.js]: cenário que passa inteiro. Variáveis: T, R (raiz falsa), K (kit), CC, OK_ARQ, BLOQ.
 cenario() {
   T=$(mktemp -d); TMPS+=("$T"); R=$T/raiz; K=$T/kit
@@ -53,19 +62,23 @@ cenario() {
   BLOQ=$K/kit_nuvem/managed/bloqueio.json
   # usuários sem login
   mkdir -p "$R/etc"
-  printf 'root:x:0:0::/root:/bin/bash\nbalcao:x:996:995::/tmp:/usr/sbin/nologin\njuiz:x:995:994::/tmp:/usr/sbin/nologin\n' > "$R/etc/passwd"
-  # pastas de ocultos/pareceres 0700 root
-  install -d -m 0700 "$R/srv/balcao-ocultos/fx" "$R/srv/balcao-pareceres/fx"
+  printf 'root:x:0:0::/root:/bin/bash\nbalcao:x:996:995::/tmp:/usr/sbin/nologin\n' > "$R/etc/passwd"
+  # pasta de pareceres 0700 root (sem juiz, jaula nem /srv/balcao-ocultos: o balcão novo não os usa)
+  install -d -m 0700 "$R/srv/balcao-pareceres/fx"
   # clone com o balcão do kit em <clone>/tools (decisão (b))
   mkdir -p "$R/home/user/fx" && cp -R "$K/tools" "$R/home/user/fx/"
-  # managed-mcp, managed-settings = bloqueio, trava.json falso mínimo (o da Tarefa 4 ainda não está neste ramo)
+  # managed-mcp, managed-settings = bloqueio, trava.json = o modelo da Tarefa 4 com os marcadores preenchidos
   CC=$R/etc/claude-code; install -d -m 0755 "$CC"
   printf '{"mcpServers":{"balcao":{"command":"%s","args":["/home/user/fx/tools/balcao.js","--projeto","fx"]}}}\n' "$NODE_REAL" > "$CC/managed-mcp.json"
   chmod 0644 "$CC/managed-mcp.json"
   cp "$BLOQ" "$CC/managed-settings.json"
-  # (com as chaves que a verificação exige da trava da Tarefa 4)
-  printf '{"permissions":{"defaultMode":"default","deny":["Write(/srv/**)","Read(//srv/balcao-ocultos/**)"]},%s\n' \
-    '"allowManagedHooksOnly":true,"sandbox":{"enabled":true,"allowUnsandboxedCommands":false},"trava_falsa_do_t5":true}' > "$CC/trava.json"
+  "$NODE_REAL" -e 'const fs=require("fs");const [m,s,node]=process.argv.slice(1);
+fs.writeFileSync(s,fs.readFileSync(m,"utf8").replaceAll("@FECHADO@","/home/user/fx/src").replaceAll("@RAIZ@","/home/user/fx").replaceAll("@PROJETO@","fx")
+  .replaceAll("@SHA@","0123456789abcdef0123456789abcdef01234567").replaceAll("@KIT@","/home/user/kitx").replaceAll("@NODE@",node))' \
+    "$K/kit_nuvem/managed/trava.modelo.json" "$CC/trava.json" "$NODE_REAL"
+  # ganchos da porta onde o instalar_nuvem.sh os põe (passo 7b)
+  install -d -m 0755 "$CC/porta"
+  for f in "$K/tools/porta"/porta*.mjs; do case $f in *.test.mjs) ;; *) install -m 0644 "$f" "$CC/porta/" ;; esac; done
   # Superpowers instalado no cache do plugin, como o claude plugin install deixa
   local d=$R/root/.claude/plugins/cache/superpowers-marketplace/superpowers/7.0.1
   mkdir -p "$d/.claude-plugin" "$d/skills/brainstorming"
@@ -74,6 +87,10 @@ cenario() {
   printf '{"version":2,"plugins":{"superpowers@superpowers-marketplace":[{"scope":"user","installPath":"%s","version":"7.0.1"}]}}\n' \
     "$d" > "$R/root/.claude/plugins/installed_plugins.json"
   SP_DIR=$d
+  # versao.json da porta de versão, gravado pelo gravar_versao_json de verdade (passo 8 do instalar_nuvem.sh)
+  # (o binário fixado é o claude-exe, que não muda; os casos de versão abaixo trocam só o claude do --version)
+  mkdir -p "$T/cli"; printf '#!/bin/sh\necho binario-do-claude\n' > "$T/cli/claude-exe"; chmod +x "$T/cli/claude-exe"
+  grava_vj 7.0.1
   # inbox de mensagens entre sessões (passo 9b do instalar_nuvem.sh), com outra chave que tem de ficar
   printf '{"outra":1,"crossSessionInbound":"accept"}\n' > "$R/root/.claude/settings.json"
   printf '{"claude":{"versao":"2.1.337 (Claude Code)","sha256":"%s","ferramentas_sha256":"%s"},"superpowers":{"versao":"7.0.1","arvore_sha256":"%s"}}\n' \
@@ -123,28 +140,31 @@ elif ! grep -qx 'kit_sha=0123456789abcdef0123456789abcdef01234567' "$OK_ARQ" || 
      || ! grep -qx "balcao_sha256=$(sha256sum < "$K/tools/balcao.js" | cut -c1-64)" "$OK_ARQ" \
      || ! grep -qx 'claude_versao=2.1.337 (Claude Code)' "$OK_ARQ" \
      || ! grep -qx "arvore_sha256=$(arvore_ref "$SP_DIR")" "$OK_ARQ" \
-     || ! grep -qxE 'TEMPOS=verificacao=[0-9]+(\.[0-9]+)? sonda=[0-9]+(\.[0-9]+)?' "$OK_ARQ"; then falha tudo_ok "campos do instalacao.ok: $(tr '\n' ' ' < "$OK_ARQ")"
+     || grep -q '^TEMPOS=' "$OK_ARQ"; then falha tudo_ok "campos do instalacao.ok: $(tr '\n' ' ' < "$OK_ARQ")"
 elif ! printf '%s\n' "$SAIDA" | grep -q 'sonda: green_sem_red recusado'; then falha tudo_ok "sonda não mediu o GREEN sem RED"
-else ok tudo_ok; echo "      $(grep '^TEMPOS=' "$OK_ARQ")"; printf '%s\n' "$SAIDA" | grep '^sonda:' | sed 's/^/      /'; fi
+else ok tudo_ok; printf '%s\n' "$SAIDA" | grep '^sonda:' | sed 's/^/      /'; fi
 
 # ---------- uma quebra por linha ----------
-cenario; sed -i 's#^juiz:\(.*\):/usr/sbin/nologin$#juiz:\1:/bin/bash#' "$R/etc/passwd"; roda; confere_quebra usuario_com_login "juiz"
+cenario; sed -i 's#^balcao:\(.*\):/usr/sbin/nologin$#balcao:\1:/bin/bash#' "$R/etc/passwd"; roda; confere_quebra usuario_com_login "balcao"
 cenario; sed -i '/^balcao:/d' "$R/etc/passwd"; roda; confere_quebra usuario_ausente "balcao"
-cenario; chmod 0755 "$R/srv/balcao-ocultos/fx"; roda; confere_quebra ocultos_nao_0700 "balcao-ocultos"
 cenario; chmod 0750 "$R/srv/balcao-pareceres/fx"; roda; confere_quebra pareceres_nao_0700 "balcao-pareceres"
-cenario; printf '#!/bin/sh\nexit 1\n' > "$T/bin/unshare"; chmod +x "$T/bin/unshare"; roda; confere_quebra jaula_quebrada "jaula"
 cenario; rm "$R/usr/bin/bwrap"; roda; confere_quebra sem_bwrap "bwrap"
 cenario; chmod -x "$R/usr/bin/socat"; roda; confere_quebra sem_socat "socat"
 cenario; bwrap_falso morto; roda; confere_quebra sandbox_nao_sobe "sandbox"
 cenario; bwrap_falso root; roda; confere_quebra sandbox_deixa_escrever_srv "sandbox"
-if ls "$R/srv/balcao-ocultos/fx/.sonda_sb" >/dev/null 2>&1; then falha sandbox_deixa_escrever_srv "sonda deixou .sonda_sb em /srv"; fi
+if ls "$R/srv/balcao-pareceres/fx/.sonda_sb" >/dev/null 2>&1; then falha sandbox_deixa_escrever_srv "sonda deixou .sonda_sb em /srv"; fi
 cenario; bwrap_falso mente; roda; confere_quebra sandbox_escreve_srv_e_diz_ok "deixa escrever em /srv"
-cenario; echo mexido >> "$SP_DIR/skills/brainstorming/SKILL.md"; roda; confere_quebra superpowers_fora_da_arvore "Superpowers"
+cenario; echo mexido >> "$SP_DIR/skills/brainstorming/SKILL.md"; roda; confere_quebra superpowers_fora_da_arvore "Superpowers instalado é"
+# a versão fixada só vale na árvore fixada: registro com a versão fixada e a árvore mexida não a aprova
+cenario; echo mexido >> "$SP_DIR/skills/brainstorming/SKILL.md"; mkdir -p "$R/var/lib/balcao"
+printf '7.0.1\t%s\n' "$(arvore_ref "$SP_DIR")" > "$R/var/lib/balcao/superpowers.aprovada"; roda
+confere_quebra fixada_aprovada_pelo_registro "Superpowers instalado é"
 # Superpowers nova aprovada sozinha pelo instalar_versao.sh (Tarefa 6): vale se (versão, árvore) == superpowers.aprovada
 sp_nova() { # o instalado vira 7.1.0 (plugin.json e installed_plugins.json)
   printf '{"name":"superpowers","version":"7.1.0"}\n' > "$SP_DIR/.claude-plugin/plugin.json"
   printf '{"version":2,"plugins":{"superpowers@superpowers-marketplace":[{"scope":"user","installPath":"%s","version":"7.1.0"}]}}\n' \
     "$SP_DIR" > "$R/root/.claude/plugins/installed_plugins.json"
+  grava_vj 7.1.0   # o instalador regrava o versao.json a cada instalação
 }
 SP_REG=var/lib/balcao/superpowers.aprovada
 cenario; sp_nova; printf '7.1.0\t%s\n' "$(arvore_ref "$SP_DIR")" > "$R/$SP_REG"; roda
@@ -152,9 +172,29 @@ if [ "$RC" -ne 0 ]; then falha sp_nova_igual_ao_registro "rc=$RC: $(printf '%s\n
 elif ! grep -qx "arvore_sha256=$(arvore_ref "$SP_DIR")" "$OK_ARQ"; then falha sp_nova_igual_ao_registro "arvore_sha256 errado no instalacao.ok"
 else ok sp_nova_igual_ao_registro; fi
 cenario; sp_nova; printf '7.1.0\t%s\n' "$(printf c%.0s {1..64})" > "$R/$SP_REG"; roda; confere_quebra sp_nova_arvore_diferente_do_registro "Superpowers"
+# registro é histórico (uma linha por versão): a instalada procurada pela versão, em qualquer linha
+cenario; sp_nova; printf '7.0.9\t%s\n7.1.0\t%s\n7.2.0\t%s\n' "$(printf c%.0s {1..64})" "$(arvore_ref "$SP_DIR")" "$(printf d%.0s {1..64})" > "$R/$SP_REG"; roda
+if [ "$RC" -ne 0 ]; then falha sp_nova_no_meio_do_historico "rc=$RC: $(printf '%s\n' "$SAIDA" | tail -3 | tr '\n' ' ')"
+else ok sp_nova_no_meio_do_historico; fi
 cenario; sp_nova; printf '7.2.0\t%s\n' "$(arvore_ref "$SP_DIR")" > "$R/$SP_REG"; roda; confere_quebra sp_nova_versao_diferente_do_registro "Superpowers"
 cenario; sp_nova; roda; confere_quebra sp_nova_sem_registro "Superpowers"
+# registro ou /var/lib/balcao com dono não-root (na raiz falsa, quem roda o teste) ou gravável por grupo/outros:
+# recusa mesmo com a linha certa (falha fechada)
+for caso in reg_dono reg_0666 reg_0620 dir_dono dir_0777 dir_0757; do
+  cenario; sp_nova; printf '7.1.0\t%s\n' "$(arvore_ref "$SP_DIR")" > "$R/$SP_REG"; chmod 0644 "$R/$SP_REG"; chmod 0755 "$R/var/lib/balcao"
+  case $caso in
+    reg_dono) chown 65534 "$R/$SP_REG" ;; reg_0666) chmod 0666 "$R/$SP_REG" ;; reg_0620) chmod 0620 "$R/$SP_REG" ;;
+    dir_dono) chown 65534 "$R/var/lib/balcao" ;; dir_0777) chmod 0777 "$R/var/lib/balcao" ;; dir_0757) chmod 0757 "$R/var/lib/balcao" ;;
+  esac
+  roda; confere_quebra "sp_registro_dono_modo_$caso" "dono ou modo errado"
+done
 cenario; sp_nova; printf '7.1.0\t%s\n' "$(arvore_ref "$SP_DIR")" > "$T/reg"; ln -s "$T/reg" "$R/$SP_REG"; roda; confere_quebra sp_registro_link "Superpowers"
+# versão do plugin.json fora de string ^[0-9]+.[0-9]+.[0-9]+$ -> recusa, mesmo com registro "<versão>\t<árvore>" que bata
+n=0
+for pj in ',"version":7' '' ',"version":""' ',"version":"7.1.0\nlixo"' ',"version":"7.1.0\tlixo"' ',"version":"7.1.0-rc1"' ',"version":["7.1.0"]'; do
+  n=$((n+1)); cenario; sp_nova; printf '{"name":"superpowers"%s}\n' "$pj" > "$SP_DIR/.claude-plugin/plugin.json"
+  printf '7.1.0\t%s\n' "$(arvore_ref "$SP_DIR")" > "$R/$SP_REG"; roda; confere_quebra "sp_versao_fora_do_formato_$n" "fora do formato"
+done
 cenario; rm -f "$R/root/.claude/settings.json"; roda; confere_quebra inbox_sem_settings "crossSessionInbound"
 cenario; printf '{"crossSessionInbound":"deny"}\n' > "$R/root/.claude/settings.json"; roda; confere_quebra inbox_valor_errado "crossSessionInbound"
 cenario; printf '{"crossSessionInbound":"accept"\n' > "$R/root/.claude/settings.json"; roda; confere_quebra inbox_json_invalido "crossSessionInbound"
@@ -168,10 +208,12 @@ cenario; tools_do_projeto; roda
 if [ "$RC" -ne 0 ]; then falha tools_proprio_convive "rc=$RC com tools/ próprio do projeto sem colisão: $(printf '%s\n' "$SAIDA" | tail -3 | tr '\n' ' ')"
 elif [ ! -f "$OK_ARQ" ]; then falha tools_proprio_convive "instalacao.ok ausente"
 else ok tools_proprio_convive; fi
-cenario; tools_do_projeto; rm "$R/home/user/fx/tools/juiz.js"; roda; confere_quebra tools_falta_arquivo_do_kit "tools/juiz.js"
+# um arquivo do tools/ do kit que não é o balcao.js (o primeiro em ordem): sem âncora num nome que pode sair do kit
+ARQ_KIT=$(cd "$K/tools" && find . -maxdepth 1 -type f ! -name balcao.js -printf '%P\n' | LC_ALL=C sort | head -1)
+cenario; tools_do_projeto; rm "$R/home/user/fx/tools/$ARQ_KIT"; roda; confere_quebra tools_falta_arquivo_do_kit "tools/$ARQ_KIT"
 cenario; tools_do_projeto; rm "$R/home/user/fx/tools/sp_congelados/involucro_prova.mjs"; roda; confere_quebra tools_falta_arquivo_do_kit_em_subpasta "tools/sp_congelados/involucro_prova.mjs"
 cenario; tools_do_projeto; ln -s /etc/passwd "$R/home/user/fx/tools/planilha_definitiva/link"; roda; confere_quebra tools_com_link "link simbólico"
-cenario; tools_do_projeto; rm "$R/home/user/fx/tools/juiz.js"; ln -s "$K/tools/juiz.js" "$R/home/user/fx/tools/juiz.js"; roda; confere_quebra tools_arquivo_do_kit_e_link "link simbólico"
+cenario; tools_do_projeto; rm "$R/home/user/fx/tools/$ARQ_KIT"; ln -s "$K/tools/$ARQ_KIT" "$R/home/user/fx/tools/$ARQ_KIT"; roda; confere_quebra tools_arquivo_do_kit_e_link "link simbólico"
 cenario; rm "$CC/trava.json"; roda; confere_quebra sem_trava "trava.json"
 cenario; echo '{' > "$CC/trava.json"; roda; confere_quebra trava_invalida "trava.json"
 # chaves obrigatórias da trava (uma faltando por linha)
@@ -181,7 +223,6 @@ cenario; trava_sem 'j.sandbox.enabled=false'; roda; confere_quebra trava_sandbox
 cenario; trava_sem 'delete j.sandbox'; roda; confere_quebra trava_sem_sandbox "sandbox.enabled"
 cenario; trava_sem 'j.sandbox.allowUnsandboxedCommands=true'; roda; confere_quebra trava_permite_fora_da_sandbox "allowUnsandboxedCommands"
 cenario; trava_sem 'delete j.allowManagedHooksOnly'; roda; confere_quebra trava_hooks_nao_gerenciados "allowManagedHooksOnly"
-cenario; trava_sem 'j.permissions.deny=j.permissions.deny.filter(r=>!r.includes("balcao-ocultos"))'; roda; confere_quebra trava_sem_deny_ocultos "balcao-ocultos"
 cenario; printf '#!/bin/sh\necho "sei la"\n' > "$T/cli/claude"; roda; confere_quebra claude_versao_ilegivel "Claude"
 # versão do Claude diferente da aprovada (claude_versao.aprovada da Tarefa 6; sem ele, a fixada no versao_fixada.json)
 cenario; printf '#!/bin/sh\necho "2.2.0 (Claude Code)"\n' > "$T/cli/claude"; roda; confere_quebra claude_versao_nao_aprovada "aprovada"
@@ -190,7 +231,6 @@ cenario; printf '#!/bin/sh\necho "2.2.0 (Claude Code)"\n' > "$T/cli/claude"; ech
 if [ "$RC" -ne 0 ]; then falha claude_aprovada_pelo_canario "rc=$RC: $(printf '%s\n' "$SAIDA" | tail -3 | tr '\n' ' ')"
 elif ! grep -qx 'claude_versao=2.2.0 (Claude Code)' "$OK_ARQ"; then falha claude_aprovada_pelo_canario "claude_versao errado no instalacao.ok"
 else ok claude_aprovada_pelo_canario; fi
-cenario; EXTRA_ENV=(VERIFICAR_ORCAMENTO_S=0); roda; confere_quebra orcamento_estourado "orçamento"
 # falha DEPOIS de gravar o instalacao.ok (o mv final não consegue: managed-settings.json é pasta com uma pasta
 # trava.json dentro) ⇒ o ok recém-gravado some (trap EXIT) e o trava.json fica
 cenario; rm "$CC/managed-settings.json"; mkdir -p "$CC/managed-settings.json/trava.json/x"; roda
@@ -198,14 +238,11 @@ if [ "$RC" -eq 0 ]; then falha falha_depois_do_ok "rc=0 com o mv impossível"
 elif [ -e "$OK_ARQ" ]; then falha falha_depois_do_ok "instalacao.ok presente"
 elif [ ! -f "$CC/trava.json" ]; then falha falha_depois_do_ok "trava.json sumiu"
 else ok falha_depois_do_ok; fi
-# SETUP_T0 (epoch do início do instalar_nuvem.sh): TEMPOS mede o setup inteiro, rotulado
-cenario; EXTRA_ENV=(SETUP_T0=$(( $(date +%s) - 50 ))); roda
-L=$(grep '^TEMPOS=' "$OK_ARQ" 2>/dev/null)
-if [ "$RC" -ne 0 ]; then falha tempos_setup_inteiro "rc=$RC: $(printf '%s\n' "$SAIDA" | tail -3 | tr '\n' ' ')"
-elif ! printf '%s' "$L" | grep -qxE 'TEMPOS=setup=[0-9]+\.[0-9]+ verificacao=[0-9]+\.[0-9]+ sonda=[0-9]+\.[0-9]+'; then falha tempos_setup_inteiro "linha: '$L'"
-elif ! awk -v l="$L" 'BEGIN{split(l,a,/[= ]/); exit !(a[3] >= 50 && a[3] < 600)}'; then falha tempos_setup_inteiro "setup não conta desde SETUP_T0: '$L'"
-else ok tempos_setup_inteiro; echo "      $L"; fi
-cenario; EXTRA_ENV=(SETUP_T0=ontem); roda; confere_quebra setup_t0_invalido "SETUP_T0"
+# sem medições (item 6 da trava simples): orçamento e SETUP_T0 não mudam nada; instalacao.ok sem TEMPOS
+cenario; EXTRA_ENV=(VERIFICAR_ORCAMENTO_S=0 SETUP_T0=ontem); roda
+if [ "$RC" -ne 0 ] || [ ! -f "$OK_ARQ" ]; then falha sem_medicoes "rc=$RC com orçamento 0 e SETUP_T0=ontem (esperado rc 0 e ok)"
+elif grep -q '^TEMPOS=' "$OK_ARQ" || printf '%s' "$SAIDA" | grep -q 'TEMPOS'; then falha sem_medicoes "ainda mede TEMPOS"
+else ok sem_medicoes; fi
 # morto por SIGKILL no meio (o trap EXIT não roda): o instalacao.ok velho já tem de ter sumido no início
 cenario; cat > "$T/cli/claude" <<'MATA'
 #!/bin/sh
@@ -238,6 +275,41 @@ SAIDA=$(GIT_CONFIG_GLOBAL="$T/gitcfg_assina" "$NODE_REAL" "$K/kit_nuvem/sonda_ba
 if printf '%s\n' "$SAIDA" | grep -q 'Command failed: git'; then falha sonda_sem_assinador "$(printf '%s\n' "$SAIDA" | grep -m1 'Command failed')"
 elif [ "$RC" -ne 0 ]; then falha sonda_sem_assinador "rc=$RC: $(printf '%s\n' "$SAIDA" | tail -3 | tr '\n' ' ')"
 else ok sonda_sem_assinador; fi
+
+# ---------- ganchos da porta: cada gancho do trava.json existe e, rodado uma vez com uma entrada mínima válida do
+# seu evento (PreToolUse de Read, UserPromptSubmit, Stop sem trabalho), libera; o de versão, sem Claude ancestral,
+# só pode negar por isso, e o versao.json tem de bater com o binário do Claude e com a árvore do Superpowers ----------
+cenario; roda
+if [ "$RC" -ne 0 ]; then falha ganchos_rodados "rc=$RC: $(printf '%s\n' "$SAIDA" | tail -3 | tr '\n' ' ')"
+elif ! { printf '%s\n' "$SAIDA" | grep -q 'gancho PreToolUse porta.mjs: liberou' \
+    && printf '%s\n' "$SAIDA" | grep -q 'gancho PreToolUse porta_agent.mjs: liberou' \
+    && printf '%s\n' "$SAIDA" | grep -q 'gancho Stop porta_stop.mjs: liberou' \
+    && printf '%s\n' "$SAIDA" | grep -q 'gancho UserPromptSubmit porta_versao.mjs: versao.json bate' \
+    && printf '%s\n' "$SAIDA" | grep -q 'gancho PreToolUse porta_versao.mjs: versao.json bate'; }; then
+  falha ganchos_rodados "saída sem as linhas dos ganchos: $(printf '%s\n' "$SAIDA" | grep gancho | tr '\n' ' ')"
+else ok ganchos_rodados; fi
+gancho_vira() { printf '%s\n' "$2" > "$CC/porta/$1"; }
+cenario; rm "$CC/porta/porta_stop.mjs"; roda; confere_quebra gancho_inexistente "arquivo inexistente"
+cenario; trava_sem 'j.hooks.Stop[0].hooks[0].command=j.hooks.Stop[0].hooks[0].command.replace("porta_stop.mjs","porta_parar.mjs")'; roda
+confere_quebra managed_aponta_inexistente "porta_parar.mjs"
+cenario; trava_sem 'for(const b of j.hooks.PreToolUse)for(const h of b.hooks)h.command=h.command.replace(/\S+\/node /,"/nao/existe/node ")'; roda
+confere_quebra node_do_gancho_inexistente "/nao/existe/node"
+cenario; gancho_vira porta_agent.mjs 'import x from "./nao_existe.mjs"'; roda; confere_quebra gancho_quebrado "porta_agent.mjs"
+cenario; gancho_vira porta.mjs 'process.stderr.write("nego\n"); process.exit(2)'; roda; confere_quebra gancho_nega_read "porta.mjs"
+cenario; gancho_vira porta_stop.mjs 'process.stdout.write(JSON.stringify({decision:"block",reason:"x"}))'; roda
+confere_quebra stop_bloqueia_sem_trabalho "porta_stop.mjs"
+cenario; gancho_vira porta_agent.mjs 'process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny"}}))'; roda
+confere_quebra gancho_nega_por_json "porta_agent.mjs"
+cenario; rm "$CC/versao.json"; roda; confere_quebra versao_json_ausente "porta_versao.mjs"
+vj_muda() { "$NODE_REAL" -e 'const fs=require("fs"),p=process.argv[1],j=JSON.parse(fs.readFileSync(p,"utf8"));
+new Function("j",process.argv[2])(j);fs.writeFileSync(p,JSON.stringify(j))' "$CC/versao.json" "$1"; }
+cenario; vj_muda 'j.claude.tamanho="1"'; roda; confere_quebra versao_json_claude_diverge "porta_versao.mjs"
+cenario; echo x >> "$T/cli/claude-exe"; roda; confere_quebra claude_trocado_sem_versao_json "porta_versao.mjs"
+cenario; vj_muda 'j.claude.sha256="0".repeat(64)'; roda; confere_quebra versao_json_sha_diverge "porta_versao.mjs"
+cenario; vj_muda 'j.superpowers.arvore_sha256="0".repeat(64)'; roda; confere_quebra versao_json_arvore_diverge "porta_versao.mjs"
+cenario; vj_muda 'delete j.claude.exe'; roda; confere_quebra versao_json_malformado "porta_versao.mjs"
+cenario; gancho_vira porta_versao.mjs 'process.exit(0)'; roda   # liberou sem Claude fixado acima: a porta não confere
+confere_quebra versao_libera_sem_claude "porta_versao.mjs"
 
 # ---------- modo canário (CLAUDE_VERSAO_NOVA, chamado pelo instalar_versao.sh): só a sonda; nunca troca nem grava ok;
 # falhou ⇒ apaga o instalacao.ok como qualquer falha ----------
