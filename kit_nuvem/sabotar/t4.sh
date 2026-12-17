@@ -20,6 +20,7 @@ echo "controle: cópia sem sabotagem passa"
 
 sabota() {
   local nome="$1"; shift
+  [ -n "${SABOTAR_SO:-}" ] && ! printf '%s' "$nome" | grep -qE -- "$SABOTAR_SO" && return 0  # SABOTAR_SO=regex: só as que casam
   local c="$T/$nome.json"
   cp "$MOD" "$c"
   while [ $# -ge 2 ]; do
@@ -143,6 +144,15 @@ sabota libera_tira_exit2_porta "$POR_AGENT" 'porta_agent.mjs", "timeout": 30, "o
 sabota libera_tira_deny_agent '"Agent(isolation:*)",' ''
 sabota libera_desliga_regras_managed '"allowManagedPermissionRulesOnly": true' '"allowManagedPermissionRulesOnly": false'
 
+# GitHub só pelo balcão: o Bash do sandbox não pode alcançar o GitHub nem sair do sandbox
+sabota ghbalcao:sem_github_com '["github.com", ' '['
+sabota ghbalcao:sem_curinga_github '"*.github.com", ' ''
+sabota ghbalcao:fora_do_sandbox '"allowUnsandboxedCommands": false' '"allowUnsandboxedCommands": true'
+
 echo "mordidas=$mordidas falhas=$falhas"
+if [ -n "${SABOTAR_SO:-}" ]; then  # filtro que não casa nada não prova nada
+  [ "$falhas" -eq 0 ] && [ "$mordidas" -gt 0 ] && { echo "SABOTAGENS_PARCIAIS_OK ($mordidas mordidas; filtro: $SABOTAR_SO)"; exit 0; }
+  echo SABOTAGENS_FALHARAM; exit 1
+fi
 [ "$falhas" -eq 0 ] && { echo SABOTAGENS_OK; exit 0; }
 echo SABOTAGENS_FALHARAM; exit 1

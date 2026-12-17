@@ -14,7 +14,7 @@
 # KN_TESTE_VERSAO / KN_TESTE_VERIFICAR: só COM raiz falsa trocam instalar_versao.sh / verificar_instalacao.sh (stubs
 #   do t3_instalar.sh; as peças têm suítes próprias, t6 e t5). Sem raiz falsa são ignorados.
 #
-# Também pode ser carregado com `source` para usar só a função detectar_projeto (imprime <nome> ou sai 3).
+# Também pode ser carregado com `source` para usar só a função detectar_projeto (imprime <nome>; sai 4 se nenhum, 3 se ambíguo).
 set -u
 umask 022
 
@@ -48,7 +48,8 @@ repo_da_config() {
 }
 
 # detectar_projeto: o ÚNICO repositório git em $RAIZ/home/user/* cujo remoto bate com o campo repo de um
-# kit_nuvem/projetos/*.json. Imprime "<nome>" (e grava DETECTADO_NOME e DETECTADO_CLONE). Zero ou dois ⇒ rc 3.
+# kit_nuvem/projetos/*.json. Imprime "<nome>" (e grava DETECTADO_NOME e DETECTADO_CLONE). Nenhum ⇒ rc 4 (a sessão
+# não é de projeto com trava); dois ou mais ⇒ rc 3 (ambíguo: a trava não escolhe e o bloqueio fica).
 detectar_projeto() {
   local d url norm cfg nome achados=() clones=() semconfig=()
   for d in "$RAIZ"/home/user/*; do
@@ -65,7 +66,7 @@ detectar_projeto() {
   if [ "${#achados[@]}" -eq 0 ]; then
     if [ "${#semconfig[@]}" -eq 0 ]; then echo "projeto sem config: nenhum repositório git em /home/user" >&2
     else for url in "${semconfig[@]}"; do echo "projeto sem config: $url" >&2; done; fi
-    return 3
+    return 4
   fi
   if [ "${#achados[@]}" -gt 1 ]; then
     echo "projeto ambíguo: ${#achados[@]} repositórios com config (${clones[*]}); a trava não escolhe" >&2
@@ -253,9 +254,10 @@ gerar_trava() {
 
 principal() {
   # sem argumento (é assim que o bootstrap chama: o setup é um só para todo projeto) ⇒ o projeto do único clone
-  # anexado que tem config; nenhum ou mais de um ⇒ a recusa do detectar_projeto, rc 3. Argumento vazio NÃO é ausência.
+  # anexado que tem config; nenhum ⇒ rc 4 (o bootstrap libera a sessão); mais de um ⇒ rc 3 (recusa, bloqueio fica).
+  # Com nome pedido e nada casando é recusa (rc 3). Argumento vazio NÃO é ausência.
   local NOME
-  if [ "$#" -eq 0 ]; then detectar_projeto >/dev/null || exit 3; NOME="$DETECTADO_NOME"; else NOME="$1"; fi
+  if [ "$#" -eq 0 ]; then detectar_projeto >/dev/null || exit $?; NOME="$DETECTADO_NOME"; else NOME="$1"; fi
   [[ "$NOME" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || recusa "nome de projeto inválido: '$NOME'"
   [ "$(id -u)" -eq 0 ] || falha "rode como root"
   [ -f "$KIT_NUVEM/projetos/$NOME.json" ] || recusa "projeto sem config no kit: $NOME"

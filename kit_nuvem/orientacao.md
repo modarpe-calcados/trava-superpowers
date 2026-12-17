@@ -26,6 +26,9 @@ Para ler e rodar coisas sem gravar: `mcp__balcao__consultar` (git log, cat, node
 O balcão faz os commits ("PLANO", "RED", "GREEN"); você não roda git commit. Os "commits pequenos" pedidos numa
 tarefa são esses.
 
+No começo, use `mcp__balcao__ramo` para criar/trocar o ramo de trabalho (o git direto é só leitura para você).
+No fim, depois de verificar, use `mcp__balcao__enviar` para mandar os commits do ramo atual ao GitHub.
+
 Se a tarefa pedir para gravar algo que o balcão não aceita (por exemplo, um arquivo de evidência fora das pastas da
 config), não force nem contorne: ponha o conteúdo no relatório final. Se o pedido parecer impossível ou contraditório,
 use `mcp__balcao__pedir_decisao`; se o teste do RED pendente estiver errado, corrija-o (TDD) com `mcp__balcao__registrar_red`

@@ -144,35 +144,82 @@ else ok cabe_no_setup; fi
 #     Só as peças com suíte própria viram stubs (instalar_versao.sh: t6; verificar_instalacao.sh: t5), o que o
 #     instalar só aceita com raiz falsa. SEM KIT_SHA no ambiente (a nuvem não tem): o bootstrap passa o KIT_COMMIT.
 #     Exige root e o usuário balcao (a instalação faz chown/runuser), como o t3: só na nuvem.
-liga_instalar() {
-  [ "$(id -u)" -eq 0 ] && id -u balcao >/dev/null 2>&1 \
-    || { echo "ambiente: exige root e o usuário balcao (só na nuvem, Tarefa 9)"; return; }
-  local R="$1" C F S A B H
-  [ -d "$R" ] || { echo "SETUP: mktemp"; return; }
+# liga_prepara <raiz>: kit de brinquedo (C, fora de /home/user), stubs (S) e publicação; grava LIGA_H (HEAD
+#     publicado) e LIGA_B (bootstrap com a impressão calculada à parte, sobre o que o git archive entrega).
+liga_prepara() {
+  local R="$1" C="$1/fonte_kit" S="$1/stubs" A="$1/arvore"
+  [ -d "$R" ] || { echo "SETUP: mktemp"; return 1; }
   chmod 0755 "$R"   # em /tmp e 0755: runuser (balcao, nobody) precisa atravessar a raiz
-  C="$R/fonte_kit"; F="$R/home/user/fixture-balcao"; S="$R/stubs"; A="$R/arvore"
-  mkdir -p "$C" "$F" "$S" "$A"
+  mkdir -p "$C" "$S" "$A" "$R/home/user"
   { cp -R "$KIT" "$C/kit_nuvem" && cp -R "$KIT/../tools" "$C/tools" && git -C "$C" init -q \
     && git -C "$C" remote add origin https://github.com/modarpe-calcados/ponte-code-chatgpt \
     && git -C "$C" add -A -f && git -C "$C" -c user.name=t -c user.email=t@t commit -qm kit \
-    && git -C "$C" archive --format=tar HEAD kit_nuvem tools | tar -xf - -C "$A" \
-    && git -C "$F" init -q && git -C "$F" remote add origin https://github.com/modarpe-calcados/fixture-balcao.git \
-    && echo "console.log('código do projeto')" > "$F/a.js"; } || { echo "SETUP: clones de brinquedo"; return; }
+    && git -C "$C" archive --format=tar HEAD kit_nuvem tools | tar -xf - -C "$A"; } || { echo "SETUP: kit de brinquedo"; return 1; }
   printf '%s\n' 'instalar_superpowers_pxpipe() { echo "SP_VERSAO=7.0.1"; }' \
     'conferir_claude_versao() { echo "CLAUDE_VERSAO=2.1.337 (Claude Code)"; }' \
     'gravar_versao_json() { :; }' > "$S/versao.sh"
   printf '#!/usr/bin/env bash\necho "verificar (stub) chamado"\n' > "$S/verificar.sh"
-  H=$(publica "$C" "$R/pub") || { echo "SETUP: publica"; return; }
-  B=$(boot_copia "$R" "$(impressao "$A")" "$H")   # impressão calculada à parte, sobre o que o git archive entrega
-  roda_boot "$R" "$B" KIT_BASE_TESTE="file://$R/pub" KN_TESTE_VERSAO="$S/versao.sh" KN_TESTE_VERIFICAR="$S/verificar.sh"   # SEM KIT_SHA, como na nuvem
+  LIGA_H=$(publica "$C" "$R/pub") || { echo "SETUP: publica"; return 1; }
+  LIGA_B=$(boot_copia "$R" "$(impressao "$A")" "$LIGA_H")
+}
+# clone_user <raiz> <pasta> <remoto>: repositório de brinquedo anexado em <raiz>/home/user/<pasta>
+clone_user() {
+  local F="$1/home/user/$2"
+  { mkdir -p "$F" && git -C "$F" init -q && git -C "$F" remote add origin "$3" \
+    && echo "console.log('código do projeto')" > "$F/a.js"; } || { echo "SETUP: clone $2"; return 1; }
+}
+# liga_boot <raiz>: o setup do jeito da nuvem (modo público, SEM KIT_SHA; o setup não traz nome de projeto)
+liga_boot() {
+  roda_boot "$1" "$LIGA_B" KIT_BASE_TESTE="file://$1/pub" KN_TESTE_VERSAO="$1/stubs/versao.sh" KN_TESTE_VERIFICAR="$1/stubs/verificar.sh"
+}
+liga_instalar() {
+  [ "$(id -u)" -eq 0 ] && id -u balcao >/dev/null 2>&1 \
+    || { echo "ambiente: exige root e o usuário balcao (só na nuvem, Tarefa 9)"; return; }
+  local R="$1" F="$1/home/user/fixture-balcao"
+  liga_prepara "$R" && clone_user "$R" fixture-balcao https://github.com/modarpe-calcados/fixture-balcao.git || return
+  liga_boot "$R"; local H="$LIGA_H"
   if [ "$RC" -ne 0 ] || [ -s "$R/var/lib/balcao/instalacao.erro" ]; then echo "rc=$RC; erro: $(erro "$R" | tr '\n' ' '); saída: $(tail -n 3 "$R/saida" | tr '\n' ' ')"
   elif ! grep -qF "projeto: fixture-balcao (clone $F)" "$R/saida"; then echo "o instalar não instalou o projeto detectado"
   elif ! grep -qxF "INSTALADO: fixture-balcao (kit $H)" "$R/saida"; then
     echo "o instalar não recebeu o KIT_COMMIT como KIT_SHA: $(grep '^INSTALADO' "$R/saida")"
   elif ! grep -q '^INSTALADO' "$R/saida" || ! grep -q '^verificar (stub) chamado' "$R/saida"; then echo "rc 0 sem INSTALADO ou sem verificar"
+  elif grep -qF "sem projeto com trava" "$R/var/lib/balcao/bootstrap.log"; then echo "instalou, mas o log diz sessão livre"
   elif [ -s "$R/var/lib/balcao/instalacao.erro" ]; then echo "instalacao.erro não vazio: $(erro "$R")"; fi
 }
 R_LIGA=$(mktemp -d /tmp/tmp.XXXXXX); _tmps+=("$R_LIGA")   # fora do $( ): a limpeza do EXIT precisa ver a raiz
 M=$(liga_instalar "$R_LIGA"); [ -z "$M" ] && ok liga_instalar || falha liga_instalar "$M"
+
+# --- sem_projeto: ambiente PADRÃO, usado por toda sessão. Nenhum repositório anexado tem config em
+#     kit_nuvem/projetos/ (ex.: só o vault) ⇒ a trava não se aplica: rc 0, NENHUM managed-settings.json em
+#     /etc/claude-code, nada da trava instalado e o log diz "sem projeto com trava: sessão livre".
+sem_projeto() {
+  local R="$1"
+  liga_prepara "$R" && clone_user "$R" vault https://github.com/fulano/vault.git || return
+  liga_boot "$R"
+  if [ "$RC" -ne 0 ]; then echo "rc=$RC (esperado 0)"
+  elif [ -e "$(ms "$R")" ]; then echo "managed-settings.json ficou ($(cmp -s "$(ms "$R")" "$BLOQUEIO_REF" && echo bloqueio || echo outro)); saída: $(tail -n 3 "$R/saida" | tr '\n' ' ')"
+  elif ! grep -qxF "sem projeto com trava: sessão livre" "$R/var/lib/balcao/bootstrap.log" 2>/dev/null; then
+    echo "log sem 'sem projeto com trava: sessão livre': $(tr '\n' ' ' < "$R/var/lib/balcao/bootstrap.log")"
+  elif [ -s "$R/var/lib/balcao/instalacao.erro" ]; then echo "instalacao.erro não vazio: $(erro "$R")"
+  elif [ -e "$R/etc/claude-code/trava.json" ] || grep -q '^INSTALADO' "$R/saida"; then echo "instalou a trava sem projeto"; fi
+}
+R_SP=$(mktemp -d /tmp/tmp.XXXXXX); _tmps+=("$R_SP")
+M=$(sem_projeto "$R_SP"); [ -z "$M" ] && ok sem_projeto || falha sem_projeto "$M"
+
+# --- dois_com_config: dois repositórios anexados casam com config ⇒ ambíguo: o bloqueio FICA (rc 0 do setup,
+#     sessão só leitura com o motivo), nada de "sessão livre".
+dois_com_config() {
+  local R="$1"
+  liga_prepara "$R" && clone_user "$R" fixture-balcao https://github.com/modarpe-calcados/fixture-balcao.git \
+    && clone_user "$R" copia-fixture git@github.com:modarpe-calcados/fixture-balcao.git || return
+  liga_boot "$R"
+  if [ "$RC" -ne 0 ]; then echo "rc=$RC (esperado 0: depois do bloqueio o setup sai 0)"
+  elif ! cmp -s "$(ms "$R")" "$BLOQUEIO_REF"; then echo "managed-settings.json não é o bloqueio"
+  elif ! grep -qF "instalar: instalar_nuvem.sh falhou (rc=3)" "$R/var/lib/balcao/instalacao.erro" 2>/dev/null; then echo "motivo ausente: $(erro "$R")"
+  elif ! grep -qF "ambíguo" "$R/saida"; then echo "mensagem 'ambíguo' ausente"
+  elif grep -qF "sem projeto com trava" "$R/var/lib/balcao/bootstrap.log"; then echo "ambíguo tratado como sessão livre"; fi
+}
+R_DC=$(mktemp -d /tmp/tmp.XXXXXX); _tmps+=("$R_DC")
+M=$(dois_com_config "$R_DC"); [ -z "$M" ] && ok dois_com_config || falha dois_com_config "$M"
 
 fim
