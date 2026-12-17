@@ -60,9 +60,11 @@ try {
   {
     // Cadeia: este node → node com comm "x) (y z" (link com nome torto) → bash → node filho.
     // O mais próximo é o do meio (não este processo), e o starttime dele tem de vir do campo 22 certo.
+    // O node 24 renomeia a thread principal para "MainThread" ao iniciar: o do meio regrava o próprio comm.
     const torto = path.join(base, 'x) (y z');
     fs.symlinkSync(NODE, torto);
     const js = 'const { spawnSync } = require("child_process"); const fs = require("fs");' +
+      'fs.writeFileSync("/proc/self/comm", "x) (y z");' +
       'const s = fs.readFileSync("/proc/self/stat", "utf8"); const st = s.slice(s.lastIndexOf(") ") + 2).split(" ")[19];' +
       'const comm = fs.readFileSync("/proc/self/comm", "utf8").trim();' +
       'const c = spawnSync("/usr/bin/bash", ["-c", "\\"$0\\" \\"$@\\"; true", process.execPath, "-e", ' +
@@ -93,6 +95,28 @@ try {
     confere('claudeAncestral sem pino → null', r === null, r);
   }
 
+  // (h) Claude do Desktop (REA 16/12): o ccd-cli que o Claude Desktop sobe por SSH roda de uma pasta fixa
+  // (ccd_dir no pino, gravado pelo root). Ancestral = exe do pino OU binário cujo diretório é EXATAMENTE ccd_dir.
+  const DIR_NODE = path.dirname(NODE);
+  {
+    const p = gravaPino('pino-ccd.json', { exe: claudeReal, sha256: sha256Arq(claudeReal), ccd_dir: DIR_NODE });
+    const r = filho('return d.claudeAncestral(process.pid, d.carregarPino(A.pino));', { pino: p });
+    confere('(h) binário dentro do ccd_dir (exe ≠ pino.exe) é aceito como o claude',
+      r && r.pid === process.pid && String(r.starttime) === starttimeDe(process.pid), [r, process.pid]);
+    const c = filho('const p = d.carregarPino(A.pino); return p && p.ccd_dir;', { pino: p });
+    confere('(h) pino com ccd_dir carrega o ccd_dir', c === DIR_NODE, c);
+  }
+  {
+    const p = gravaPino('pino-ccd-real.json', { exe: claudeReal, sha256: sha256Arq(claudeReal), ccd_dir: dirReal });
+    const r = filho('return d.claudeAncestral(process.pid, d.carregarPino(A.pino));', { pino: p }, viaBash(claudeFalso));
+    confere('(h) claude falso fora do ccd_dir e do exe → nenhum ancestral', r === null, r);
+  }
+  {
+    const p = gravaPino('pino-ccd-pai.json', { exe: claudeReal, sha256: sha256Arq(claudeReal), ccd_dir: path.dirname(DIR_NODE) });
+    const r = filho('return d.claudeAncestral(process.pid, d.carregarPino(A.pino));', { pino: p });
+    confere('(h) ccd_dir só vale para a pasta exata (a pasta-mãe não aceita subpastas)', r === null, r);
+  }
+
   // ---------- pino ----------
   {
     const r = filho('const p = d.carregarPino(A.pino); return p && { exe: p.exe, sha256: p.sha256, mesmo: d.carregarPino(A.pino) === p };', { pino: PINO_OK });
@@ -110,6 +134,25 @@ try {
     'gravável por grupo': gravaPino('pino-g.json', { exe: NODE, sha256: SHA_NODE }, 0o664),
     'gravável por outros': gravaPino('pino-o.json', { exe: NODE, sha256: SHA_NODE }, 0o646),
   };
+  const linkDir = path.join(base, 'dir-link'); fs.symlinkSync(DIR_NODE, linkDir);
+  Object.assign(ruins, {
+    'ccd_dir relativo': gravaPino('pino-ccd-rel.json', { exe: NODE, sha256: SHA_NODE, ccd_dir: path.relative('/', DIR_NODE) }),
+    'ccd_dir que não é texto': gravaPino('pino-ccd-num.json', { exe: NODE, sha256: SHA_NODE, ccd_dir: 7 }),
+    'ccd_dir com ".."': gravaPino('pino-ccd-pp.json', { exe: NODE, sha256: SHA_NODE, ccd_dir: DIR_NODE + '/../' + path.basename(DIR_NODE) }),
+    'ccd_dir com barra no fim': gravaPino('pino-ccd-barra.json', { exe: NODE, sha256: SHA_NODE, ccd_dir: DIR_NODE + '/' }),
+    'ccd_dir raiz': gravaPino('pino-ccd-raiz.json', { exe: NODE, sha256: SHA_NODE, ccd_dir: '/' }),
+  });
+  {
+    // ~/.claude/remote é apagado no reinstall (limpa_operador) e só volta quando o Desktop conecta: pasta
+    // ausente NÃO anula o pino (senão o balcão recusaria até o claude fixado).
+    const p = gravaPino('pino-ccd-aus.json', { exe: NODE, sha256: SHA_NODE, ccd_dir: path.join(base, 'sem-dir') });
+    const r = filho('return d.claudeAncestral(process.pid, d.carregarPino(A.pino));', { pino: p });
+    confere('(h) ccd_dir ainda ausente: pino vale e o exe fixado segue aceito', r && r.pid === process.pid, r);
+    // pasta que é link: o binário roda pelo caminho real, que não bate com o ccd_dir → não aceita
+    const p2 = gravaPino('pino-ccd-link.json', { exe: claudeReal, sha256: sha256Arq(claudeReal), ccd_dir: linkDir });
+    const r2 = filho('return d.claudeAncestral(process.pid, d.carregarPino(A.pino));', { pino: p2 });
+    confere('(h) ccd_dir que é link não aceita o binário da pasta real', r2 === null, r2);
+  }
   const dono = gravaPino('pino-dono.json', { exe: NODE, sha256: SHA_NODE });
   spawnSync('chown', ['balcao', dono]); ruins['dono não-root'] = dono;
   const link = path.join(base, 'pino-e-link.json'); fs.symlinkSync(PINO_OK, link); ruins['o pino é link simbólico'] = link;

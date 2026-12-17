@@ -9,9 +9,12 @@
 //   (a) algum ancestral desta porta roda o exe fixado (/proc/<pid>/exe) e esse arquivo tem o mesmo dev, ino,
 //       tamanho e ctime gravados pelo root. Sem root não se forja ctime; o sha completo foi conferido pelo root.
 //       Só no caminho da falha calculamos o sha (0,85 s no claude) para dar a mensagem certa: se o sha ainda
-//       bate, a caixa foi recriada ou o arquivo foi tocado -> "rode o instalador". Bloqueia sempre.
+//       bate, a caixa foi recriada ou o arquivo foi tocado -> "rode o instalador".
+//       Claude diferente do fixado (ex.: o ccd-cli que o Claude Desktop sobe por SSH) só AVISA e libera (REA 16/12:
+//       versão não serve a obrigar skill nem a impedir desligar a trava): "AVISO VERSAO: ..." no stderr e uma linha
+//       em $HOME/.claude/avisos_versao.log (log ingravável não bloqueia).
 //   (b) no UserPromptSubmit, também a árvore do Superpowers.
-// Qualquer falha ou dado estranho = bloqueio (exit 2, "VERSAO: ..." no stderr). Sem cache gravável.
+// Fora o aviso do claude, qualquer falha ou dado estranho = bloqueio (exit 2, "VERSAO: ..." no stderr). Sem cache gravável.
 // Uso extra: node porta_versao.mjs --arvore <dir>  -> imprime o sha canônico da árvore (o instalador usa este).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,6 +23,16 @@ import crypto from 'node:crypto';
 function sai(motivo) {
   try { fs.writeSync(2, 'VERSAO: ' + motivo + '\n'); } catch {}
   process.exit(2);
+}
+
+function avisa(motivo) {
+  const linha = 'AVISO VERSAO: ' + motivo + '\n';
+  try { fs.writeSync(2, linha); } catch {}
+  const h = process.env.HOME;
+  if (!h || !path.isAbsolute(h)) return;
+  const d = path.join(h, '.claude');
+  try { fs.mkdirSync(d, { mode: 0o700 }); } catch {} // só a pasta .claude; HOME inexistente não é criado
+  try { fs.appendFileSync(path.join(d, 'avisos_versao.log'), new Date().toISOString() + ' ' + linha); } catch {}
 }
 
 const sha256Arquivo = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
@@ -88,7 +101,7 @@ function claudeAncestral(exeFixado) {
 
 function conferirClaude(c) {
   const pid = claudeAncestral(c.exe);
-  if (pid === null) sai('claude em execução não é o fixado ' + c.versao + ' (' + c.exe + '); nada roda até a versão ser trocada pelo protocolo');
+  if (pid === null) return avisa('claude em execução não é o fixado ' + c.versao + ' (' + c.exe + '); a trava das skills segue valendo');
   const st = fs.statSync('/proc/' + pid + '/exe', { bigint: true }); // o arquivo que o processo de fato roda
   const atual = { dev: String(st.dev), ino: String(st.ino), tamanho: String(st.size), ctime_ns: String(st.ctimeNs) };
   const dif = ['dev', 'ino', 'tamanho', 'ctime_ns'].filter((k) => atual[k] !== c[k]);
@@ -96,8 +109,8 @@ function conferirClaude(c) {
   let shaAtual = null;
   try { shaAtual = sha256Arquivo('/proc/' + pid + '/exe'); } catch {}
   if (shaAtual === c.sha256 && !dif.includes('tamanho'))
-    sai('claude diverge do fixado em ' + dif.join(',') + ' mas o sha ainda bate (caixa recriada ou arquivo tocado): rode o instalador');
-  sai('claude diverge do fixado ' + c.versao + ' (' + dif.join(',') + '; sha ' + (shaAtual ? shaAtual.slice(0, 12) : 'ilegível') + ')');
+    return avisa('claude diverge do fixado em ' + dif.join(',') + ' mas o sha ainda bate (caixa recriada ou arquivo tocado): rode o instalador');
+  avisa('claude diverge do fixado ' + c.versao + ' (' + dif.join(',') + '; sha ' + (shaAtual ? shaAtual.slice(0, 12) : 'ilegível') + ')');
 }
 
 function conferirSuperpowers(s) {
@@ -116,10 +129,12 @@ function principal() {
   try { ent = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { sai('entrada do hook não é JSON'); }
   if (!ent || typeof ent !== 'object') sai('entrada do hook inválida');
   const ev = ent.hook_event_name;
-  if (ev !== 'PreToolUse' && ev !== 'UserPromptSubmit') sai('evento inesperado: ' + String(ev).slice(0, 40));
+  if (ev !== 'SessionStart' && ev !== 'UserPromptSubmit') sai('evento inesperado: ' + String(ev).slice(0, 40));
   const v = lerFixado();
-  conferirClaude(v.claude);
-  if (ev === 'UserPromptSubmit') conferirSuperpowers(v.superpowers);
+  // SessionStart: só a conferência do Claude (aviso, nunca bloqueia).
+  // UserPromptSubmit: só a árvore do Superpowers (bloqueia, regra A).
+  if (ev === 'SessionStart') conferirClaude(v.claude);
+  else conferirSuperpowers(v.superpowers);
   process.exit(0);
 }
 

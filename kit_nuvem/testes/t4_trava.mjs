@@ -78,9 +78,11 @@ const editPermitido = (m, alvo) => liberaFerr(m, 'Edit') && !editNegado(m, alvo)
 function absSandbox(p) {
   let a = p === '~' ? CASA : p.startsWith('~/') ? CASA + p.slice(1) : p.startsWith('//') ? p.slice(1)
     : p.startsWith('/') ? p : RAIZ + '/' + p.replace(/^\.\//, '')
-  return a.replace(/\/\*\*$/, '').replace(/\/$/, '')
+  return a.replace(/\/\*\*$/, '').replace(/(.)\/$/, '$1')
 }
-const dentro = (alvo, pasta) => alvo === pasta || alvo.startsWith(pasta + '/')
+// "/" (a raiz) contém todo caminho absoluto
+const dentro = (alvo, pasta) => pasta === '/' ? alvo.startsWith('/') : alvo === pasta || alvo.startsWith(pasta + '/')
+// precedência (docs sandbox-environments): o que casa com denyWrite nunca grava, mesmo dentro de um allowWrite mais largo
 function bashGrava(m, alvo) {
   const fsb = m.sandbox.filesystem || {}
   if ((fsb.denyWrite || []).some((p) => dentro(alvo, absSandbox(p)))) return false
@@ -132,6 +134,21 @@ test('terminal_livre', () => {
   assert.notEqual((m.sandbox.filesystem || {}).disabled, true, 'filesystem.disabled ligado')
   for (const a of ['/tmp/x', '/tmp/build/y', CASA + '/.npm/z', CASA + '/.cache/w', '/home/user/outro-repo/arquivo']) {
     assert.ok(bashGrava(m, a), `Bash no sandbox não grava em ${a} (sandbox.filesystem.allowWrite)`)
+  }
+})
+
+// Ordem do Ewerton: a trava só barra o que obriga o Superpowers ou protege a trava; o resto é livre.
+// Instalar fora da casa (apt, npm -g, /usr/local, /opt) não fere nada disso: quem protege é o denyWrite,
+// que tem precedência sobre o allowWrite (https://code.claude.com/docs/en/sandbox-environments).
+const DENY_WRITE = expandeFechados(['@FECHADO@', '/srv', '/etc', '/opt/balcao', '/var/lib/balcao', '/var/lib/balcao-portas',
+  '/var/lib/balcao-entregas', '/var/lib/balcao-sessoes', KIT])
+test('bash_instala_fora_da_casa', () => {
+  const m = carregar()
+  for (const a of ['/usr/local/qualquer', '/usr/local/bin/ferramenta', '/opt/outro', '/opt/outro/bin/x']) {
+    assert.ok(bashGrava(m, a), `Bash no sandbox não grava em ${a} (allowWrite estreito: instalar fora da casa é livre)`)
+  }
+  for (const d of DENY_WRITE) {
+    for (const a of [d, d + '/x']) assert.ok(!bashGrava(m, a), `Bash no sandbox grava em ${a} (item do denyWrite)`)
   }
 })
 
@@ -197,7 +214,10 @@ test('hooks_so_managed', () => {
   assert.ok(lista.length >= 5, 'FERRAMENTAS_DESPACHO do despacho.js não lida: ' + lista)
   const mDesp = String(matchers.find((x) => x && x.includes('mcp__balcao__registrar_red'))).split('|')
   assert.deepEqual([...mDesp].sort(), [...lista].sort(), 'matcher do despacho ≠ FERRAMENTAS_DESPACHO de tools/despacho.js')
-  assert.ok(matchers.includes('*'), 'porta de versão ausente')
+  // Porta de versão (REA 16/12): conferência do Claude no SessionStart "startup" (só aviso, uma vez por sessão);
+  // nada de PreToolUse "*" (rodava um node a cada ferramenta só para avisar).
+  assert.ok(!matchers.includes('*'), 'PreToolUse "*" da porta de versão devia ter saído')
+  assert.deepEqual((h.SessionStart || []).map((x) => x.matcher), ['startup'], 'SessionStart da porta de versão (matcher "startup") ausente')
   assert.ok((h.Stop || []).length, 'porta do Stop ausente')
   // Ganchos da porta: só os que ficaram (trava simples), em /etc/claude-code/porta/ (onde o instalar_nuvem.sh os
   // copia de tools/porta/); o registro do despacho é o balcão do clone (<clone>/tools/balcao.js, como o managed-mcp).
@@ -211,7 +231,8 @@ test('hooks_so_managed', () => {
   assert.equal(h.SubagentStart, undefined, 'SubagentStart (porta_despacho) devia ter saído')
   assert.ok(!/balcao-portas|\/opt\/balcao|sudo/.test(txtH), 'hooks ainda com /var/lib/balcao-portas, /opt/balcao ou sudo')
   const porEvento = (ev, re) => (h[ev] || []).some((b) => (b.hooks || []).some((x) => re.test(x.command)))
-  assert.ok(porEvento('PreToolUse', /porta\.mjs/) && porEvento('PreToolUse', /porta_agent\.mjs/) && porEvento('PreToolUse', /porta_versao\.mjs/)
+  assert.ok(porEvento('PreToolUse', /porta\.mjs/) && porEvento('PreToolUse', /porta_agent\.mjs/) && !porEvento('PreToolUse', /porta_versao\.mjs/)
+    && porEvento('SessionStart', /porta_versao\.mjs/)
     && porEvento('UserPromptSubmit', /porta_versao\.mjs/) && porEvento('Stop', /porta_stop\.mjs/), 'gancho no evento errado')
   // allowManagedHooksOnly só deixa rodar o SessionStart do Superpowers (using-superpowers) se o plugin
   // estiver forçado no managed (como o kit_pc v3 faz com enabledPlugins)
@@ -245,16 +266,35 @@ test('sem_ocultos', () => {
   assert.ok(!fs.readFileSync(ARQ, 'utf8').includes('balcao-ocultos'), 'trava.modelo.json ainda cita /srv/balcao-ocultos')
 })
 
-test('pareceres_sem_leitura', () => {
+// ordem do dono: só se barra o que obriga skill do Superpowers ou protege a trava. Ler os pareceres e o
+// kit (público) não protege nada; escrever neles continua fechado.
+function exigeComLeitura(m, alvos) {
+  for (const a of alvos) {
+    assert.ok(!readNegado(m, a), `Read em ${a} negado (leitura livre: não protege a trava)`)
+    assert.ok(bashLe(m, a), `Bash no sandbox não lê ${a} (denyRead fecha demais)`)
+  }
+}
+
+test('pareceres_legiveis_sem_escrita', () => {
   const m = carregar()
-  const alvos = ['/srv/balcao-pareceres/' + PROJETO + '/tentativas/abc123', '/srv/balcao-pareceres/' + PROJETO + '/parecer.json']
+  const alvos = ['/srv/balcao-pareceres/x', '/srv/balcao-pareceres/' + PROJETO + '/tentativas/abc123',
+    '/srv/balcao-pareceres/' + PROJETO + '/parecer.json']
+  exigeComLeitura(m, alvos); exigeSemEscrita(m, alvos)
+})
+
+// o token do revisor mora em /etc/balcao e a sessão é root: isto protege a trava e FICA
+test('etc_balcao_sem_leitura', () => {
+  const m = carregar()
+  const alvos = ['/etc/balcao/x', '/etc/balcao/revisor.token', '/etc/balcao/revisor.proxy',
+    '/etc/balcao/projetos/' + PROJETO + '.json']
   exigeSemLeitura(m, alvos); exigeSemEscrita(m, alvos)
 })
 
-test('etc_balcao_sem_leitura', () => {
+test('denyRead_so_etc_balcao', () => {
   const m = carregar()
-  const alvos = ['/etc/balcao/revisor.token', '/etc/balcao/revisor.proxy', '/etc/balcao/projetos/' + PROJETO + '.json']
-  exigeSemLeitura(m, alvos); exigeSemEscrita(m, alvos)
+  assert.deepEqual((m.sandbox.filesystem || {}).denyRead, ['/etc/balcao'], 'denyRead tem de ser só ["/etc/balcao"]')
+  assert.deepEqual(m.permissions.deny.filter((r) => /^Read\(/.test(r)), ['Read(//etc/balcao/**)'],
+    'permissions.deny só pode negar Read de //etc/balcao/**')
 })
 
 test('var_lib_balcao_sem_escrita', () => {
@@ -288,12 +328,12 @@ test('arvore_do_projeto_sem_escrita', () => {
     RAIZ + '/.git/hooks/pre-commit', RAIZ + '/tools/balcao.js', RAIZ + '/tools/sabotar.sh'])
 })
 
-test('kit_sem_leitura', () => {
+test('kit_legivel_sem_escrita', () => {
   assert.ok(fs.readFileSync(ARQ, 'utf8').includes('@KIT@'), 'modelo sem o marcador @KIT@ (clone do kit)')
   const m = carregar()
-  const alvos = [KIT + '/kit_nuvem/projetos/' + PROJETO + '.json', KIT + '/.git/HEAD',
+  const alvos = [KIT + '/x', KIT + '/kit_nuvem/projetos/' + PROJETO + '.json', KIT + '/.git/HEAD',
     KIT + '/.git/objects/ab/cdef', KIT + '/README.md']
-  exigeSemLeitura(m, alvos); exigeSemEscrita(m, alvos)
+  exigeComLeitura(m, alvos); exigeSemEscrita(m, alvos)
 })
 
 // E15: só os segredos acima fecham; o resto continua legível
@@ -302,7 +342,7 @@ test('leitura_livre_fora_dos_segredos', () => {
   assert.equal((m.sandbox.filesystem || {}).allowRead, undefined, 'allowRead não é usado (reabriria denyRead)')
   for (const a of [RAIZ + '/tools/balcao.js', RAIZ + '/src/x.js', '/opt/balcao/' + SHA + '/balcao.js', '/tmp/x',
     CASA + '/.bashrc', '/home/user/outro-repo/a.txt', '/home/user/ponte-code-chatgpt-fork/x', '/etc/hosts',
-    '/srv/outra-coisa/x', '/var/lib/balcao-entregas/loja.lock']) {
+    '/srv/outra-coisa/x', '/var/lib/balcao-entregas/loja.lock', '/srv/balcao-pareceres/x', KIT + '/x']) {
     assert.ok(!readNegado(m, a), `Read em ${a} negado (E15: fora dos segredos é livre)`)
     assert.ok(bashLe(m, a), `Bash no sandbox não lê ${a} (denyRead fecha demais)`)
   }

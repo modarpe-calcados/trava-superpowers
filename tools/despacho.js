@@ -5,6 +5,7 @@
 // achado pelo /proc/<pid>/exe (o comm é forjável) e o binário do claude é fixado por um "pino" de root.
 const crypto = require('crypto');
 const fs = require('fs');
+const path = require('path');
 const { canonico } = require('./verificar_revisao');
 
 const sha256 = t => crypto.createHash('sha256').update(t).digest('hex');
@@ -19,7 +20,8 @@ function lerStat(pid) {
   return { ppid: Number(c[1]), starttime: c[19] };
 }
 
-// Primeiro ANCESTRAL de pid (sem contar o próprio pid) cujo realpath(/proc/<p>/exe) é o binário do pino.
+// Primeiro ANCESTRAL de pid (sem contar o próprio pid) cujo realpath(/proc/<p>/exe) é o binário do pino OU um
+// binário cuja pasta é EXATAMENTE pino.ccd_dir (o ccd-cli que o Claude Desktop sobe por SSH; REA 16/12).
 function claudeAncestral(pid, pino) {
   if (!pino || typeof pino.exe !== 'string') return null;
   let st;
@@ -30,12 +32,12 @@ function claudeAncestral(pid, pino) {
     let exe = null;
     try { exe = fs.realpathSync('/proc/' + p + '/exe'); } catch (e) { exe = null; }
     try { st = lerStat(p); } catch (e) { return null; }
-    if (exe === pino.exe && st) return { pid: p, starttime: st.starttime };
+    if (exe !== null && st && (exe === pino.exe || (pino.ccd_dir && path.dirname(exe) === pino.ccd_dir))) return { pid: p, starttime: st.starttime };
   }
   return null;
 }
 
-// Pino: {"exe": "/caminho/real/do/binario", "sha256": "<hex>"} num arquivo comum (não link) de root, sem escrita
+// Pino: {"exe": "/caminho/real/do/binario", "sha256": "<hex>", "ccd_dir"?: "/pasta/absoluta"} num arquivo comum (não link) de root, sem escrita
 // para grupo/outros. O sha do binário é conferido ao carregar, UMA vez por processo (cache por caminho).
 // Qualquer defeito → null (e quem usa recusa tudo: fechado).
 const PINOS = new Map();
@@ -48,7 +50,9 @@ function carregarPino(caminho) {
       const o = JSON.parse(fs.readFileSync(caminho, 'utf8'));
       if (o && typeof o.exe === 'string' && o.exe.startsWith('/') && typeof o.sha256 === 'string' && /^[0-9a-f]{64}$/.test(o.sha256) &&
           fs.realpathSync(o.exe) === o.exe && sha256(fs.readFileSync(o.exe)) === o.sha256) {
-        pino = Object.freeze({ exe: o.exe, sha256: o.sha256 });
+        const c = o.ccd_dir;
+        const ccdOk = c === undefined || (typeof c === 'string' && path.isAbsolute(c) && path.normalize(c) === c && !c.endsWith('/'));
+        if (ccdOk) pino = Object.freeze(c === undefined ? { exe: o.exe, sha256: o.sha256 } : { exe: o.exe, sha256: o.sha256, ccd_dir: c });
       }
     }
   } catch (e) { pino = null; }

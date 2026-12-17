@@ -277,15 +277,16 @@ elif [ "$RC" -ne 0 ]; then falha sonda_sem_assinador "rc=$RC: $(printf '%s\n' "$
 else ok sonda_sem_assinador; fi
 
 # ---------- ganchos da porta: cada gancho do trava.json existe e, rodado uma vez com uma entrada mínima válida do
-# seu evento (PreToolUse de Read, UserPromptSubmit, Stop sem trabalho), libera; o de versão, sem Claude ancestral,
-# só pode negar por isso, e o versao.json tem de bater com o binário do Claude e com a árvore do Superpowers ----------
+# seu evento (PreToolUse de Read, SessionStart startup, UserPromptSubmit, Stop sem trabalho), libera; o de versão no
+# SessionStart, sem Claude ancestral, só avisa (nunca nega); no UserPromptSubmit confere a árvore e libera; e o
+# versao.json tem de bater com o binário do Claude e com a árvore do Superpowers ----------
 cenario; roda
 if [ "$RC" -ne 0 ]; then falha ganchos_rodados "rc=$RC: $(printf '%s\n' "$SAIDA" | tail -3 | tr '\n' ' ')"
 elif ! { printf '%s\n' "$SAIDA" | grep -q 'gancho PreToolUse porta.mjs: liberou' \
     && printf '%s\n' "$SAIDA" | grep -q 'gancho PreToolUse porta_agent.mjs: liberou' \
     && printf '%s\n' "$SAIDA" | grep -q 'gancho Stop porta_stop.mjs: liberou' \
     && printf '%s\n' "$SAIDA" | grep -q 'gancho UserPromptSubmit porta_versao.mjs: versao.json bate' \
-    && printf '%s\n' "$SAIDA" | grep -q 'gancho PreToolUse porta_versao.mjs: versao.json bate'; }; then
+    && printf '%s\n' "$SAIDA" | grep -q 'gancho SessionStart porta_versao.mjs: versao.json bate; sem Claude fixado acima, só avisou'; }; then
   falha ganchos_rodados "saída sem as linhas dos ganchos: $(printf '%s\n' "$SAIDA" | grep gancho | tr '\n' ' ')"
 else ok ganchos_rodados; fi
 gancho_vira() { printf '%s\n' "$2" > "$CC/porta/$1"; }
@@ -310,6 +311,12 @@ cenario; vj_muda 'j.superpowers.arvore_sha256="0".repeat(64)'; roda; confere_que
 cenario; vj_muda 'delete j.claude.exe'; roda; confere_quebra versao_json_malformado "porta_versao.mjs"
 cenario; gancho_vira porta_versao.mjs 'process.exit(0)'; roda   # liberou sem Claude fixado acima: a porta não confere
 confere_quebra versao_libera_sem_claude "porta_versao.mjs"
+# ganchos VIVOS, não verde vazio (REA 16/12): o SessionStart sem Claude acima tem de AVISAR, e o UserPromptSubmit tem
+# de conferir de fato a árvore do Superpowers (contraprova: com a árvore errada no versao.json, nega)
+cenario; sed -i 's/^function avisa(motivo) {$/function avisa(motivo) { return;/' "$CC/porta/porta_versao.mjs"; roda
+confere_quebra versao_sessionstart_sem_aviso "porta_versao.mjs"
+cenario; sed -i 's/^  else conferirSuperpowers(v.superpowers);$/  else {}/' "$CC/porta/porta_versao.mjs"; roda
+confere_quebra versao_ups_sem_arvore "porta_versao.mjs"
 
 # ---------- modo canário (CLAUDE_VERSAO_NOVA, chamado pelo instalar_versao.sh): só a sonda; nunca troca nem grava ok;
 # falhou ⇒ apaga o instalacao.ok como qualquer falha ----------

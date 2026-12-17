@@ -71,85 +71,133 @@ function roda(env, entrada) {
   return { rc: r.status, err: r.stderr || '', out: r.stdout || '' };
 }
 
+// SessionStart "startup": a conferência do Claude roda uma vez por sessão e só avisa (REA 16/12).
+const SS = { session_id: 's1', hook_event_name: 'SessionStart', source: 'startup' };
 const PRE = { session_id: 's1', hook_event_name: 'PreToolUse', tool_name: 'mcp__balcao__consultar', tool_input: {} };
 const UPS = { session_id: 's1', hook_event_name: 'UserPromptSubmit', prompt: 'oi' };
 
-test('v1 tudo igual: PreToolUse passa', () => {
-  const m = mundo(); const f = gravarRoot(m, m.fixado);
-  const r = roda({ VERSAO_JSON: f }, PRE);
-  assert.equal(r.rc, 0, r.err);
-});
-
-test('v1b tudo igual: UserPromptSubmit passa (com a árvore do Superpowers)', () => {
-  const m = mundo(); const f = gravarRoot(m, m.fixado);
-  const r = roda({ VERSAO_JSON: f }, UPS);
-  assert.equal(r.rc, 0, r.err);
-});
-
-test('v2 exe fixado diferente do claude em execução bloqueia (nenhum ancestral é o fixado)', () => {
-  const m = mundo(); const fx = structuredClone(m.fixado);
-  const outro = path.join(m.tmp, 'claude-outro'); fs.copyFileSync(EXE, outro); // mesmo conteúdo, outro arquivo, nunca ancestral
+// Versão do Claude diferente da fixada (ex.: o ccd-cli que o Claude Desktop instala pelo SSH) NÃO bloqueia:
+// a porta só avisa (stderr + uma linha em $HOME/.claude/avisos_versao.log) e libera. A árvore do Superpowers
+// no UserPromptSubmit continua bloqueando.
+const AVISO = /^AVISO VERSAO: /;
+const logAvisos = (m) => path.join(m.tmp, '.claude', 'avisos_versao.log');
+const lerLog = (m) => { try { return fs.readFileSync(logAvisos(m), 'utf8'); } catch { return ''; } };
+function exeOutro(m) { // mesmo conteúdo, outro arquivo, nunca ancestral
+  const fx = structuredClone(m.fixado);
+  const outro = path.join(m.tmp, 'claude-outro'); fs.copyFileSync(EXE, outro);
   fx.claude.exe = outro;
-  const f = gravarRoot(m, fx);
-  const r = roda({ VERSAO_JSON: f }, PRE);
-  assert.equal(r.rc, 2); assert.match(r.err, /VERSAO: claude/);
+  return fx;
+}
+
+test('v1 tudo igual: SessionStart passa sem aviso', () => {
+  const m = mundo(); const f = gravarRoot(m, m.fixado);
+  const r = roda({ VERSAO_JSON: f, HOME: m.tmp }, SS);
+  assert.equal(r.rc, 0, r.err); assert.equal(r.err, ''); assert.equal(lerLog(m), '');
 });
 
-test('v3 ino diferente com sha igual bloqueia e manda rodar o instalador', () => {
+test('v1b tudo igual: UserPromptSubmit passa (com a árvore do Superpowers) sem aviso', () => {
+  const m = mundo(); const f = gravarRoot(m, m.fixado);
+  const r = roda({ VERSAO_JSON: f, HOME: m.tmp }, UPS);
+  assert.equal(r.rc, 0, r.err); assert.equal(r.err, ''); assert.equal(lerLog(m), '');
+});
+
+test('v2 exe fixado diferente do claude em execução: SessionStart só avisa', () => {
+  const m = mundo(); const f = gravarRoot(m, exeOutro(m));
+  const r = roda({ VERSAO_JSON: f, HOME: m.tmp }, SS);
+  assert.equal(r.rc, 0, r.err);
+  assert.match(r.err, AVISO); assert.match(r.err, /claude em execução não é o fixado/);
+  assert.match(lerLog(m), /AVISO VERSAO: claude em execução não é o fixado/);
+});
+
+test('v2b exe diferente: UserPromptSubmit não confere o Claude (nem aviso) e libera o prompt', () => {
+  const m = mundo(); const f = gravarRoot(m, exeOutro(m));
+  const r = roda({ VERSAO_JSON: f, HOME: m.tmp }, UPS);
+  assert.equal(r.rc, 0, r.err); assert.equal(r.err, ''); assert.equal(lerLog(m), '');
+});
+
+test('v1c PreToolUse não é mais evento da porta de versão: bloqueia como evento inesperado', () => {
+  const m = mundo(); const f = gravarRoot(m, m.fixado);
+  const r = roda({ VERSAO_JSON: f, HOME: m.tmp }, PRE);
+  assert.equal(r.rc, 2); assert.match(r.err, /VERSAO: evento inesperado: PreToolUse/);
+});
+
+test('v1d SessionStart não confere a árvore do Superpowers (quem bloqueia é o UserPromptSubmit)', () => {
+  const m = mundo(); const fx = structuredClone(m.fixado);
+  fx.superpowers.arvore_sha256 = '0'.repeat(64);
+  const r = roda({ VERSAO_JSON: gravarRoot(m, fx), HOME: m.tmp }, SS);
+  assert.equal(r.rc, 0, r.err); assert.equal(r.err, '');
+});
+
+test('v2c exe diferente não salva a árvore do Superpowers divergente: bloqueia', () => {
+  const m = mundo(); const fx = exeOutro(m);
+  fx.superpowers.arvore_sha256 = '0'.repeat(64);
+  const f = gravarRoot(m, fx);
+  const r = roda({ VERSAO_JSON: f, HOME: m.tmp }, UPS);
+  assert.equal(r.rc, 2); assert.match(r.err, /VERSAO: superpowers diverge/);
+});
+
+test('v2d log de avisos ingravável não bloqueia', () => {
+  const m = mundo(); const f = gravarRoot(m, exeOutro(m));
+  const r = roda({ VERSAO_JSON: f, HOME: path.join(m.tmp, 'nao', 'existe') }, SS);
+  assert.equal(r.rc, 0, r.err); assert.match(r.err, AVISO);
+});
+
+test('v3 ino diferente com sha igual só avisa e manda rodar o instalador', () => {
   const m = mundo(); const fx = structuredClone(m.fixado);
   fx.claude.ino = String(BigInt(fx.claude.ino) + 1n);
   const f = gravarRoot(m, fx);
-  const r = roda({ VERSAO_JSON: f }, PRE);
-  assert.equal(r.rc, 2); assert.match(r.err, /VERSAO: claude/); assert.match(r.err, /rode o instalador/);
+  const r = roda({ VERSAO_JSON: f, HOME: m.tmp }, SS);
+  assert.equal(r.rc, 0, r.err); assert.match(r.err, AVISO); assert.match(r.err, /rode o instalador/);
 });
 
-test('v3b ctime diferente e sha diferente bloqueia sem mandar reinstalar', () => {
+test('v3b ctime diferente e sha diferente só avisa, sem mandar reinstalar', () => {
   const m = mundo(); const fx = structuredClone(m.fixado);
   fx.claude.ctime_ns = String(BigInt(fx.claude.ctime_ns) - 1n);
   fx.claude.sha256 = '0'.repeat(64);
   const f = gravarRoot(m, fx);
-  const r = roda({ VERSAO_JSON: f }, PRE);
-  assert.equal(r.rc, 2); assert.match(r.err, /VERSAO: claude/); assert.doesNotMatch(r.err, /rode o instalador/);
+  const r = roda({ VERSAO_JSON: f, HOME: m.tmp }, SS);
+  assert.equal(r.rc, 0, r.err); assert.match(r.err, AVISO); assert.doesNotMatch(r.err, /rode o instalador/);
 });
 
-test('v3c tamanho diferente bloqueia', () => {
+test('v3c tamanho diferente só avisa', () => {
   const m = mundo(); const fx = structuredClone(m.fixado);
   fx.claude.tamanho = String(BigInt(fx.claude.tamanho) + 1n);
   const f = gravarRoot(m, fx);
-  assert.equal(roda({ VERSAO_JSON: f }, PRE).rc, 2);
+  const r = roda({ VERSAO_JSON: f, HOME: m.tmp }, SS);
+  assert.equal(r.rc, 0, r.err); assert.match(r.err, AVISO); assert.match(lerLog(m), /AVISO VERSAO: claude diverge/);
 });
 
 test('v3d versao.json ausente bloqueia', () => {
   const m = mundo();
-  const r = roda({ VERSAO_JSON: path.join(m.tmp, 'nao-existe.json') }, PRE);
+  const r = roda({ VERSAO_JSON: path.join(m.tmp, 'nao-existe.json') }, SS);
   assert.equal(r.rc, 2); assert.match(r.err, /VERSAO:/);
 });
 
 test('v3e VERSAO_JSON ausente ou relativo bloqueia', () => {
-  assert.equal(roda({}, PRE).rc, 2);
-  assert.equal(roda({ VERSAO_JSON: 'versao.json' }, PRE).rc, 2);
+  assert.equal(roda({}, SS).rc, 2);
+  assert.equal(roda({ VERSAO_JSON: 'versao.json' }, SS).rc, 2);
 });
 
 test('v3f versao.json que não é de root (gravável pelo operador) bloqueia', () => {
   const m = mundo(); const f = path.join(m.tmp, 'meu.json');
   fs.writeFileSync(f, JSON.stringify(m.fixado));
   if (process.getuid() === 0) fs.chownSync(f, 65534, 65534); // na nuvem o teste roda como root: o "operador" é outro dono
-  const r = roda({ VERSAO_JSON: f }, PRE);
+  const r = roda({ VERSAO_JSON: f }, SS);
   assert.equal(r.rc, 2); assert.match(r.err, /VERSAO:/);
 });
 
 test('v3g versao.json de root mas com escrita de grupo bloqueia', () => {
   const m = mundo(); const f = gravarRoot(m, m.fixado);
   execFileSync('sudo', ['chmod', '0664', f]);
-  assert.equal(roda({ VERSAO_JSON: f }, PRE).rc, 2);
+  assert.equal(roda({ VERSAO_JSON: f }, SS).rc, 2);
 });
 
 test('v3h versao.json com campo faltando ou JSON inválido bloqueia', () => {
   const m = mundo(); const fx = structuredClone(m.fixado); delete fx.claude.ctime_ns;
-  assert.equal(roda({ VERSAO_JSON: gravarRoot(m, fx, 'a.json') }, PRE).rc, 2);
+  assert.equal(roda({ VERSAO_JSON: gravarRoot(m, fx, 'a.json') }, SS).rc, 2);
   const t = path.join(m.tmp, 'b.t'); fs.writeFileSync(t, '{');
   execFileSync('sudo', ['install', '-o', 'root', '-g', 'root', '-m', '0644', t, path.join(m.tmp, 'b.json')]);
-  assert.equal(roda({ VERSAO_JSON: path.join(m.tmp, 'b.json') }, PRE).rc, 2);
+  assert.equal(roda({ VERSAO_JSON: path.join(m.tmp, 'b.json') }, SS).rc, 2);
 });
 
 test('v4 árvore do Superpowers diferente bloqueia o UserPromptSubmit', () => {
@@ -174,12 +222,12 @@ test('v4c pasta do Superpowers ausente bloqueia o UserPromptSubmit', () => {
 test('v5 entrada que não é JSON, ou evento desconhecido, bloqueia', () => {
   const m = mundo(); const f = gravarRoot(m, m.fixado);
   assert.equal(roda({ VERSAO_JSON: f }, 'isto nao e json').rc, 2);
-  assert.equal(roda({ VERSAO_JSON: f }, { ...PRE, hook_event_name: 'Outro' }).rc, 2);
+  assert.equal(roda({ VERSAO_JSON: f }, { ...SS, hook_event_name: 'Outro' }).rc, 2);
 });
 
 test('v3i VERSAO_JSON relativo bloqueia mesmo quando aponta para um fixado válido no diretório atual', () => {
   const m = mundo(); gravarRoot(m, m.fixado);
-  const r = spawnSync(process.execPath, [PORTA], { input: JSON.stringify(PRE), encoding: 'utf8', cwd: m.tmp,
+  const r = spawnSync(process.execPath, [PORTA], { input: JSON.stringify(SS), encoding: 'utf8', cwd: m.tmp,
     env: { PATH: process.env.PATH, HOME: process.env.HOME, VERSAO_JSON: 'versao.json' } });
   assert.equal(r.status, 2, r.stderr);
 });
@@ -187,15 +235,15 @@ test('v3i VERSAO_JSON relativo bloqueia mesmo quando aponta para um fixado váli
 test('v3j fixado que é link simbólico (mesmo para um arquivo de root válido) bloqueia', () => {
   const m = mundo(); const f = gravarRoot(m, m.fixado);
   const link = path.join(m.tmp, 'link.json'); fs.symlinkSync(f, link);
-  const r = roda({ VERSAO_JSON: link }, PRE);
+  const r = roda({ VERSAO_JSON: link }, SS);
   assert.equal(r.rc, 2); assert.match(r.err, /VERSAO:/);
 });
 
-test('v3k fixado sem o bloco do Superpowers bloqueia até o PreToolUse', () => {
+test('v3k fixado sem o bloco do Superpowers falha (rc 2) até no SessionStart', () => {
   const m = mundo(); const fx = structuredClone(m.fixado); delete fx.superpowers;
-  assert.equal(roda({ VERSAO_JSON: gravarRoot(m, fx) }, PRE).rc, 2);
+  assert.equal(roda({ VERSAO_JSON: gravarRoot(m, fx) }, SS).rc, 2);
   const fy = structuredClone(m.fixado); fy.superpowers.arvore_sha256 = 'abc';
-  assert.equal(roda({ VERSAO_JSON: gravarRoot(m, fy, 'y.json') }, PRE).rc, 2);
+  assert.equal(roda({ VERSAO_JSON: gravarRoot(m, fy, 'y.json') }, SS).rc, 2);
 });
 
 test('v6b --arvore de pasta inexistente falha (rc 2), nunca imprime sha', () => {

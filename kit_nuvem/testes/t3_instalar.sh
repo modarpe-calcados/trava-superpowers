@@ -294,7 +294,9 @@ elif ! m=$(node -e 'const [arq,d,kit,sha]=process.argv.slice(1); const t=JSON.pa
       if(!deny.includes("Edit(/"+c+")")||!deny.includes("Edit(/"+c+"/**)"))e.push("Edit de "+x+" não negado");
       if(!f.denyWrite.includes(c))e.push("denyWrite sem "+x);}
     if(deny.includes("Edit(/"+d+"/**)")||f.denyWrite.includes(d))e.push("raiz inteira fechada (docs e planos têm de ser livres)");
-    if(!deny.includes("Read(/"+kit+"/**)"))e.push("Read do kit não negado");
+    // leitura: só /etc/balcao (token do revisor) fecha; kit (público) e pareceres são legíveis
+    if(deny.some(r=>/^Read\(/.test(r)&&r!=="Read(//etc/balcao/**)"))e.push("Read negado além de //etc/balcao/**");
+    if(JSON.stringify(f.denyRead)!==JSON.stringify(["/etc/balcao"]))e.push("denyRead != [\"/etc/balcao\"]");
     if(JSON.stringify(t.hooks).includes("/opt/balcao"))e.push("hooks ainda em /opt/balcao (os ganchos vão para /etc/claude-code/porta)");
     if(e.length){console.log(e.join("; "));process.exit(1)}' "$TR" "$D" "$KIT" "$SHA_FALSO" 2>&1); then falhou liga_trava "$m"
 else ok liga_trava; fi
@@ -371,7 +373,8 @@ else ok verificar_falha; fi
 rm -rf "$R"
 
 # --- trava_projeto_kit: gerar_trava <clone> <nome> <kit> <sha> <destino>. Projeto = o próprio kit ⇒ as entradas com
-# @KIT@ saem (senão o agente nem leria o projeto); controle: projeto ≠ kit ⇒ ficam ---
+# @KIT@ saem (senão o agente nem escreveria no projeto); controle: projeto ≠ kit ⇒ ficam (só Edit/denyWrite:
+# a leitura do kit é livre) ---
 nova_raiz
 TR="$R/trava.json"
 CFG="$R/proj.json"; printf '%s\n' '{"testes":{"pasta":"test","padrao":"*.mjs"},"codigo":["novo/src","./novo/teste/"]}' > "$CFG"
@@ -381,7 +384,7 @@ conta() { node -e 'const t=JSON.parse(require("fs").readFileSync(process.argv[1]
   console.log([p.filter(x=>x==="Read(/"+k+"/**)").length, p.filter(x=>x==="Edit(/"+k+"/**)").length,
     f.denyRead.filter(x=>x===k).length, f.denyWrite.filter(x=>x===k).length].join(" "))' "$TR" "$KIT" 2>&1; }
 if ! gera /home/user/outro; then falhou trava_projeto_kit "controle: gerar_trava falhou"
-elif [ "$(conta)" != "1 1 1 1" ]; then falhou trava_projeto_kit "controle (projeto ≠ kit): Read/Edit/denyRead/denyWrite do kit = '$(conta)' (esperado '1 1 1 1')"
+elif [ "$(conta)" != "0 1 0 1" ]; then falhou trava_projeto_kit "controle (projeto ≠ kit): Read/Edit/denyRead/denyWrite do kit = '$(conta)' (esperado '0 1 0 1': kit legível, escrita fechada)"
 elif ! gera "$KIT"; then falhou trava_projeto_kit "gerar_trava falhou com o projeto = kit"
 elif grep -qE '@[A-Z]+@' "$TR"; then falhou trava_projeto_kit "projeto = kit: marcador sobrou"
 elif [ "$(conta)" != "0 0 0 0" ]; then falhou trava_projeto_kit "@KIT@ não removido no projeto-kit: Read/Edit/denyRead/denyWrite = '$(conta)' (esperado '0 0 0 0')"

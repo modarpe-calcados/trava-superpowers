@@ -24,9 +24,7 @@
       "Edit(//opt/balcao/**)",
       "Edit(//var/lib/balcao*/**)",
       "Edit(/@KIT@/**)",
-      "Read(//srv/balcao-pareceres/**)",
-      "Read(//etc/balcao/**)",
-      "Read(/@KIT@/**)"
+      "Read(//etc/balcao/**)"
     ]
   },
   "sandbox": {
@@ -34,9 +32,9 @@
     "failIfUnavailable": true,
     "allowUnsandboxedCommands": false,
     "filesystem": {
-      "allowWrite": ["/tmp", "~", "/home/user"],
+      "allowWrite": ["/"],
       "denyWrite": ["@FECHADO@", "/srv", "/etc", "/opt/balcao", "/var/lib/balcao", "/var/lib/balcao-portas", "/var/lib/balcao-entregas", "/var/lib/balcao-sessoes", "@KIT@"],
-      "denyRead": ["/srv/balcao-pareceres", "/etc/balcao", "@KIT@"]
+      "denyRead": ["/etc/balcao"]
     },
     "network": {
       "allowedDomains": ["*"]
@@ -56,11 +54,13 @@
         "hooks": [
           { "type": "command", "command": "/usr/bin/timeout -s KILL 20 @NODE@ /etc/claude-code/porta/porta_agent.mjs || exit 2", "timeout": 30, "onFailure": "block" }
         ]
-      },
+      }
+    ],
+    "SessionStart": [
       {
-        "matcher": "*",
+        "matcher": "startup",
         "hooks": [
-          { "type": "command", "command": "VERSAO_JSON=/etc/claude-code/versao.json /usr/bin/timeout -s KILL 20 @NODE@ /etc/claude-code/porta/porta_versao.mjs || exit 2", "timeout": 30, "onFailure": "block" }
+          { "type": "command", "command": "VERSAO_JSON=/etc/claude-code/versao.json /usr/bin/timeout -s KILL 20 @NODE@ /etc/claude-code/porta/porta_versao.mjs || exit 2", "timeout": 30 }
         ]
       }
     ],
