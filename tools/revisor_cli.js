@@ -141,10 +141,20 @@ function lerProxy(arq) {
   return proxy;
 }
 
-function criarRevisorCli(executar, iso, arqToken, arqProxy) {
+// TAG_CA: CA do proxy da nuvem. Medido (fichas, nuvem): /usr/local/bin/claude-comprimido ANTIGO, sem a linha que exporta
+// NODE_EXTRA_CA_CERTS; o balcão (servidor MCP) não traz a variável, o Pxpipe que o revisor sobe nasce sem ela e devolve
+// 502 em tudo ("CLI do revisor saiu com 1"). Não controlamos o lançador, então o kit se basta: env do filho sem a variável
+// (ou vazia) + este arquivo legível → a variável entra SÓ na cópia do filho. Já dada → mantém. Ausente → como antes.
+const CA_REVISOR = '/root/.ccr/ca-bundle.crt';
+function caLegivel(arq) {
+  try { return fs.statSync(arq).isFile() && (fs.accessSync(arq, fs.constants.R_OK), true); } catch (e) { return false; }
+}
+
+function criarRevisorCli(executar, iso, arqToken, arqProxy, arqCa) {
   const isolamento = iso || isolamentoPadrao();
   const arqTok = arqToken || TOKEN_REVISOR;
   const arqProx = arqProxy || PROXY_REVISOR;
+  const arqCaR = arqCa || CA_REVISOR;
   return function revisorReal(pedido, opcoes) {
     if (!pedido || typeof pedido.sistema !== 'string' || pedido.sistema === '' || typeof pedido.usuario !== 'string' || pedido.usuario === '')
       throw new Error('pedido ao revisor inválido');
@@ -159,6 +169,7 @@ function criarRevisorCli(executar, iso, arqToken, arqProxy) {
     // Item 5: o proxy também entra SÓ nesta cópia (nunca no process.env nem no env do agente).
     const proxy = lerProxy(arqProx);
     if (proxy !== null) Object.assign(env, { HTTPS_PROXY: proxy, HTTP_PROXY: proxy });
+    if (!env.NODE_EXTRA_CA_CERTS && caLegivel(arqCaR)) env.NODE_EXTRA_CA_CERTS = arqCaR; // TAG_CA: só nesta cópia
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-revisor-'));
     const apaga = () => {
       fs.rmSync(cwd, { recursive: true, force: true });
@@ -219,4 +230,4 @@ function executarAssincrono(arq, args, op) {
   });
 }
 
-module.exports = { executarAssincrono, CLI_REVISOR, DIR_GERENCIADA, TOKEN_REVISOR, MARCADOR_REDE, lerToken, PROXY_REVISOR, lerProxy, semToken, MODELO_REVISOR, SCHEMA_REVISOR, SCHEMA_PLANO, FLAGS_USADAS, argsRevisor, flagsAusentes, conferirCli, criarRevisorCli };
+module.exports = { executarAssincrono, CLI_REVISOR, DIR_GERENCIADA, TOKEN_REVISOR, MARCADOR_REDE, lerToken, PROXY_REVISOR, lerProxy, CA_REVISOR, semToken, MODELO_REVISOR, SCHEMA_REVISOR, SCHEMA_PLANO, FLAGS_USADAS, argsRevisor, flagsAusentes, conferirCli, criarRevisorCli };

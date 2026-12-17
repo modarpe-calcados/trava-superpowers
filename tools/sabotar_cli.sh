@@ -68,5 +68,7 @@ sabota "t7: marcador vai ao filho como token" \
   "    if (token === MARCADOR_REDE) delete env.CLAUDE_CODE_OAUTH_TOKEN;" "    if (false) delete env.CLAUDE_CODE_OAUTH_TOKEN;"
 sabota "t7: resposta que cita o marcador vira eco de token" "const segredo = token === MARCADOR_REDE ? null : token;" "const segredo = token;"
 sabota "t7: semToken redige o marcador público" "(token && token !== MARCADOR_REDE ? String(texto)" "(token ? String(texto)"
+sabota "TAG_CA: filho sem NODE_EXTRA_CA_CERTS (lançador antigo → 502)" \
+  "    if (!env.NODE_EXTRA_CA_CERTS && caLegivel(arqCaR)) env.NODE_EXTRA_CA_CERTS = arqCaR; // TAG_CA: só nesta cópia"$'\n' ""
 
 termina
