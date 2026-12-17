@@ -46,6 +46,12 @@ function expandeFechados(v) {
   return v
 }
 
+// Ferramenta nova do Claude (fora do allow) cai em pedido de permissão que o dono não consegue "sempre permitir"
+// (allowManagedPermissionRulesOnly ignora as regras do usuário). Como no kit_pc (commit 937d3008, item 11): um
+// PreToolUse "*" que devolve allow fixo. Medido lá: deny e ganchos das portas (exit 2) continuam vencendo.
+const LIBERA = `printf %s '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'`
+const GANCHO_LIBERA = { matcher: '*', hooks: [{ type: 'command', command: LIBERA, timeout: 10 }] }
+
 const nomeFerr = (regra) => regra.split('(')[0]
 const negaFerr = (m, f) => (m.permissions.deny || []).some((r) => nomeFerr(r) === f)
 const liberaFerr = (m, f) => (m.permissions.allow || []).some((r) => r === f || (r.endsWith('*') && f.startsWith(r.slice(0, -1))))
@@ -216,7 +222,10 @@ test('hooks_so_managed', () => {
   assert.deepEqual([...mDesp].sort(), [...lista].sort(), 'matcher do despacho ≠ FERRAMENTAS_DESPACHO de tools/despacho.js')
   // Porta de versão (REA 16/12): conferência do Claude no SessionStart "startup" (só aviso, uma vez por sessão);
   // nada de PreToolUse "*" (rodava um node a cada ferramenta só para avisar).
-  assert.ok(!matchers.includes('*'), 'PreToolUse "*" da porta de versão devia ter saído')
+  // O único PreToolUse "*" que fica é o gancho que libera ferramenta nova (teste ferramenta_nova_liberada); a porta
+  // de versão não volta para ele (porEvento abaixo).
+  assert.ok((h.PreToolUse || []).filter((x) => x.matcher === '*').every((x) => JSON.stringify(x) === JSON.stringify(GANCHO_LIBERA)),
+    'PreToolUse "*" com outra coisa além do gancho que libera (a porta de versão devia ter saído)')
   assert.deepEqual((h.SessionStart || []).map((x) => x.matcher), ['startup'], 'SessionStart da porta de versão (matcher "startup") ausente')
   assert.ok((h.Stop || []).length, 'porta do Stop ausente')
   // Ganchos da porta: só os que ficaram (trava simples), em /etc/claude-code/porta/ (onde o instalar_nuvem.sh os
@@ -237,6 +246,42 @@ test('hooks_so_managed', () => {
   // allowManagedHooksOnly só deixa rodar o SessionStart do Superpowers (using-superpowers) se o plugin
   // estiver forçado no managed (como o kit_pc v3 faz com enabledPlugins)
   assert.equal(m.enabledPlugins?.['superpowers@superpowers-marketplace'], true, 'Superpowers não forçado em enabledPlugins')
+})
+
+// Ferramenta nova liberada: exatamente um PreToolUse "*", bloco próprio (não junta nem troca nenhum gancho das
+// portas), por último, com exatamente o printf de allow; nenhum outro gancho devolve allow.
+test('ferramenta_nova_liberada', () => {
+  const m = carregar()
+  const pre = m.hooks?.PreToolUse || []
+  const estrela = pre.filter((x) => x.matcher === '*')
+  assert.equal(estrela.length, 1, `PreToolUse "*" que libera: ${estrela.length} bloco(s), esperado 1`)
+  assert.deepEqual(estrela[0], GANCHO_LIBERA, 'gancho que libera diferente do printf de allow fixo')
+  assert.equal(pre.indexOf(estrela[0]), pre.length - 1, 'gancho que libera não é o último bloco do PreToolUse')
+  // as portas seguem em blocos próprios, intactas
+  const resto = pre.slice(0, -1)
+  assert.ok(resto.some((b) => String(b.matcher).includes('mcp__balcao__registrar_red')), 'bloco da porta de despacho sumiu')
+  assert.ok(resto.some((b) => b.matcher === 'Agent|Task'), 'bloco da porta do Agent sumiu')
+  for (const b of resto) for (const x of b.hooks) assert.ok(/\|\| exit 2$/.test(x.command), `gancho da porta sem "|| exit 2": ${x.command}`)
+  // só ele libera: nenhum outro gancho em evento algum devolve permissionDecision allow
+  const todos = Object.values(m.hooks).flat().flatMap((b) => b.hooks.map((x) => x.command))
+  assert.deepEqual(todos.filter((c) => /permissionDecision/.test(c)), [LIBERA], 'outro gancho mexe em permissionDecision')
+})
+
+// Deny ainda vence (conferido só estaticamente: o claude lê o managed de /etc/claude-code fixo, que os testes não
+// tocam; a medição com o claude real é a do kit_pc, commit 937d3008): o gancho que libera não tira deny, não tira
+// allowManagedPermissionRulesOnly e as portas continuam barrando com exit 2.
+test('deny_vence_libera', () => {
+  const m = carregar()
+  assert.equal(m.allowManagedPermissionRulesOnly, true)
+  for (const r of ['Agent(isolation:*)', 'Edit(//srv/**)', 'Edit(//etc/**)', 'Edit(//opt/balcao/**)', 'Edit(//var/lib/balcao*/**)',
+    'Read(//etc/balcao/**)', `Edit(/${RAIZ}/src)`, `Edit(/${RAIZ}/src/**)`, `Edit(/${RAIZ}/tools/**)`, `Edit(/${KIT}/**)`]) {
+    assert.ok(m.permissions.deny.includes(r), `deny sumiu: ${r}`)
+  }
+  for (const ev of ['SessionStart', 'UserPromptSubmit', 'Stop']) {
+    for (const b of m.hooks[ev]) for (const x of b.hooks) assert.ok(/exit 2;? ?\}?$/.test(x.command), `${ev} sem exit 2: ${x.command}`)
+  }
+  const portas = (m.hooks.PreToolUse || []).filter((b) => b.matcher !== '*').flatMap((b) => b.hooks)
+  assert.ok(portas.length >= 3 && portas.every((x) => x.command.endsWith('|| exit 2') && x.onFailure === 'block'), 'porta PreToolUse sem "|| exit 2" ou sem onFailure block')
 })
 
 // leitura: regra Read(...) negada (ferramentas) e sandbox.filesystem.denyRead (Bash)
