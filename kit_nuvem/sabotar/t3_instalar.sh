@@ -208,5 +208,8 @@ muta sem_nome_sem_projeto "semproj: nenhum repo com config volta a ser rc 3 (blo
   '    else for url in "${semconfig[@]}"; do echo "projeto sem config: $url" >&2; done; fi
     return 3'
 
+MUTA_ARQ=../tools/package.json muta tools_cjs "tools/package.json do kit vira \"type\": \"module\" (balcão não sobe em projeto ESM)" \
+  '"commonjs"' '"module"'
+
 echo "sabotagens t3_instalar: $mordidas/$total mordidas"
 [ "$problemas" = 0 ]

@@ -539,6 +539,47 @@ elif [ -e "$MARCA" ]; then falhou tools_proprio_inerte "tools/x.js ou x.mjs do p
 else ok tools_proprio_inerte; fi
 rm -rf "$R"
 
+# --- tools_cjs (medido no fichas, 17/12): projeto com "type": "module" no package.json da raiz (versionado, como o
+# worker-fichas-producao) ⇒ o node trataria os .js CommonJS do kit em <clone>/tools como ESM e o balcão morria na
+# subida ("require is not defined in ES module scope"). O kit leva tools/package.json = {"type":"commonjs"}: é
+# copiado root:root sem escrita, fica fora do git do projeto (exclude) e o balcão não o acusa como execução fora
+# do git. Prova: o balcão instalado sobe com stdin vazio e, em modo de teste, responde a consultar ---
+nova_raiz; repo_falso fixture-balcao "$URL_FIXTURE"; P="$R/home/user/fixture-balcao"
+printf '{"name":"fichas","type":"module"}\n' > "$P/package.json"
+G add package.json a.js && G -c user.name=t -c user.email=t@t commit -qm "projeto ESM" || exit 1
+chown -R nobody "$P"
+instalar fixture-balcao; RC1=$RC; SAIDA1=$SAIDA
+PJ="$P/tools/package.json"
+SAIDA_VAZIO=$( (cd "$P" && timeout 10 node "$P/tools/balcao.js" --projeto fixture-balcao </dev/null) 2>&1); RC_VAZIO=$?
+O="$P/tools"
+mkdir -p "$R/var/lib/balcao-sessoes" "$R/var/lib/balcao-entregas" "$R/srv/balcao-copias" "$R/var/log/balcao"; chmod 0700 "$R/var/lib/balcao-sessoes" "$R/var/lib/balcao-entregas"
+echo '{}' > "$O/balcao.modo-teste.json"; chmod 0644 "$O/balcao.modo-teste.json"
+ENV_BALCAO=(BALCAO_PROJETOS="$R/etc/balcao/projetos"
+  BALCAO_PARECERES="$R/srv/balcao-pareceres/fixture-balcao" BALCAO_LOG_SUBIDA="$R/var/log/balcao"
+  BALCAO_DESPACHOS="$R/var/lib/balcao-sessoes" BALCAO_ENTREGAS="$R/var/lib/balcao-entregas" BALCAO_COPIAS="$R/srv/balcao-copias")
+SAIDA_MCP=$(printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t3","version":"1"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"consultar","arguments":{"comando":"cat a.js"}}}' \
+  | (cd / && env "${ENV_BALCAO[@]}" timeout 30 node "$O/balcao.js" --projeto fixture-balcao) 2>&1)
+rm -f "$O/balcao.modo-teste.json"
+SAIDA="$SAIDA1
+--- stdin vazio (rc $RC_VAZIO) ---
+$SAIDA_VAZIO
+--- MCP ---
+$SAIDA_MCP"
+if [ "$RC1" != 0 ]; then falhou tools_cjs "instalar projeto \"type\": \"module\": rc=$RC1 (esperado 0)"
+elif printf '%s\n' "$SAIDA_VAZIO$SAIDA_MCP" | grep -qE 'require is not defined|ES module scope|ERR_REQUIRE_ESM'; then falhou tools_cjs "o balcão instalado foi carregado como ES module (rc $RC_VAZIO)"
+elif [ "$RC_VAZIO" = 1 ]; then falhou tools_cjs "o balcão instalado morreu com rc 1 com stdin vazio"
+elif [ "$(cat "$PJ" 2>/dev/null)" != '{"type":"commonjs"}' ]; then falhou tools_cjs "$PJ ausente ou não é {\"type\":\"commonjs\"}"
+elif [ "$(stat -c '%U %G' "$PJ")" != "root root" ] || [ -n "$(find "$PJ" -perm /022)" ]; then falhou tools_cjs "$PJ não é root:root sem escrita de grupo/outros"
+elif [ -n "$(G status --porcelain --untracked-files=all 2>&1)" ]; then falhou tools_cjs "git status do clone não está limpo: $(G status --porcelain --untracked-files=all 2>&1 | head -1)"
+elif printf '%s\n' "$SAIDA_MCP" | grep -q 'execucao_fora_do_git'; then falhou tools_cjs "o balcão acusou tools/package.json como execução fora do git"
+elif ! printf '%s\n' "$SAIDA_MCP" | grep -q '"id":3,"result"'; then falhou tools_cjs "o balcão instalado não respondeu ao consultar"
+elif printf '%s\n' "$SAIDA_MCP" | grep '"id":3,' | grep -q '"isError":true'; then falhou tools_cjs "consultar recusado: $(printf '%s\n' "$SAIDA_MCP" | grep '"id":3,' | cut -c1-300)"
+else ok tools_cjs; fi
+rm -rf "$R"
+
 # --- tools_colisao: continua BLOQUEIO (rc 3), nada instalado, tools/ do projeto intacto, quando o tools/ do projeto
 # colide com o kit: arquivo do kit versionado com outro conteúdo; pasta do projeto onde o kit tem arquivo; arquivo
 # do projeto onde o kit tem pasta; link simbólico dentro de tools/; tools que é link ou arquivo ---
@@ -562,6 +603,8 @@ colide "tools/balcao.js versionado e diferente do kit" "tools/balcao.js" \
   'git -c safe.directory="*" add tools/balcao.js && git -c safe.directory="*" -c user.name=t -c user.email=t@t commit -qm b' \
 && colide "tools/despacho.js do projeto, versionado, com outro conteúdo" "tools/despacho.js" \
   'echo "// do projeto" > tools/despacho.js && git -c safe.directory="*" add tools/despacho.js && git -c safe.directory="*" -c user.name=t -c user.email=t@t commit -qm d' \
+&& colide "tools/package.json do projeto, versionado, com outro conteúdo" "tools/package.json" \
+  'echo "{\"type\":\"module\"}" > tools/package.json && git -c safe.directory="*" add tools/package.json && git -c safe.directory="*" -c user.name=t -c user.email=t@t commit -qm p' \
 && colide "pasta do projeto onde o kit tem arquivo" "tools/$ARQ_KIT" \
   "mkdir tools/$ARQ_KIT && echo x > tools/$ARQ_KIT/a.txt" \
 && colide "arquivo do projeto onde o kit tem pasta" "tools/sp_congelados" \
