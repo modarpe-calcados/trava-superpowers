@@ -51,16 +51,19 @@ sabota rede_lista_tld '"allowedDomains": ["*"]' '"allowedDomains": ["*", "*.com"
 sabota rede_negada '"allowedDomains": ["*"]' '"allowedDomains": ["*"], "deniedDomains": ["*.org"]'
 # terminal_livre
 sabota bash_fora_allow '"Bash", ' ''
-sabota sem_escrita_tmp '"allowWrite": ["/tmp", ' '"allowWrite": ['
-sabota sem_escrita_casa '"/tmp", "~", ' '"/tmp", '
+sabota sem_escrita_tmp '"allowWrite": ["/"]' '"allowWrite": ["~", "/home/user"]'
+sabota sem_escrita_casa '"allowWrite": ["/"]' '"allowWrite": ["/tmp", "/home/user"]'
+# bash_instala_fora_da_casa: voltar o allowWrite antigo (só /tmp, casa e /home/user) barra apt, npm -g, /usr/local, /opt
+sabota allowwrite_antigo '"allowWrite": ["/"]' '"allowWrite": ["/tmp", "~", "/home/user"]'
+sabota allowwrite_sem_opt '"allowWrite": ["/"]' '"allowWrite": ["/tmp", "~", "/home/user", "/usr/local"]'
 # codigo_so_pelo_balcao
 sabota edit_fechado_livre '"Edit(/@FECHADO@/**)",' ''
 sabota edit_arquivo_fechado_livre '"Edit(/@FECHADO@)",' ''
 sabota edit_srv_livre '"Edit(//srv/**)",' ''
 sabota bash_grava_fechado '"denyWrite": ["@FECHADO@", ' '"denyWrite": ['
-# (só tirar /opt/balcao do denyWrite não é violação: /opt não está no allowWrite; por isso libera "/" junto)
-sabota bash_grava_opt '"/opt/balcao", "/var/lib/balcao",' '"/var/lib/balcao",' '"allowWrite": ["/tmp", ' '"allowWrite": ["/", "/tmp", '
-sabota bash_grava_etc '"/etc", ' '' '"allowWrite": ["/tmp", ' '"allowWrite": ["/", "/tmp", '
+# (com allowWrite ["/"], tirar um item do denyWrite já é violação sozinho)
+sabota bash_grava_opt '"/opt/balcao", "/var/lib/balcao",' '"/var/lib/balcao",'
+sabota bash_grava_etc '"/etc", ' ''
 sabota edit_tudo_negado '"Agent(isolation:*)",' '"Agent(isolation:*)", "Edit(//**)",'
 # sandbox_ligado
 sabota sandbox_desligado '"enabled": true' '"enabled": false'
@@ -96,16 +99,16 @@ sabota sp_nao_forcado '"superpowers@superpowers-marketplace": true' '"superpower
 sabota sem_stop '"Stop": [' '"StopX": ['
 
 # sem_ocultos
-sabota volta_ocultos '"Read(//srv/balcao-pareceres/**)",' '"Read(//srv/balcao-ocultos/**)", "Read(//srv/balcao-pareceres/**)",'
-# pareceres_sem_leitura
-sabota read_pareceres_livre '"Read(//srv/balcao-pareceres/**)",' ''
-sabota bash_le_pareceres '"/srv/balcao-pareceres", "/etc/balcao"' '"/etc/balcao"'
-# etc_balcao_sem_leitura (revisor.token)
-sabota read_etc_balcao_livre '"Read(//etc/balcao/**)",' ''
-sabota bash_le_etc_balcao '"/etc/balcao", "@KIT@"' '"@KIT@"'
+sabota volta_ocultos '"Read(//etc/balcao/**)"' '"Read(//srv/balcao-ocultos/**)", "Read(//etc/balcao/**)"'
+# pareceres_legiveis_sem_escrita: voltar a negar a leitura dos pareceres tem de ser pego (regra e sandbox)
+sabota read_pareceres_negado '"Read(//etc/balcao/**)"' '"Read(//srv/balcao-pareceres/**)", "Read(//etc/balcao/**)"'
+sabota bash_nao_le_pareceres '"denyRead": ["/etc/balcao"]' '"denyRead": ["/srv/balcao-pareceres", "/etc/balcao"]'
+# etc_balcao_sem_leitura (revisor.token): tirar /etc/balcao do deny ou do denyRead tem de ser pego
+sabota read_etc_balcao_livre '"Edit(/@KIT@/**)",' '"Edit(/@KIT@/**)"' '"Read(//etc/balcao/**)"' ''
+sabota bash_le_etc_balcao '"denyRead": ["/etc/balcao"]' '"denyRead": []'
 # var_lib_balcao_sem_escrita
 sabota edit_var_lib_livre '"Edit(//var/lib/balcao*/**)",' ''
-sabota bash_grava_entregas '"/var/lib/balcao-entregas", ' '' '"allowWrite": ["/tmp", ' '"allowWrite": ["/", "/tmp", '
+sabota bash_grava_entregas '"/var/lib/balcao-entregas", ' ''
 # arvore_do_projeto_sem_escrita (tools/ e testes/ além de src e .git)
 sabota edit_so_src_git '"Edit(/@FECHADO@/**)",' '"Edit(/@RAIZ@/src/**)", "Edit(/@RAIZ@/.git/**)",'
 sabota bash_grava_tools '"denyWrite": ["@FECHADO@", ' '"denyWrite": ["@RAIZ@/src", "@RAIZ@/.git", '
@@ -114,17 +117,17 @@ sabota edit_raiz_inteira_fechada '"Edit(/@FECHADO@/**)",' '"Edit(/@FECHADO@/**)"
 sabota bash_raiz_inteira_fechada '"denyWrite": ["@FECHADO@", ' '"denyWrite": ["@FECHADO@", "@RAIZ@", '
 # item 5 do parecer: ferramenta a mais no matcher do despacho (o matcher é exatamente FERRAMENTAS_DESPACHO)
 sabota despacho_a_mais "\"matcher\": \"$MATCHER_DESP\"" "\"matcher\": \"$MATCHER_DESP|mcp__balcao__fantasma\""
-# kit_sem_leitura
-sabota read_kit_livre '"Read(/@KIT@/**)"' '"Read(//nada/**)"'
-sabota bash_le_kit '"/etc/balcao", "@KIT@"' '"/etc/balcao"'
+# kit_legivel_sem_escrita: kit é público (leitura livre), escrita continua fechada
+sabota read_kit_negado '"Read(//etc/balcao/**)"' '"Read(/@KIT@/**)", "Read(//etc/balcao/**)"'
+sabota bash_nao_le_kit '"denyRead": ["/etc/balcao"]' '"denyRead": ["/etc/balcao", "@KIT@"]'
 sabota edit_kit_livre '"Edit(/@KIT@/**)",' ''
 sabota bash_grava_kit '"/var/lib/balcao-sessoes", "@KIT@"' '"/var/lib/balcao-sessoes"'
 # leitura_livre_fora_dos_segredos (excesso)
-sabota read_tudo_negado '"Read(/@KIT@/**)"' '"Read(/@KIT@/**)", "Read(//**)"'
-sabota read_negado_inteiro '"Read(/@KIT@/**)"' '"Read(/@KIT@/**)", "Read"'
+sabota read_tudo_negado '"Read(//etc/balcao/**)"' '"Read(//etc/balcao/**)", "Read(//**)"'
+sabota read_negado_inteiro '"Read(//etc/balcao/**)"' '"Read(//etc/balcao/**)", "Read"'
 sabota bash_nao_le_casa '"denyRead": [' '"denyRead": ["/home/user", "~", '
-sabota bash_nao_le_etc '"/etc/balcao", "@KIT@"' '"/etc", "@KIT@"'
-sabota bash_nao_le_srv '"denyRead": ["/srv/balcao-pareceres", ' '"denyRead": ["/srv", "/srv/balcao-pareceres", '
+sabota bash_nao_le_etc '"denyRead": ["/etc/balcao"]' '"denyRead": ["/etc"]'
+sabota bash_nao_le_srv '"denyRead": ["/etc/balcao"]' '"denyRead": ["/srv", "/etc/balcao"]'
 sabota allowread_reabre '"denyRead": [' '"allowRead": ["/srv"], "denyRead": ['
 
 echo "mordidas=$mordidas falhas=$falhas"

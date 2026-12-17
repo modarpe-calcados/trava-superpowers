@@ -51,3 +51,12 @@ test('os PreToolUse das portas mantêm onFailure block e "|| exit 2"', () => {
 test('a porta do Stop não usa estado em disco (sem PORTA_STOP_ESTADO nem /var/lib/balcao-portas)', () => {
   for (const { cmd } of todos()) { assert.ok(!cmd.includes('PORTA_STOP_ESTADO'), cmd); assert.ok(!cmd.includes('/var/lib/balcao-portas'), cmd) }
 })
+
+test('porta_versao só no SessionStart "startup" (aviso do Claude) e no UserPromptSubmit (árvore), nunca no PreToolUse', () => {
+  const versao = todos().filter(x => x.cmd.includes('/porta_versao.mjs'))
+  const ss = versao.filter(x => x.ev === 'SessionStart')
+  assert.equal(ss.length, 1, 'porta_versao no SessionStart'); assert.equal(ss[0].matcher, 'startup')
+  assert.equal(versao.filter(x => x.ev === 'UserPromptSubmit').length, 1, 'porta_versao no UserPromptSubmit')
+  assert.deepEqual(versao.filter(x => !['SessionStart', 'UserPromptSubmit'].includes(x.ev)), [], 'porta_versao fora do SessionStart/UserPromptSubmit')
+  for (const x of versao) assert.match(x.cmd, /^VERSAO_JSON=\/etc\/claude-code\/versao\.json /)
+})

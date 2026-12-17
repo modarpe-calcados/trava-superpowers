@@ -3,12 +3,14 @@
 // Para cada hook do trava.json (o managed que vai valer):
 //  1. todo caminho absoluto do comando existe (os scripts .mjs/.js, sob a raiz; node, timeout, versao.json...);
 //  2. cada gancho da porta (/etc/claude-code/porta/*.mjs) roda UMA vez, como o Claude Code o roda (bash -c do
-//     comando), com uma entrada mínima válida do seu evento: PreToolUse de Read, UserPromptSubmit, Stop sem trabalho.
+//     comando), com uma entrada mínima válida do seu evento: PreToolUse de Read, SessionStart startup,
+//     UserPromptSubmit, Stop sem trabalho.
 //     Tem de liberar: rc 0 e sem decisão de bloqueio/negação no stdout (erro, rc≠0 ou nega ⇒ falha).
-//  3. o porta_versao.mjs só libera com o Claude fixado como processo ancestral, e aqui não há sessão do Claude:
-//     então o versao.json é conferido como o gancho o confere (stat e sha256 do binário do Claude, árvore do
-//     Superpowers pelo próprio porta_versao.mjs --arvore) e o gancho tem de negar SÓ por "claude em execução não é o
-//     fixado"; se houver o Claude fixado acima deste processo, tem de liberar.
+//  3. o porta_versao.mjs: o versao.json é conferido como o gancho o confere (stat e sha256 do binário do Claude,
+//     árvore do Superpowers pelo próprio porta_versao.mjs --arvore). No SessionStart (só aviso, REA 16/12) o gancho
+//     tem de liberar; sem o Claude fixado acima deste processo (aqui não há sessão do Claude) tem de AVISAR
+//     exatamente "claude em execução não é o fixado"; com ele acima, libera sem aviso. No UserPromptSubmit (árvore do
+//     Superpowers, bloqueia) tem de liberar, porque a árvore instalada bate com o versao.json.
 // O balcão (<clone>/tools/balcao.js --despacho) não é gancho da porta: só a existência é conferida aqui (a sonda do
 // passo 9 o roda). Raiz falsa: um caminho que existe sob ela é trocado pelo de dentro dela antes de rodar.
 // Saída: uma linha por gancho; rc 1 com os motivos no stderr se algo falhou.
@@ -87,6 +89,7 @@ const tp = path.join(tmp, sid + '.jsonl');
 fs.writeFileSync(tp, '');
 const ENTRADA = {
   PreToolUse: { tool_name: 'Read', tool_input: { file_path: '/etc/hostname' }, tool_use_id: 'toolu_verificar' },
+  SessionStart: { source: 'startup' },
   UserPromptSubmit: { prompt: 'verificação da instalação' },
   Stop: { stop_hook_active: false },
 };
@@ -112,7 +115,9 @@ try {
         if (!ENTRADA[ev]) { erros.push(`${ev} ${nome}: evento sem entrada mínima conhecida`); continue; }
         const cmdR = cmd.replace(CAMINHO, naRaiz);
         const ent = { session_id: sid, transcript_path: tp, cwd: tmp, permission_mode: 'default', hook_event_name: ev, ...ENTRADA[ev] };
-        const r = spawnSync('/bin/bash', ['-c', cmdR], { input: JSON.stringify(ent), cwd: tmp, encoding: 'utf8', timeout: 60000 });
+        // o aviso do porta_versao vai para $HOME/.claude/avisos_versao.log: aqui HOME é a pasta temporária (não suja o log real)
+        const env = nome === 'porta_versao.mjs' ? { ...process.env, HOME: tmp } : process.env;
+        const r = spawnSync('/bin/bash', ['-c', cmdR], { input: JSON.stringify(ent), cwd: tmp, encoding: 'utf8', timeout: 60000, env });
         rodados++;
         const nega = decisaoNega(r.stdout || '');
         const liberou = r.status === 0 && !nega;
@@ -126,16 +131,34 @@ try {
         let v;
         try {
           if (!vj) throw new Error('comando sem VERSAO_JSON=');
+          // com raiz falsa, o versao.json (que o instalador grava) tem de estar DENTRO dela: nunca cair no do sistema
+          if (R && !vj.startsWith(R + '/')) throw new Error('versao.json ausente na raiz: ' + vj);
           v = conferirVersaoJson(vj, R + scripts[0]);
         } catch (e) { erros.push(`${ev} ${nome}: ${e.message}`); continue; }
+        if (ev !== 'SessionStart') {
+          if (!liberou) { erros.push(`${ev} ${nome}: com a árvore do Superpowers batendo, não liberou (${resumo})`); continue; }
+          // contraprova (gancho VIVO, não verde vazio): o mesmo comando com uma cópia do versao.json de árvore errada
+          // tem de negar pela árvore do Superpowers
+          const vjErrado = path.join(tmp, 'versao_arvore_errada.json');
+          const vErrado = JSON.parse(fs.readFileSync(vj, 'utf8'));
+          vErrado.superpowers.arvore_sha256 = '0'.repeat(64);
+          fs.writeFileSync(vjErrado, JSON.stringify(vErrado));
+          const cmdErrado = cmdR.split(vj).join(vjErrado);
+          const r2 = spawnSync('/bin/bash', ['-c', cmdErrado], { input: JSON.stringify(ent), cwd: tmp, encoding: 'utf8', timeout: 60000, env });
+          const err2 = String(r2.stderr || '').trim();
+          if (r2.status === 2 && err2.startsWith('VERSAO: superpowers diverge do fixado ')) {
+            linhas.push(`gancho ${ev} ${nome}: versao.json bate; árvore do Superpowers bate, liberou; com a árvore errada, negou`);
+          } else erros.push(`${ev} ${nome}: com a árvore do Superpowers errada no versao.json devia negar (rc=${r2.status}; stderr: ${err2.slice(0, 200)})`);
+          continue;
+        }
         if (claudeAcima(v.claude.exe)) {
           if (liberou) linhas.push(`gancho ${ev} ${nome}: versao.json bate; liberou (Claude fixado acima)`);
           else erros.push(`${ev} ${nome}: com o Claude fixado acima, não liberou (${resumo})`);
           continue;
         }
-        const esperado = `VERSAO: claude em execução não é o fixado ${v.claude.versao} (${v.claude.exe}); nada roda até a versão ser trocada pelo protocolo`;
-        if (r.status === 2 && String(r.stderr).trim() === esperado) linhas.push(`gancho ${ev} ${nome}: versao.json bate; sem Claude fixado acima, negou só por isso`);
-        else erros.push(`${ev} ${nome}: sem Claude fixado acima devia negar só por isso (${resumo})`);
+        const esperado = `AVISO VERSAO: claude em execução não é o fixado ${v.claude.versao} (${v.claude.exe}); a trava das skills segue valendo`;
+        if (liberou && String(r.stderr).trim() === esperado) linhas.push(`gancho ${ev} ${nome}: versao.json bate; sem Claude fixado acima, só avisou`);
+        else erros.push(`${ev} ${nome}: sem Claude fixado acima devia só avisar (${resumo})`);
       }
     }
   }

@@ -28,15 +28,16 @@
             "onFailure": "block"
           }
         ]
-      },
+      }
+    ],
+    "SessionStart": [
       {
-        "matcher": "*",
+        "matcher": "startup",
         "hooks": [
           {
             "type": "command",
             "command": "VERSAO_JSON=/etc/claude-code/versao.json /usr/bin/timeout -s KILL 20 /usr/bin/node /etc/claude-code/porta_versao.mjs || exit 2",
-            "timeout": 30,
-            "onFailure": "block"
+            "timeout": 30
           }
         ]
       }

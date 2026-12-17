@@ -358,7 +358,7 @@ sabota_desp "A2 despacho: pino aceita binário com outro sha256" "sha256(fs.read
 sabota_desp "A2 despacho: pino gravável por grupo/outros aceito" "st.uid === 0 && (st.mode & 0o022) === 0" "s#st.uid === 0 && (st.mode & 0o022) === 0#st.uid === 0#"
 sabota_desp "A2 despacho: pino de outro dono aceito" "if (st.isFile() && st.uid === 0 && " "s#if (st.isFile() && st.uid === 0 && #if (st.isFile() \&\& #"
 sabota_desp "A2 despacho: pino link simbólico aceito" "const st = fs.lstatSync(caminho);" "s#const st = fs.lstatSync(caminho);#const st = fs.statSync(caminho);#"
-sabota_desp "A2 despacho: qualquer ancestral vale como claude" "if (exe === pino.exe && st) return" "s#if (exe === pino.exe && st) return#if (st) return#"
+sabota_desp "A2 despacho: qualquer ancestral vale como claude" "if (exe !== null && st && (exe === pino.exe || (pino.ccd_dir && path.dirname(exe) === pino.ccd_dir))) return" "s#if (exe !== null \&\& st \&\& (exe === pino.exe || (pino.ccd_dir \&\& path.dirname(exe) === pino.ccd_dir))) return#if (exe !== null \&\& st) return#"
 sabota_desp "A2 despacho: gravar aceita tool_use_id malformado" "if (typeof id !== 'string' || !RE_ID.test(id)) return erro(" "s#if (typeof id !== 'string' || !RE_ID.test(id)) return erro(#if (typeof id !== 'string') return erro(#"
 sabota_desp "A2 despacho: gravar aceita ferramenta fora do despacho" "!FERRAMENTAS_DESPACHO.has(nome)) return erro(" "s#!FERRAMENTAS_DESPACHO.has(nome)) return erro(#false) return erro(#"
 sabota_desp "A2 despacho: gravar regrava id já usado" "if (fs.existsSync(p.usados + '/' + id + '.json')) return erro(" "s#if (fs.existsSync(p.usados + '/' + id + '.json')) return erro(#if (false) return erro(#"
@@ -375,7 +375,7 @@ sabota_desp "A2 despacho: despacho que é link simbólico é lido" "| fs.constan
 sabota_desp "A2 despacho: despacho de outro dono/modo é lido" "if (!st.isFile() || st.uid !== 0 || (st.mode & 0o777) !== 0o600) return null;" "s#if (!st.isFile() || st.uid !== 0 || (st.mode & 0o777) !== 0o600) return null;#if (!st.isFile()) return null;#"
 sabota_desp "A2 despacho: pasta de despachos fora de root 0700 aceita" "if (!st.isDirectory() || st.uid !== 0 || (st.mode & 0o777) !== 0o700) throw" "s#if (!st.isDirectory() || st.uid !== 0 || (st.mode & 0o777) !== 0o700) throw#if (false) throw#"
 sabota_desp "A2 despacho: hash ignora o tool_name" "sha256(toolName + '\n' + canonico(input))" "s#sha256(toolName + #sha256(#"
-sabota_desp "A2 despacho: ancestral achado pelo comm (forjável)" "if (exe === pino.exe && st) return" "s#if (exe === pino.exe && st) return#if ((exe === pino.exe || fs.readFileSync('/proc/' + p + '/comm', 'utf8').trim() === 'claude') \&\& st) return#"
+sabota_desp "A2 despacho: ancestral achado pelo comm (forjável)" "if (exe !== null && st && (exe === pino.exe || (pino.ccd_dir && path.dirname(exe) === pino.ccd_dir))) return" "s#(exe === pino.exe || (pino.ccd_dir#(exe === pino.exe || fs.readFileSync('/proc/' + p + '/comm', 'utf8').trim() === 'claude' || (pino.ccd_dir#"
 sabota_desp "A2 despacho: pino ausente vira o node atual" "} catch (e) { pino = null; }" "s#} catch (e) { pino = null; }#} catch (e) { pino = Object.freeze({ exe: fs.realpathSync(process.execPath), sha256: '' }); }#"
 sabota_desp "A2 despacho: consumir não atômico (copia e apaga)" "try { fs.renameSync(arq, p.usados + '/' + id + '.json'); }" "s#try { fs.renameSync(arq, p.usados + '/' + id + '.json'); }#try { fs.copyFileSync(arq, p.usados + '/' + id + '.json'); try { fs.unlinkSync(arq); } catch (e2) {} }#"
 

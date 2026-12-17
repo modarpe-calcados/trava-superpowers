@@ -1506,6 +1506,41 @@ async function provaEscaladaDiscordo() {
   } finally { if (p) p.fechar(); }
 }
 
+// A3.6: em produção (sem a marca de modo de teste) os pareceres ficam em /srv/balcao-pareceres/<nome da config>, isto
+// é, o --projeto, e não o nome da pasta do repo. Sobe tools/balcao.js SEM marca pela clienteMcpProducao e, dentro do
+// namespace dela, monta uma pasta da suíte em /srv/balcao-pareceres: nada se lê nem se grava nos pareceres reais.
+// O --projeto difere de propósito do nome da pasta do repo. Gatilho: avisar_coordenador (exige despacho, não exige
+// config válida nem cópia) grava <PARECERES>/avisos.jsonl.
+async function provaPareceresProducao() {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-a36-')); fs.chmodSync(base, 0o755);
+  const r = path.join(base, 'repo-a36'); fs.mkdirSync(r, { mode: 0o755 });
+  execFileSync('git', ['-C', r, 'init', '-q'], { env: { ...process.env, ...ENV_GIT_TESTE } });
+  const parSrv = path.join(base, 'srv-pareceres'); fs.mkdirSync(parSrv, { mode: 0o755 });
+  const nome = 'a36-' + crypto.randomBytes(4).toString('hex');
+  let cli = null;
+  try {
+    const servidor = path.join(path.dirname(instalarServidor(r, false)), 'balcao.js');
+    confere('A3.6 (produção): a cópia sobe sem a marca de modo de teste', !fs.existsSync(path.join(r, 'tools', 'balcao.modo-teste.json')));
+    if (!fs.existsSync('/srv/balcao-pareceres')) fs.mkdirSync('/srv/balcao-pareceres', { recursive: true, mode: 0o755 });
+    cli = clienteMcpProducao('sh', ['-c', 'mount --bind "$1" /srv/balcao-pareceres && shift && exec "$@"',
+      'sh', parSrv, process.execPath, servidor, '--projeto', nome], { cwd: r, env: { PATH: process.env.PATH, HOME: '/root' } });
+    await cli.chamar('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'teste', version: '1' } });
+    const x = await cli.ferramenta('avisar_coordenador', { texto: 'aviso da prova A3.6' });
+    confere('A3.6 (produção): avisar_coordenador registra o aviso', !x.erro && /Aviso registrado/.test(x.texto), x.texto);
+    const avisos = path.join(parSrv, nome, 'avisos.jsonl');
+    confere('A3.6 (produção): o aviso vai para /srv/balcao-pareceres/<nome da config>', fs.existsSync(avisos) &&
+      /aviso da prova A3\.6/.test(fs.readFileSync(avisos, 'utf8')), fs.readdirSync(parSrv));
+    confere('A3.6 (produção): nada em /srv/balcao-pareceres/<nome do repo>', fs.readdirSync(parSrv).join(',') === nome, fs.readdirSync(parSrv));
+    confere('A3.6 (produção): os pareceres reais do host não ganham a pasta do projeto', !fs.existsSync(path.join('/srv/balcao-pareceres', nome)) &&
+      !fs.existsSync(path.join('/srv/balcao-pareceres', path.basename(r))));
+  } catch (e) {
+    falhas++; console.log('FALHA- A3.6 (produção) exceção: ' + e.message);
+  } finally {
+    if (cli) try { cli.proc.kill(); } catch (e) {}
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+}
+
 // AJDR D1 (item 1): o balcão conta as recusas por TESTE (o teste do RED) por projeto + arquivo do RED, desde o
 // último GREEN aceito, em estado root (<pareceres>/depuracao). Item 4 (trava simples): não há formato de causa; com 2+
 // recusas o GREEN só exige a skill systematic-debugging (provaDepuracaoSkill).
@@ -4378,6 +4413,7 @@ async function provaPlanoD() {
     await provaGreenNaoEscreveNoRevisor();
     await provaGreenSemRed();
     await provaProducaoRevisor();
+    await provaPareceresProducao();
     await provaDepuracao();
     await provaDepuracaoSkill();
     await provaSkillDepoisDaRecusa();
