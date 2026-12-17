@@ -413,3 +413,20 @@ test('leitura_livre_fora_dos_segredos', () => {
   }
   assert.ok(liberaFerr(m, 'Read') && !m.permissions.deny.includes('Read'), 'Read fora do allow ou negado inteiro')
 })
+
+// O Claude corta a ferramenta MCP em MCP_TOOL_TIMEOUT (a nuvem define 60000: medido "MCP server "balcao" tool
+// "registrar_plano" timed out after 60s"), mas o balcão espera o revisor até PRAZO_REVISOR_MS e roda testes até
+// TEMPO_MAX_MS. O managed fixa o prazo (env) acima da soma; as constantes são lidas de tools/balcao.js.
+function constanteBalcao(nome) {
+  const src = fs.readFileSync(path.join(AQUI, '..', '..', 'tools', 'balcao.js'), 'utf8')
+  const m = src.match(new RegExp('^const ' + nome + ' = ([0-9 *]+);', 'm'))
+  assert.ok(m, `tools/balcao.js sem a constante ${nome}`)
+  return m[1].split('*').map((x) => Number(x.trim())).reduce((a, b) => a * b, 1)
+}
+test('mcp_prazo_cobre_balcao', () => {
+  const m = carregar()
+  const env = m.env || {}
+  assert.equal(env.MCP_TOOL_TIMEOUT, '2400000', 'env.MCP_TOOL_TIMEOUT tem de ser "2400000" (40 min)')
+  const minimo = constanteBalcao('TEMPO_MAX_MS') + constanteBalcao('PRAZO_REVISOR_MS')
+  assert.ok(Number(env.MCP_TOOL_TIMEOUT) >= minimo, `MCP_TOOL_TIMEOUT ${env.MCP_TOOL_TIMEOUT} < ${minimo} (testes + revisor)`)
+})

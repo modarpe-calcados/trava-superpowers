@@ -149,6 +149,10 @@ sabota ghbalcao:sem_github_com '["github.com", ' '['
 sabota ghbalcao:sem_curinga_github '"*.github.com", ' ''
 sabota ghbalcao:fora_do_sandbox '"allowUnsandboxedCommands": false' '"allowUnsandboxedCommands": true'
 
+# prazo da ferramenta MCP: a nuvem corta em 60 s; o managed tem de cobrir testes + revisor do balcão
+sabota mcpprazo:sem_chave '"MCP_TOOL_TIMEOUT": "2400000"' ''
+sabota mcpprazo:60000 '"MCP_TOOL_TIMEOUT": "2400000"' '"MCP_TOOL_TIMEOUT": "60000"'
+
 echo "mordidas=$mordidas falhas=$falhas"
 if [ -n "${SABOTAR_SO:-}" ]; then  # filtro que não casa nada não prova nada
   [ "$falhas" -eq 0 ] && [ "$mordidas" -gt 0 ] && { echo "SABOTAGENS_PARCIAIS_OK ($mordidas mordidas; filtro: $SABOTAR_SO)"; exit 0; }
