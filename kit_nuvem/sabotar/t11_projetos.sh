@@ -8,6 +8,8 @@ set -u
 KIT=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 total=0; mordidas=0; problemas=0
 EST=kit_nuvem/projetos/estoque.json
+FIC=kit_nuvem/projetos/fichas.json
+PAI=kit_nuvem/projetos/painel.json
 
 nova_copia() {
   COPIA=$(mktemp -d "${TMPDIR:-/tmp}/t11_sabot.XXXXXX") || { echo "ERRO: mktemp"; exit 2; }
@@ -82,6 +84,22 @@ muta estoque_config "codigo com pasta a mais" "$EST" \
 muta estoque_config "comando de teste trocado" "$EST" \
   '"teste": ["node"]' '"teste": ["npm"]'
 
+# ---- fichas.json / painel.json: valores combinados (medidos nos clones reais)
+muta fichas_config "alvo = main" "$FIC" '"alvo": "trava/e2e-fichas"' '"alvo": "main"'
+muta fichas_config "alvo = ramo de outro projeto" "$FIC" '"alvo": "trava/e2e-fichas"' '"alvo": "trava/e2e-painel"'
+muta fichas_config "raiz em outra pasta" "$FIC" '"raiz": "/home/user/worker-fichas-producao"' '"raiz": "/home/user/fichas"'
+muta fichas_config "testes na pasta errada" "$FIC" '"pasta": "test"' '"pasta": "test/vnext"'
+muta fichas_config "padrão pega ajudantes" "$FIC" '"padrao": "*.test.js"' '"padrao": "*.js"'
+muta fichas_config "codigo só vnext" "$FIC" '"codigo": ["src"]' '"codigo": ["src/vnext"]'
+muta fichas_config "comando de teste trocado" "$FIC" '"teste": ["node"]' '"teste": ["npm"]'
+muta_cmd fichas_config "config removida" "rm $FIC"
+muta painel_config "alvo = master" "$PAI" '"alvo": "trava/e2e-painel"' '"alvo": "master"'
+muta painel_config "raiz em outra pasta" "$PAI" '"raiz": "/home/user/worker-painel-vendas"' '"raiz": "/home/user/painel"'
+muta painel_config "padrão só .test.mjs" "$PAI" '"padrao": "*.mjs"' '"padrao": "*.test.mjs"'
+muta painel_config "extensão .mjs a mais" "$PAI" '"extensoes": [".js"]' '"extensoes": [".js", ".mjs"]'
+muta painel_config "comando de teste trocado" "$PAI" '"teste": ["node"]' '"teste": ["npm"]'
+muta_cmd painel_config "config removida" "rm $PAI"
+
 # ---- só configs em projetos/ (sem testes ocultos)
 muta_cmd sem_ocultos "volta a pasta estoque.ocultos/" "mkdir kit_nuvem/projetos/estoque.ocultos"
 muta_cmd sem_ocultos "estoque.ocultos como symlink" "ln -s /tmp kit_nuvem/projetos/estoque.ocultos"
@@ -91,6 +109,10 @@ muta estoque_detectar "repo errado (dono)" "$EST" \
   '"repo": "modarpe-calcados/worker-estoque-calcados"' '"repo": "modarpe/worker-estoque-calcados"'
 muta_cmd estoque_detectar "config com outro nome (estoque some)" \
   "mv $EST kit_nuvem/projetos/worker.json"
+muta fichas_detectar "repo de outro projeto" "$FIC" '"repo": "modarpe-calcados/worker-fichas-producao"' '"repo": "modarpe-calcados/worker-painel-vendas"'
+muta_cmd fichas_detectar "config com outro nome (fichas some)" "mv $FIC kit_nuvem/projetos/producao.json"
+muta painel_detectar "repo errado (dono)" "$PAI" '"repo": "modarpe-calcados/worker-painel-vendas"' '"repo": "modarpe/worker-painel-vendas"'
+muta_cmd painel_detectar "config com outro nome (painel some)" "mv $PAI kit_nuvem/projetos/vendas.json"
 
 # ---- validador comum (PC, nuvem, balcão)
 muta todas_validas "esquema 2" "$EST" '"esquema": 1' '"esquema": 2'

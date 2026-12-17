@@ -1,0 +1,11 @@
+{
+  "repo": "modarpe-calcados/worker-fichas-producao",
+  "esquema": 1,
+  "raiz": "/home/user/worker-fichas-producao",
+  "claude": "/root/.claude",
+  "alvo": "trava/e2e-fichas",
+  "testes": { "pasta": "test", "padrao": "*.test.js" },
+  "codigo": ["src"],
+  "extensoes": [".js"],
+  "teste": ["node"]
+}

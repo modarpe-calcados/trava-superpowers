@@ -1,0 +1,11 @@
+{
+  "repo": "modarpe-calcados/worker-painel-vendas",
+  "esquema": 1,
+  "raiz": "/home/user/worker-painel-vendas",
+  "claude": "/root/.claude",
+  "alvo": "trava/e2e-painel",
+  "testes": { "pasta": "test", "padrao": "*.mjs" },
+  "codigo": ["src"],
+  "extensoes": [".js"],
+  "teste": ["node"]
+}
