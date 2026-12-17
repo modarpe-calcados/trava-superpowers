@@ -5,8 +5,7 @@
 // - registrar_red: grava um teste NOVO em tests/, roda ele mesmo e só aceita se falhar por asserção.
 // - registrar_green: grava código em src/, roda o MESMO teste e só aceita se passar sem o teste mudar.
 // - estado: histórico das fases (o estado é o próprio git; sem arquivo de controle à parte).
-// Posto revisor: se houver testes OCULTOS para o teste do RED (pasta fora do projeto, root 0700),
-// o GREEN só é aceito se passar também neles; rodam como o usuário `juiz` e nada da saída volta ao agente.
+// Posto revisor: o GREEN só é aceito se o MESMO teste do RED passar e o revisor aprovar.
 // Sem dependências externas. Roda como root (iniciado pelo Claude Code); o código do agente roda como "balcao".
 'use strict';
 const { spawnSync, execFileSync } = require('child_process');
@@ -17,13 +16,11 @@ const path = require('path');
 const assert = require('assert');
 const { interpretarResposta, interpretarRespostaPlano } = require('./revisor_resposta');
 const { montarPedido, montarPedidoPlano } = require('./revisor_pedido');
-const regrasRevisor = require('./regras_revisor');
-const mutacao = require('./mutacao');
 const { canonico, DIFF_SRC } = require('./verificar_revisao');
 const despacho = require('./despacho');
 
 // A2 (vínculo sessão → despacho → commit). Pasta de despachos e pino do binário do claude: os de produção, ou os
-// do env só em modoTeste() (como BALCAO_OCULTOS).
+// do env só em modoTeste() (como BALCAO_PARECERES).
 const dirDespachos = () => (modoTeste() && process.env.BALCAO_DESPACHOS) || '/var/lib/balcao-sessoes';
 // A4.1.10: registros e travas de entrega. Espera da trava: 30 s; BALCAO_ESPERA_TRAVA_MS só vale em modo de teste.
 const dirEntregas = () => (modoTeste() && process.env.BALCAO_ENTREGAS) || '/var/lib/balcao-entregas';
@@ -53,25 +50,20 @@ if (require.main === module && process.argv.length === 3 && process.argv[2] === 
 // Contrato: revisor(pedido, { tempoMs }) é síncrono e devolve a resposta bruta do CLI; lançar = indisponível, e
 // responder depois do prazo também (o balcão mede). Prazo de produção: 180 s.
 let REVISOR = null;
-let SEM_REGRAS = false;
-let SEM_COBERTURA = false;
-let SEM_MUTACAO = false;
 const PRAZO_REVISOR_MS = 180000;
 const { MODELO_REVISOR, TOKEN_REVISOR, PROXY_REVISOR, lerToken, semToken, criarRevisorCli, conferirCli, executarAssincrono } = require('./revisor_cli');
 let TEMPO_REVISOR_MS = PRAZO_REVISOR_MS;
-// Passo 9: revisor real = CLI fixo (tools/revisor_cli.js), síncrono, com o prazo como timeout.
+// Passo 9: revisor real = CLI fixo (tools/revisor_cli.js), com o prazo como timeout.
 // Item 4: token do revisor em /etc/balcao/revisor.token, lido a cada chamada e posto só no env do filho do
-// revisor. A suíte injeta o caminho por BALCAO_TOKEN_REVISOR, que só vale em modoTeste() (como BALCAO_OCULTOS).
+// revisor. A suíte injeta o caminho por BALCAO_TOKEN_REVISOR, que só vale em modoTeste() (como BALCAO_PARECERES).
 // Item 5: idem para o proxy (/etc/balcao/revisor.proxy; na suíte, BALCAO_PROXY_REVISOR): só no env do filho do revisor.
-// AJEF 2: executor assíncrono — o CLI roda fora do laço, em paralelo com os ocultos (e é cancelável).
+// AJEF 2: executor assíncrono para o servidor MCP não travar o laço (outras chamadas, prazos) enquanto o revisor roda.
 const revisorReal = criarRevisorCli(executarAssincrono, null, (modoTeste() && process.env.BALCAO_TOKEN_REVISOR) || TOKEN_REVISOR,
   (modoTeste() && process.env.BALCAO_PROXY_REVISOR) || PROXY_REVISOR);
 
 const USUARIO = 'balcao';
-const JUIZ = 'juiz';
-const JUIZ_JS = path.join(__dirname, 'juiz.js');
-const LIMITE_SAIDA = 20000;
-const TEMPO_MAX_MS = 60000;
+// Item 5 (trava simples): único limite do consultar (e dos testes do RED/GREEN) é um prazo largo.
+const TEMPO_MAX_MS = 30 * 60 * 1000;
 // Item 2: a raiz do projeto é a pasta acima de tools/ — onde este arquivo está. Ignora cwd e env (BALCAO_REPO):
 // quem sobe o servidor (ou um .mcp.json de outro repo) não escolhe em qual projeto o balcão grava.
 const RAIZ = path.resolve(__dirname, '..');
@@ -173,7 +165,7 @@ function resolverBinarios(nomes) {
 // Régua nova, item 3: subida que não fica muda. Toda saída por falha na subida diz o motivo no stderr E acrescenta
 // uma linha datada em /var/log/balcao/subida.log (quem chama o MCP costuma engolir o stderr). Sendo root, cria o
 // diretório 0700; o arquivo nasce 0600. Sem conseguir gravar, fica só o stderr. A suíte injeta o diretório por
-// BALCAO_LOG_SUBIDA, que só vale em modoTeste() (como BALCAO_OCULTOS).
+// BALCAO_LOG_SUBIDA, que só vale em modoTeste() (como BALCAO_PARECERES).
 function sairNaSubida(motivo) {
   const linha = String(motivo).replace(/\s*\n\s*/g, ' ');
   process.stderr.write(linha + '\n');
@@ -186,14 +178,14 @@ function sairNaSubida(motivo) {
 }
 let BIN;
 try {
-  BIN = resolverBinarios(['git', 'unshare', 'setpriv', 'runuser', 'bash', 'sh', 'mount', 'awk', 'sort', 'env', 'id', 'useradd', 'flock', 'prlimit']);
+  BIN = resolverBinarios(['git', 'unshare', 'setpriv', 'runuser', 'bash', 'sh', 'mount', 'id', 'useradd', 'flock']);
 } catch (e) {
   sairNaSubida('RECUSADO: binário inseguro: ' + e.message);
 }
 
 // ---------- preparação (idempotente) ----------
 function garantirUsuario() {
-  for (const u of [USUARIO, JUIZ]) {
+  for (const u of [USUARIO]) {
     try { execFileSync(BIN.id, ['-u', u], { stdio: 'ignore' }); }
     catch (e) { execFileSync(BIN.useradd, ['-r', '-M', '-d', '/tmp', '-s', '/usr/sbin/nologin', u], { stdio: 'ignore' }); }
   }
@@ -201,15 +193,13 @@ function garantirUsuario() {
 
 // ---------- utilidades ----------
 const sha256 = txt => crypto.createHash('sha256').update(txt).digest('hex');
-const corta = s => (s.length > LIMITE_SAIDA ? s.slice(0, LIMITE_SAIDA) + '\n[... saída cortada ...]' : s);
 // Item 3: todo git do balcão roda sem hooks e sem fsmonitor: o balcão é root, e .git/hooks ou core.fsmonitor
 // plantados no repositório seriam código arbitrário rodando como root a cada RED/GREEN.
 // AJ4B.4: gc.auto=0 — com cópias commitando juntas, um gc automático no meio disputaria refs/packed-refs.
 const GIT_SEGURO = ['-c', 'gc.auto=0', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
 const git = (...args) => execFileSync(BIN.git, ['-C', raiz(), ...GIT_SEGURO, '-c', 'user.name=balcao', '-c', 'user.email=balcao@local', ...args], { encoding: 'utf8' });
 
-// Pasta de ocultos: /srv/balcao-ocultos/<nome-do-repo> (nome do repo principal, mesmo dentro de um worktree).
-// Item 8: BALCAO_OCULTOS só vale em MODO DE TESTE, isto é, com a marca tools/balcao.modo-teste.json ao lado
+// Item 8: os env de pasta (BALCAO_PARECERES, BALCAO_PROJETOS etc.) só valem em MODO DE TESTE, isto é, com a marca tools/balcao.modo-teste.json ao lado
 // deste arquivo: arquivo comum (não link), dono root, sem escrita para grupo/outros. A suíte cria a marca nas
 // cópias que instala; em produção ela não existe e o env é ignorado (env de servidor MCP não é fronteira confiável).
 function modoTeste() {
@@ -218,22 +208,14 @@ function modoTeste() {
     return st.isFile() && st.uid === 0 && (st.mode & 0o022) === 0;
   } catch (e) { return false; }
 }
-// Garante a pasta de ocultos como root:root 0700 (mesmo se o administrador errou a permissão):
-// nem `balcao` nem `juiz` atravessam a pasta; só o balcão (root) lê e entrega o fonte ao juiz por stdin.
-function fecharOcultos() {
-  if (!OCULTOS) return;
-  try { fs.chownSync(OCULTOS, 0, 0); fs.chmodSync(OCULTOS, 0o700); }
-  catch (e) { if (e.code !== 'ENOENT') throw e; }
-}
-
-// O node que roda o balcão (caminho absoluto) é o mesmo do teste visível e do juiz: nada de PATH fixo de uma
+// O node que roda o balcão (caminho absoluto) é o mesmo do teste visível: nada de PATH fixo de uma
 // máquina (ex.: /opt/node22/bin). Na caixa Docker o node é /usr/bin/node; aqui, /opt/node22/bin/node.
 const PATH_LIMPO = [...new Set([path.dirname(NODE), '/usr/local/bin', '/usr/bin', '/bin'])].join(':');
 
 // A3.2: config do projeto. O servidor sobe com `--projeto <nome>` (argv, posto pelo instalador no .mcp.json);
-// a config é /etc/balcao/projetos/<nome>.json (BALCAO_PROJETOS só em modoTeste(), como BALCAO_OCULTOS).
+// a config é /etc/balcao/projetos/<nome>.json (BALCAO_PROJETOS só em modoTeste(), como BALCAO_PARECERES).
 // O nome é validado aqui (nada de '/', '..' ou fuga da pasta); o conteúdo, só pelo validador da SP
-// (tools/config_projeto.mjs; A5.1: + campo opcional extensoes), rodado A CADA registrar_red/registrar_green: nada de cache.
+// (tools/config_projeto.mjs), rodado A CADA registrar_red/registrar_green: nada de cache.
 const PROJETOS = (modoTeste() && process.env.BALCAO_PROJETOS) || '/etc/balcao/projetos';
 const NOME_PROJETO = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 function nomeProjeto() {
@@ -243,10 +225,9 @@ function nomeProjeto() {
   if (typeof nome !== 'string' || !NOME_PROJETO.test(nome) || nome.includes('..')) return { erro: 'projeto_invalido' };
   return { nome };
 }
-// A3.6: ocultos e pareceres por NOME DA CONFIG (o --projeto), não mais pelo nome do repo. Sem nome válido, null:
+// A3.6: pareceres por NOME DA CONFIG (o --projeto), não mais pelo nome do repo. Sem nome válido, null:
 // nada que grava anda sem config válida (A3.2), e consultar/estado não dependem das pastas.
 const NOME_CONFIG = nomeProjeto().nome || null;
-const OCULTOS = (modoTeste() && process.env.BALCAO_OCULTOS) || (NOME_CONFIG && path.join('/srv/balcao-ocultos', NOME_CONFIG));
 // Devolve null (config válida) ou o token da recusa. Falha fechada: qualquer saída fora do contrato é recusa.
 // A3.4: pastas da última config validada (null = sem config válida). Só motivoConfig escreve.
 let PASTAS = null;
@@ -258,9 +239,7 @@ const cfgPastas = () => doContexto('pastas', PASTAS);
 const cfgAlvo = () => doContexto('alvo', ALVO);
 function pastasDe(cfg) {
   const norm = e => path.posix.normalize(e).split('/').filter(p => p !== '' && p !== '.').join('/');
-  // A5.1: extensoes (já pela lista branca do validador); ausente = só .js, como antes.
   return { testes: norm(cfg.testes.pasta), sufixo: cfg.testes.padrao.slice(1), codigo: cfg.codigo.map(norm), opcoes: cfg.teste.slice(1),
-    extensoes: cfg.extensoes || ['.js'], ocultos: cfg.ocultos || { modo: 'funcao' }, // A5.4: ausente = funcao
     livres: Array.isArray(cfg.livres) ? cfg.livres.slice() : null, // LIVRES: ausente = nenhum livre (comportamento de antes)
     // AJPLANO (D): só exige_plano === false desliga a porta do RED; plano_mestre é lido da branch alvo (BASE).
     exigePlano: cfg.exige_plano !== false, planoMestre: cfg.plano_mestre || null };
@@ -308,24 +287,50 @@ function motivoConfig() {
 }
 
 // AJ4B.4: assíncrono — o servidor atende outras chamadas enquanto este teste roda.
-async function comoBalcao(comando, cobertura) {
+// Config global do git para o usuário balcao: safe.directory = RAIZ e RAIZ/.git, num arquivo do root (0644, pasta 0755).
+// Por arquivo (GIT_CONFIG_GLOBAL) e não só por GIT_CONFIG_COUNT: o transporte local do `git clone` ignora a variável
+// e recusava com "dubious ownership" (achado da prova real na estoque-piloto). Também deixa de valer um ~/.gitconfig
+// que o código do agente plantasse em /tmp (HOME do balcao).
+const configGitBalcao = new Map();
+function arquivoConfigGit(r) {
+  if (!configGitBalcao.has(r)) {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-git-'));
+    fs.chmodSync(d, 0o755);
+    const f = path.join(d, 'gitconfig');
+    fs.writeFileSync(f, '[safe]\n\tdirectory = ' + r + '\n\tdirectory = ' + r + '/.git\n', { mode: 0o644 });
+    fs.chmodSync(f, 0o644);
+    configGitBalcao.set(r, f);
+  }
+  return configGitBalcao.get(r);
+}
+// Brecha (3), revisão de 16/12: arquivos que mudam como o node resolve e carrega módulos. Na raiz, fora do git
+// (não rastreado, ignorado ou modificado), o agente os criou à mão: rodar teste com eles seria resultado forjado.
+// RED/GREEN rodam na cópia do ajudante (clone do git, que o agente não grava); o que importa é a RAIZ (consultar, juntar).
+const ARQ_EXECUCAO = ['package.json', 'package-lock.json', '.npmrc', 'node_modules'];
+function execucaoForaDoGit() {
+  if (!fs.existsSync(path.join(raiz(), '.git'))) return ''; // cópia fresca extraída do HEAD: tudo veio do git
+  const s = git('status', '--porcelain', '--ignored', '--untracked-files=all', '--', ...ARQ_EXECUCAO).trim();
+  return s ? [...new Set(s.split('\n').map(l => l.slice(3).split('/')[0]))].join(', ') : '';
+}
+function exigeExecucaoLimpa() {
+  const fora = execucaoForaDoGit();
+  if (fora) throw new (require('./entregar').Recusa)('execucao_fora_do_git', fora + ' na raiz fora do git (criado ou mudado à mão) muda como o teste roda. ' +
+    'Tire-o e chame de novo. Nada gravado.');
+}
+async function comoBalcao(comando) {
+  exigeExecucaoLimpa();
   // Ambiente limpo: nenhuma variável do processo pai (segredos) passa adiante.
   // safe.directory=RAIZ: o repo é do root e quem roda é o balcao; sem isto o git recusa ("dubious ownership").
   // Só libera a LEITURA: a escrita continua barrada pelas permissões do sistema de arquivos.
-  const env = { PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8',
+  const env = { PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8', GIT_CONFIG_GLOBAL: arquivoConfigGit(raiz()),
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: raiz() };
-  // Cobertura (r6): o V8 grava em <cobertura>/coverage-<pid>-*.json. O pid do processo do teste chega pelo fd 3:
-  // o bash escreve o próprio $$, fecha o fd e faz exec (mesmo pid); o código do agente não alcança esse fd.
-  if (cobertura) { env.NODE_V8_COVERAGE = cobertura; comando = 'echo $$ >&3; exec 3>&-; exec ' + comando; }
-  // Sem rede: namespace de rede próprio (só `lo`, sem DNS, sem o proxy do host). Nada sai do consultar.
   // Sem órfãos (AJ6): o unshare morre com o servidor (PDEATHSIG) e, com --kill-child, leva o namespace de pid
   // inteiro — o teste e tudo que ele disparou. SIGKILL no timeout: o unshare --fork ignora SIGTERM.
   // AJ4B.4: assíncrono — o servidor atende outras chamadas enquanto este teste roda.
-  const r = await executarAssincrono(BIN.setpriv, ['--pdeathsig', 'KILL', '--', BIN.unshare, '--net', '--pid', '--fork', '--kill-child', '--', BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comando],
-    { cwd: raiz(), env, encoding: 'utf8', timeout: TEMPO_MAX_MS, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024, ...(cobertura ? { fd3: 'pipe' } : {}) });
+  const r = await executarAssincrono(BIN.setpriv, ['--pdeathsig', 'KILL', '--', BIN.unshare, '--pid', '--fork', '--kill-child', '--', BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comando],
+    { cwd: raiz(), env, encoding: 'utf8', timeout: TEMPO_MAX_MS, killSignal: 'SIGKILL' });
   const saida = (r.stdout || '') + (r.stderr || '');
-  const pid = cobertura ? String(r.fd3 || '').trim() : null;
-  return { codigo: r.status === null ? 124 : r.status, saida: r.error ? saida + '\n' + r.error.message : saida, pid };
+  return { codigo: r.status === null ? 124 : r.status, saida: r.error ? saida + '\n' + r.error.message : saida };
 }
 
 function caminhoSeguro(arquivo, pasta, sufixo) {
@@ -336,60 +341,25 @@ function caminhoSeguro(arquivo, pasta, sufixo) {
   return normal;
 }
 // A3.4: teste só em testes.pasta com o sufixo do padrão; código em qualquer pasta de config.codigo,
-// A5.1: com uma das extensões da config (config.extensoes; ausente = .js).
+// Item 6 (trava simples): qualquer extensão.
 const testeSeguro = arquivo => cfgPastas() && caminhoSeguro(arquivo, cfgPastas().testes, cfgPastas().sufixo);
-const codigoSeguro = arquivo => cfgPastas() && cfgPastas().codigo.flatMap(c => cfgPastas().extensoes.map(e => caminhoSeguro(arquivo, c, e))).find(Boolean) || null;
+const codigoSeguro = arquivo => cfgPastas() && cfgPastas().codigo.map(c => caminhoSeguro(arquivo, c, '')).find(Boolean) || null;
 const pastasGravaveis = () => [cfgPastas().testes, ...cfgPastas().codigo];
 
 // RED pendente = o último commit é um RED. Formato: "RED: <teste> sha256=<hash>"
-// Contador por RED (desenho §5; reaproveita o limite do F4, agora fora do git): no máximo LIMITE_TENTATIVAS
-// GREEN recusados por RED, contando QUALQUER recusa depois que o código do agente rodou (teste visível, ocultos,
-// revisor, exceção). "Revisor indisponível" não entra nessa conta, mas tem teto próprio (LIMITE_INDISPONIVEL).
-// No teto o RED fica ESGOTADO: nem GREEN nem RED novo até o humano liberar (como root: apagar o arquivo do contador
-// desse RED, que volta a ter as tentativas, ou descartar o RED do histórico).
-// O contador mora em <PARECERES>/tentativas/<red_commit>, JSON {"codigo":N,"indisponivel":M}; PARECERES é
-// /srv/balcao-pareceres/<repo> (root, 0700). Nada vai para o git: o HEAD fica no RED até o GREEN.
-// Contador ilegível (corrompido, adulterado) e commits "TENTATIVA" do contador antigo do F4 em cima do RED
-// (repositório legado) falham FECHADO: o RED conta como ESGOTADO.
-const LIMITE_TENTATIVAS = 3;
-const LIMITE_INDISPONIVEL = 5;
 const PARECERES = (modoTeste() && process.env.BALCAO_PARECERES) || (NOME_CONFIG && path.join('/srv/balcao-pareceres', NOME_CONFIG));
-const TENTATIVAS = PARECERES && path.join(PARECERES, 'tentativas');
 function garantirPareceres() {
   if (!PARECERES) throw new Error('sem config: sem pasta de pareceres');
-  fs.mkdirSync(TENTATIVAS, { recursive: true, mode: 0o700 });
-  for (const d of [PARECERES, TENTATIVAS]) { fs.chownSync(d, 0, 0); fs.chmodSync(d, 0o700); }
+  fs.mkdirSync(PARECERES, { recursive: true, mode: 0o700 });
+  fs.chownSync(PARECERES, 0, 0); fs.chmodSync(PARECERES, 0o700);
 }
-// null = ilegível (falha fechada). Arquivo ausente = nenhuma tentativa ainda.
-function lerContador(red) {
-  if (!TENTATIVAS) return null;
-  let texto;
-  try { texto = fs.readFileSync(path.join(TENTATIVAS, red), 'utf8'); }
-  catch (e) { return e.code === 'ENOENT' ? { codigo: 0, indisponivel: 0 } : null; }
-  const n = v => Number.isSafeInteger(v) && v >= 0;
-  try {
-    const c = JSON.parse(texto);
-    if (c && typeof c === 'object' && !Array.isArray(c) && Object.keys(c).sort().join(',') === 'codigo,indisponivel' &&
-      n(c.codigo) && n(c.indisponivel)) return { codigo: c.codigo, indisponivel: c.indisponivel };
-  } catch (e) {}
-  return null;
-}
-// RED pendente = o último commit é um RED ("RED: <teste> sha256=<hash>"); commits TENTATIVA legados acima dele
-// não o escondem (mas o esgotam).
+// RED pendente = o último commit é um RED ("RED: <teste> sha256=<hash>").
 function redPendente() {
-  let linhas;
-  try { linhas = git('log', '--format=%H %s', '-10').split('\n').filter(Boolean); } catch (e) { return null; }
-  let legado = 0;
-  for (const linha of linhas) {
-    const i = linha.indexOf(' '), red = linha.slice(0, i), assunto = linha.slice(i + 1);
-    if (/^TENTATIVA: \S+ n=\d+$/.test(assunto)) { legado++; continue; }
-    const m = /^RED: (\S+) sha256=([0-9a-f]{64})$/.exec(assunto);
-    if (!m) return null;
-    const c = lerContador(red);
-    const esgotado = legado > 0 || !c || c.codigo >= LIMITE_TENTATIVAS || c.indisponivel >= LIMITE_INDISPONIVEL;
-    return { teste: m[1], hash: m[2], red, codigo: c ? c.codigo : '?', indisponivel: c ? c.indisponivel : '?', esgotado };
-  }
-  return null;
+  let linha;
+  try { linha = git('log', '--format=%H %s', '-1').trim(); } catch (e) { return null; }
+  const i = linha.indexOf(' ');
+  const m = /^RED: (\S+) sha256=([0-9a-f]{64})$/.exec(linha.slice(i + 1));
+  return m ? { teste: m[1], hash: m[2], red: linha.slice(0, i) } : null;
 }
 
 // Item 5: devolve src/ e tests/ ao HEAD (índice e disco): desfaz modificados e apagados, tira do índice e
@@ -412,36 +382,23 @@ function garantirLimpo() {
   process.stderr.write('balcão: pastas da config (' + pastasGravaveis().join(', ') + ') estavam fora do HEAD; restauradas.\n');
 }
 
-// tipo: 'codigo' (recusa depois que o código rodou) ou 'indisponivel' (o revisor não respondeu).
-// Grava atômico (arquivo temporário + rename) na pasta root 0700.
-function registrarTentativa(pend, tipo) {
-  const atual = lerContador(pend.red) || { codigo: LIMITE_TENTATIVAS, indisponivel: LIMITE_INDISPONIVEL };
-  atual[tipo]++;
-  garantirPareceres();
-  const destino = path.join(TENTATIVAS, pend.red), tmp = destino + '.' + process.pid + '.' + crypto.randomBytes(8).toString('hex') + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(atual) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, destino);
-}
-
 // Régua nova, item 6: a causa do "revisor indisponível" não fica muda. Vai para <PARECERES>/indisponivel.log
 // (root 0600, na pasta 0700, uma linha JSON por evento: data ISO, red_commit, causa), sem o token (semToken ANTES
 // do corte em 200, para não sobrar pedaço dele). O agente continua só com a frase fixa; o contador não muda de
 // formato. Falha ao ler o token ou ao gravar o log não muda o veredito.
-// AJDR D1 (item 1): recusas por TESTE (visível, ocultos, congeladas, limite da jaula) contadas por projeto + arquivo
+// AJDR D1 (item 1): recusas por TESTE (o teste visível do RED) contadas por projeto + arquivo
 // do RED desde o último GREEN aceito, em <pareceres>/depuracao (root, 0700; o agente não alcança). Não zera por RED
-// novo nem pela liberação do humano (o contador de tentativas é por commit do RED; este é por arquivo). Guarda a
-// saída da última recusa, exatamente como o agente a recebeu: a evidência do item 2 tem de citá-la.
-const MIN_RECUSAS_CAUSA = 2, MIN_EVIDENCIA = 20;
+// novo. Com 2+ recusas o GREEN exige a skill systematic-debugging (AJDR D2); não há formato de causa.
+const MIN_RECUSAS_SKILL = 2;
 function arqDepuracao(teste) { return path.join(PARECERES, 'depuracao', sha256(teste) + '.json'); }
 function lerDepuracao(teste) {
   let s;
-  try { s = fs.readFileSync(arqDepuracao(teste), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return { arquivo: teste, recusas: 0, ultima_saida: null }; throw e; }
+  try { s = fs.readFileSync(arqDepuracao(teste), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return { arquivo: teste, recusas: 0 }; throw e; }
   const d = JSON.parse(s);
-  if (!d || d.arquivo !== teste || !Number.isInteger(d.recusas) || d.recusas < 0 || (d.ultima_saida !== null && typeof d.ultima_saida !== 'string')) throw new Error('estado de depuração inválido');
+  if (!d || d.arquivo !== teste || !Number.isInteger(d.recusas) || d.recusas < 0) throw new Error('estado de depuração inválido');
   return d;
 }
-// REV-M2/M3: modo de teste simula falha de gravação (tools/balcao.teste-falha-<x>), como o teste-jaula-quebrada;
-// só vale com a marca de modoTeste().
+// REV-M2/M3 e GREEN atômico: modo de teste simula falha de gravação (tools/balcao.teste-falha-<x>); só vale com a marca de modoTeste().
 function falhaSimulada(x) {
   if (modoTeste() && fs.existsSync(path.join(__dirname, 'balcao.teste-falha-' + x))) throw new Error('falha de gravação simulada (' + x + ')');
 }
@@ -453,32 +410,20 @@ function gravarDepuracao(d) {
   fs.writeFileSync(tmp, JSON.stringify(d) + '\n', { mode: 0o600 }); fs.chownSync(tmp, 0, 0); fs.chmodSync(tmp, 0o600);
   fs.renameSync(tmp, destino);
 }
-// Conta a recusa ANTES de o texto ir ao agente. Estado ilegível recomeça desta recusa (só falta na direção de pedir causa cedo).
-function registrarRecusaTeste(pend, saida, marco) {
-  let d; try { d = lerDepuracao(pend.teste); } catch (e) { d = { arquivo: pend.teste, recusas: 0, ultima_saida: null }; }
-  gravarDepuracao({ arquivo: pend.teste, recusas: d.recusas + 1, ultima_saida: saida, marco: marco || null });
+// Conta a recusa ANTES de o texto ir ao agente. Estado ilegível recomeça desta recusa (só falta na direção de pedir a skill cedo).
+function registrarRecusaTeste(pend, marco) {
+  let d; try { d = lerDepuracao(pend.teste); } catch (e) { d = { arquivo: pend.teste, recusas: 0 }; }
+  gravarDepuracao({ arquivo: pend.teste, recusas: d.recusas + 1, marco: marco || null });
 }
-// Item 2: com 2+ recusas seguidas, o GREEN traz causa = { hipotese, evidencia }; a evidência cita literalmente
-// >= 20 caracteres da saída da última recusa. Devolve { motivo } (recusa) ou { causa } (null se não exigida).
-function conferirCausa(pend, causa) {
+// Com 2+ recusas seguidas por teste, devolve { exige: true, marco } (o marco da última recusa, REV-M1).
+function depuracaoExigida(pend) {
   const d = lerDepuracao(pend.teste);
-  if (d.recusas < MIN_RECUSAS_CAUSA) return { causa: null };
-  const marco = d.marco || null;
-  const ultimas = d.recusas + ' recusas seguidas por teste em ' + pend.teste;
-  if (!causa || typeof causa !== 'object' || typeof causa.hipotese !== 'string' || !causa.hipotese.trim() || (d.ultima_saida !== null && typeof causa.evidencia !== 'string')) {
-    return { motivo: 'causa ausente — ' + ultimas + ': informe causa = { hipotese, evidencia } (hipotese: o que você acha que está errado; evidencia: trecho LITERAL, de ' + MIN_EVIDENCIA + '+ caracteres, da saída da última recusa).' };
-  }
-  // REV-I2: a última recusa não trouxe saída de teste (ocultos/congeladas/limite): basta a hipótese.
-  if (d.ultima_saida === null) return { causa: { hipotese: causa.hipotese, evidencia: '' }, marco };
-  if (causa.evidencia.trim().length < MIN_EVIDENCIA || !d.ultima_saida.includes(causa.evidencia)) {
-    return { motivo: 'causa sem evidência — a evidencia tem de ser um trecho literal, de ' + MIN_EVIDENCIA + '+ caracteres, da saída da ÚLTIMA recusa (' + ultimas + ').' };
-  }
-  return { causa: { hipotese: causa.hipotese, evidencia: causa.evidencia }, marco };
+  return d.recusas < MIN_RECUSAS_SKILL ? { exige: false } : { exige: true, marco: d.marco || null };
 }
-// AJDR D2 (item 4): com 2+ recusas (quando o GREEN exige causa), a Skill superpowers:systematic-debugging tem de
+// AJDR D2 (item 4): com 2+ recusas seguidas, a Skill superpowers:systematic-debugging tem de
 // aparecer no transcript do chamador — transcript_path do despacho (gravado pela porta como root a partir do hook,
 // não dos argumentos do agente). Vale só um uso da ferramenta Skill com essa skill cujo tool_result não deu erro;
-// o nome em texto ou dentro de um comando não vale. Só se lê o transcript quando a causa é exigida.
+// o nome em texto ou dentro de um comando não vale. Só se lê o transcript quando a skill é exigida.
 const SKILL_DEPURACAO = 'superpowers:systematic-debugging';
 // AJDR R4 (item 8): mesma conferência, para o GREEN depois de uma recusa do revisor.
 const SKILL_REVISAO = 'superpowers:receiving-code-review';
@@ -510,7 +455,7 @@ function skillNoTranscript(transcript, skill, marco) {
   }
   return false;
 }
-function zerarDepuracao(teste) { gravarDepuracao({ arquivo: teste, recusas: 0, ultima_saida: null }); }
+function zerarDepuracao(teste) { gravarDepuracao({ arquivo: teste, recusas: 0 }); }
 
 function registrarIndisponivel(pend, causa) {
   try {
@@ -574,7 +519,7 @@ function gravarRevisao(pend, pontos, copias, extra) {
 }
 function apagarRevisao(teste) { fs.rmSync(arqRevisao(teste), { force: true }); }
 // REV-M3: a pendência de revisão que não gravou não some: um marcador root 0600 na raiz dos pareceres (fora da pasta
-// que falhou) barra o GREEN seguinte no arquivo ("pendência de revisão ilegível", não conta tentativa) até o humano
+// que falhou) barra o GREEN seguinte no arquivo ("pendência de revisão ilegível") até o humano
 // apagá-lo. Sem conseguir nem o marcador, fica o log.
 const arqRevisaoNaoGravada = teste => path.join(PARECERES, 'revisao-nao-gravada-' + sha256(teste));
 function marcarRevisaoNaoGravada(pend) {
@@ -632,471 +577,45 @@ function faltaModuloEmSrc(saida) {
     const e = /Error \[ERR_MODULE_NOT_FOUND\]: Cannot find module '(\/[^'\n]+)' imported from /.exec(saida);
     if (!e) return false;
     const alvo = path.normalize(e[1]);
-    return dentroDoCodigo(alvo) && cfgPastas().extensoes.includes(path.extname(alvo));
+    return dentroDoCodigo(alvo);
   }
   if (!/code: 'MODULE_NOT_FOUND'/.test(saida)) return false;
   const m = /Cannot find module '([^'\n]+)'\nRequire stack:\n- ([^\n]+)/.exec(saida);
   if (!m || !/^(\.\.?)?\//.test(m[1])) return false;
   const alvo = path.resolve(path.dirname(m[2]), m[1]);
-  const ext = path.extname(alvo);
-  return dentroDoCodigo(alvo) && (ext === '' || ext === '.js');
-}
-
-// Ocultos do teste visível: tests/a/triplo.test.js ↔ <OCULTOS>/a/triplo.oculto*.json (só arquivos comuns).
-// Qualquer outro arquivo com o prefixo (ex.: o formato antigo .oculto.test.js) também entra e falha: falha fechada.
-function ocultosDe(teste) {
-  const rel = path.relative(cfgPastas().testes, teste);
-  const pasta = path.join(OCULTOS, path.dirname(rel));
-  const prefixo = path.basename(rel, cfgPastas().sufixo) + '.oculto';
-  let nomes = [];
-  try { nomes = fs.readdirSync(pasta); } catch (e) { return []; }
-  return nomes.filter(n => n.startsWith(prefixo) && fs.lstatSync(path.join(pasta, n)).isFile())
-    .sort().map(n => path.join(pasta, n));
-}
-
-// <OCULTOS>/permissoes.json (exceções do §3a, escritas pelo humano) não é gabarito: as varreduras o pulam.
-const PERMISSOES = () => path.join(OCULTOS, 'permissoes.json');
-// Item 8: FALHA FECHADA. Qualquer .json (arquivo comum, em qualquer subpasta) que lerOculto rejeite torna o gabarito
-// inteiro suspeito: um oculto que se perdeu em silêncio deixaria passar código errado. Devolve true se há algum.
-function haOcultoInvalido() {
-  let invalido = false;
-  const varre = pasta => {
-    let nomes = [];
-    try { nomes = fs.readdirSync(pasta); } catch (e) { return; }
-    for (const n of nomes) {
-      const abs = path.join(pasta, n);
-      let st;
-      try { st = fs.lstatSync(abs); } catch (e) { continue; }
-      if (st.isDirectory()) varre(abs);
-      else if (st.isFile() && n.endsWith('.json') && abs !== PERMISSOES() && !lerOculto(abs)) invalido = true;
-    }
-  };
-  varre(OCULTOS);
-  return invalido;
-}
-
-// F2: o gabarito é amarrado ao MÓDULO. Todo oculto válido (em qualquer subpasta) cujo "modulo" seja um dos
-// arquivos gravados pelo GREEN entra, qualquer que seja o nome do teste do RED. Links simbólicos são ignorados.
-function ocultosDosModulos(modulos) {
-  const achados = [];
-  const varre = pasta => {
-    let nomes = [];
-    try { nomes = fs.readdirSync(pasta); } catch (e) { return; }
-    for (const n of nomes.sort()) {
-      const abs = path.join(pasta, n);
-      let st;
-      try { st = fs.lstatSync(abs); } catch (e) { continue; }
-      if (st.isDirectory()) varre(abs);
-      else if (st.isFile() && n.endsWith('.json') && abs !== PERMISSOES()) {
-        const o = lerOculto(abs);
-        if (o && modulos.includes(codigoSeguro(o.modulo))) achados.push(abs);
-      }
-    }
-  };
-  varre(OCULTOS);
-  return achados;
-}
-
-// Jaula do juiz: o código do agente recebe os args do oculto e poderia gravá-los em /tmp, /dev/shm etc. para o
-// agente ler depois pelo consultar. Então o juiz roda
-// num namespace de montagem próprio com TODAS as montagens remontadas só leitura (nada persiste), sem rede
-// (--net) e sem ver outros processos (--pid). Se alguma montagem não ficar só leitura, aborta (código 97) e
-// o oculto conta como falho — falha fechada.
-// Base comum das jaulas (ocultos e modo congelado): montagens privadas e tudo remontado só-leitura.
-const JAULA_BASE = BIN.mount + ' --make-rprivate / || exit 97\n' +
-  'for m in $(' + BIN.awk + ' \'{print $5}\' /proc/self/mountinfo | ' + BIN.sort + ' -u); do ' + BIN.mount + ' -o remount,bind,ro "$m" 2>/dev/null || exit 97; done\n';
-const JAULA_SH = JAULA_BASE +
-  // F3: o sh exporta PWD; o juiz recebe só HOME, LANG e PATH. Sem `exec`: o sh (root, PID 1 da jaula) devolve
-  // 128+sinal quando o juiz morre por sinal — o `unshare --fork` (util-linux 2.39) troca morte por SIGKILL
-  // (limite de CPU) por "sigprocmask unblock failed", código 1, e o limite ficaria indistinguível de exceção.
-  BIN.env + ' -u PWD "$@"\n';
-// Limites do juiz (prlimit DEPOIS do setpriv: já como `juiz`, que não sobe limite rígido). Medido: o node 22 não
-// sobe com AS ≤ 700 MiB; 2 GiB sobra para ocultos normais e corta pedido de 4–16 GB. CPU soft = hard: o node
-// ignora SIGXCPU, quem corta é o SIGKILL.
-const LIMITES_JUIZ = ['--as=' + 2 * 1024 ** 3, '--cpu=10', '--fsize=' + 16 * 1024 ** 2];
-const JAULA_JUIZ = ['--mount', '--net', '--ipc', '--pid', '--fork', '--kill-child', '--mount-proc', BIN.sh, '-c', JAULA_SH, 'jaula'];
-// Processos (AJ6-SC): RLIMIT_NPROC sob um uid PRÓPRIO DE CADA RODADA, no grupo `juiz`. O limite conta as tarefas
-// (threads incluídas; o node usa ~11) do uid real na máquina inteira: com o uid fixo `juiz`, duas rodadas
-// simultâneas (ou o xargs -P do sabotar.sh) somavam e derrubavam GREEN normal; com um uid por rodada cada uma só
-// conta a si mesma. Não depende de cgroup (máquina sem /sys/fs/cgroup: caixa, nuvem, GitHub) — a versão por cgroup
-// recusava todo GREEN como "jaula indisponível" ali. A jaula é toda só leitura, então o uid não precisa ser dono de
-// nada. O que sobrar morre com a jaula: --kill-child + namespace de PID (PID 1 morre, o kernel mata o resto).
-const MAX_PIDS = 64;
-// A caixa não tem user namespace próprio (uid_map "0 0 4294967295") e o RLIMIT_NPROC conta no kernel inteiro,
-// inclusive outras caixas: o uid sai de uma faixa grande (abaixo de 4294967294) e só é usado se nenhum processo
-// visível o tem (real, efetivo, salvo ou fs). Ocupado → outro sorteio, até 5; depois falha fechada (exceção: a
-// sonda vira "jaula indisponível"). BALCAO_UIDS_SORTEIO (só em modo de teste) fixa os sorteios.
-const UID_JUIZ_BASE = 3000000000, UID_JUIZ_FAIXA = 2 ** 30;
-let gidJuiz;
-const grupoJuiz = () => (gidJuiz ??= Number(execFileSync(BIN.id, ['-g', JUIZ], { encoding: 'utf8' }).trim()));
-function uidEmUso(uid) {
-  for (const p of fs.readdirSync('/proc')) {
-    if (!/^[0-9]+$/.test(p)) continue;
-    let l;
-    try { l = fs.readFileSync(path.join('/proc', p, 'status'), 'utf8').split('\n').find(x => x.startsWith('Uid:')); } catch (e) { continue; }
-    if (l && l.split(/\s+/).slice(1).map(Number).includes(uid)) return true;
-  }
-  return false;
-}
-function uidDaRodada() {
-  const fixos = modoTeste() && process.env.BALCAO_UIDS_SORTEIO ? process.env.BALCAO_UIDS_SORTEIO.split(',').map(Number) : null;
-  for (let i = 0; i < 5; i++) {
-    const uid = fixos ? fixos[Math.min(i, fixos.length - 1)] : UID_JUIZ_BASE + crypto.randomInt(UID_JUIZ_FAIXA);
-    if (!uidEmUso(uid)) return uid;
-  }
-  throw new Error('nenhum uid livre para o juiz em 5 sorteios');
-}
-// Vira o juiz da rodada e baixa os limites (prlimit DEPOIS do setpriv: já sem privilégio, não sobe limite rígido).
-// juizComo recebe o uid quando a rodada precisa dele antes (congelada: a cópia da árvore é dele, ver novaRodadaCongelada).
-const juizComo = (uid, limites = []) => [BIN.setpriv, '--reuid', String(uid), '--regid', String(grupoJuiz()), '--clear-groups',
-  '--no-new-privs', '--', BIN.prlimit, '--nproc=' + MAX_PIDS, ...limites, '--'];
-const comoJuiz = (limites = []) => juizComo(uidDaRodada(), limites);
-// O comando da jaula (o MESMO na sonda e nos ocultos): setpriv com PDEATHSIG e exec do unshare. PDEATHSIG: se o
-// servidor morrer no meio (cliente estourou o prazo, kill), o unshare morre junto e o --kill-child derruba a jaula;
-// sem isso o juiz girava órfão por horas.
-const comandoJaula = args => [BIN.setpriv, ['--pdeathsig', 'KILL', '--', BIN.unshare, ...args]];
-// Assíncrona e abortável (AJEF 2: os ocultos correm juntos e ao lado do revisor); prazo e `signal` matam o unshare.
-async function naJaulaAssincrona(args, opcoes) {
-  return executarAssincrono(...comandoJaula(args), opcoes);
-}
-
-// Lê e valida um oculto (DADOS): { modulo, exportacao, casos: [{ args: [...] }], esperados: [...] }.
-// Inválido (inclusive o formato antigo em código) = null = falha.
-function lerOculto(abs) {
-  let o;
-  try { o = JSON.parse(fs.readFileSync(abs, 'utf8')); } catch (e) { return null; }
-  if (!o || typeof o !== 'object' || !codigoSeguro(o.modulo)) return null;
-  if (!(o.exportacao === null || o.exportacao === undefined || (typeof o.exportacao === 'string' && o.exportacao))) return null;
-  if (!Array.isArray(o.casos) || !Array.isArray(o.esperados) || !o.casos.length || o.casos.length !== o.esperados.length) return null;
-  if (!o.casos.every(c => c && Array.isArray(c.args))) return null;
-  return { modulo: o.modulo, exportacao: o.exportacao || null, args: o.casos.map(c => c.args), esperados: o.esperados };
-}
-
-// Item 9: SONDA da jaula. Antes de qualquer código do agente, roda node vazio (`node -e ''`, o `true` do juiz)
-// na MESMA jaula e com o mesmo setpriv para `juiz` do rodarOculto. Se falhar, a máquina não está em condição de
-// julgar (ex.: caixa sem `mount` faz a JAULA_SH sair 97): é pane, não código errado. NUNCA se decide "pane" pelo
-// código de saída de uma rodada que já executou código do agente — ele poderia chamar process.exit(97) para ganhar
-// tentativas infinitas e usar a resposta como oráculo. Modo de teste: tools/balcao.teste-jaula-quebrada troca o
-// script da jaula por `exit 97` (só vale com a marca de modoTeste()).
-async function sondaJaula() {
-  const quebrada = modoTeste() && fs.existsSync(path.join(__dirname, 'balcao.teste-jaula-quebrada'));
-  const jaula = quebrada ? JAULA_JUIZ.map(x => (x === JAULA_SH ? 'exit 97' : x)) : JAULA_JUIZ;
-  // AJ4B.4: assíncrona (o servidor segue atendendo); mesma jaula, juiz e limite de processos dos ocultos.
-  let juiz;
-  try { juiz = comoJuiz(); } catch (e) { return false; }
-  const r = await naJaulaAssincrona([...jaula, ...juiz, NODE, '-e', ''],
-    { cwd: raiz(), env: { PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8' }, timeout: TEMPO_MAX_MS, killSignal: 'SIGKILL' });
-  return r.status === 0;
-}
-
-// AJ5: mutação das linhas novas. A cobertura (r6) só prova que cada linha nova RODOU; um teste que chama o código e
-// não confere nada passava. Aqui cada linha nova com código (tools/mutacao.js decide quais e gera os mutantes) tem
-// de ter UM mutante morto: o arquivo mutado entra no lugar do verdadeiro e o MESMO teste visível roda no MESMO
-// posto (usuário balcao, sem rede, pid próprio). Para cada linha os mutantes vão em ordem e param no primeiro
-// morto; mutante que não compila "não serve" e passa ao próximo. Linha sem mutante que sirva não é julgada.
-// Sem cópia do projeto e sem tocar no arquivo em disco (os mutantes correm 4 ao mesmo tempo): cada rodada tem
-// um namespace de montagem PRÓPRIO, onde o mutante é montado (bind) por cima do arquivo do GREEN; fora dele nada
-// muda. --mount-proc: o /proc da rodada só mostra os processos dela (não enxerga o juiz que corre ao lado).
-// Pane x código: o sh (root) só escreve o nonce no stdout DEPOIS de montar e ANTES de executar qualquer código do
-// agente; sem o nonce na 1ª linha a montagem falhou = jaula da mutação indisponível (não conta tentativa). Nunca se
-// decide pane pelo código de saída (o teste do agente poderia sair 97 de propósito).
-const avisoCorte = m => (m && m.cortadas ? '\nAVISO: ' + m.total + ' linhas novas com código; só as ' + MUTACAO_MAX_LINHAS + ' primeiras passaram pela mutação.' : '');
-const MUTACAO_PARALELO = 4, MUTACAO_MAX_LINHAS = 40, MUTACAO_MAX_LISTADAS = 5;
-const MUTACAO_SH = BIN_MOUNT_SH => BIN_MOUNT_SH + ' --make-rprivate / || exit 97\n' +
-  BIN_MOUNT_SH + ' --bind "$1" "$2" || exit 97\nprintf "%s\\n" "$3"\nshift 3\nexec "$@"';
-async function rodarMutanteVisivel(alvoAbs, textoMutante, pastaMut, teste, sinal) {
-  const arq = path.join(pastaMut, crypto.randomBytes(12).toString('hex') + path.extname(alvoAbs));
-  fs.writeFileSync(arq, textoMutante, { mode: 0o644 }); fs.chmodSync(arq, 0o644);
-  const nonce = crypto.randomBytes(16).toString('hex');
-  // MERGE_AJ5: mesmo diretório do GREEN visível (comoBalcao): a cópia do ajudante, não a RAIZ.
-  const dir = raiz();
-  const env = { PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8',
-    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: dir };
-  try {
-    const r = await executarAssincrono(BIN.setpriv, ['--pdeathsig', 'KILL', '--', BIN.unshare, '--mount', '--net', '--pid', '--fork',
-      '--kill-child', '--mount-proc', '--', BIN.sh, '-c', MUTACAO_SH(BIN.mount), 'mutacao', arq, alvoAbs, nonce,
-      BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comandoTeste(teste)],
-    { cwd: dir, env, encoding: 'utf8', timeout: TEMPO_MAX_MS, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024, signal: sinal });
-    if ((r.stdout || '').split('\n')[0] !== nonce) return { pane: true };
-    // Morto = o teste NÃO passou (falha, exceção, timeout, sinal). Passou com o mutante = sobreviveu.
-    return { morto: !(r.status === 0 && !r.error) };
-  } finally { fs.rmSync(arq, { force: true }); }
-}
-// Sintaxe do mutante sem executar nada: CommonJS pelo vm (só compila), ESM pelo `node --check` (stdin).
-async function mutanteCompila(tipo, texto, sinal) {
-  if (tipo === 'cjs') return mutacao.compilaCjs(texto);
-  const r = await executarAssincrono(NODE, ['--input-type=module', '--check'],
-    { env: { PATH: PATH_LIMPO, LANG: 'C.UTF-8' }, cwd: '/', encoding: 'utf8', input: texto, timeout: 30000, killSignal: 'SIGKILL', signal: sinal });
-  return r.status === 0 && !r.error;
-}
-// Devolve { sobreviventes: [{ alvo, linha, desc }] (no máx. 5), pane, cortadas } — linhas a partir de 1.
-async function rodarMutacao(copias, teste, sinal, matadorExtra = null) {
-  const linhas = [];
-  for (const a of copias) {
-    if (!mutacao.MUTAVEL(a.alvo)) continue;
-    const tipo = mutacao.tipoDoArquivo(a.alvo, a.conteudo);
-    for (const n of mutacao.linhasMutaveis(a.conteudo, regrasRevisor.linhasNovas(versaoNoHead(a.alvo), a.conteudo))) linhas.push({ a, n, tipo });
-  }
-  const cortadas = Math.max(0, linhas.length - MUTACAO_MAX_LINHAS);
-  const fila = linhas.slice(0, MUTACAO_MAX_LINHAS), resultado = { sobreviventes: [], pane: false, cortadas, total: linhas.length };
-  if (!fila.length) return resultado;
-  const pastaMut = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-mutacao-'));
-  fs.chownSync(pastaMut, 0, 0); fs.chmodSync(pastaMut, 0o711);
-  const para = new AbortController(), cancela = () => para.abort();
-  if (sinal) { if (sinal.aborted) para.abort(); else sinal.addEventListener('abort', cancela, { once: true }); }
-  const achadas = new Map(); // índice na fila → { alvo, linha, desc }
-  const trabalhador = async () => {
-    while (fila.length && !para.signal.aborted) {
-      const i = linhas.length - cortadas - fila.length, { a, n, tipo } = fila.shift();
-      let primeiro = null, morto = false;
-      for (const mt of mutacao.mutantes(a.conteudo, n)) {
-        if (para.signal.aborted) return;
-        if (!(await mutanteCompila(tipo, mt.texto, para.signal))) continue;
-        if (para.signal.aborted) return;
-        const r = await rodarMutanteVisivel(a.abs, mt.texto, pastaMut, teste, para.signal);
-        if (para.signal.aborted) return;
-        if (r.pane) { resultado.pane = true; para.abort(); return; }
-        if (r.morto) { morto = true; break; }
-        // AJ5.2: sobreviveu ao visível; ainda pode morrer nos ocultos (ou na prova congelada): aí conta como morto.
-        if (matadorExtra) {
-          const e = await matadorExtra(a.abs, mt.texto, para.signal);
-          if (para.signal.aborted) return;
-          if (e.pane) { resultado.pane = true; para.abort(); return; }
-          if (e.morto) { morto = true; break; }
-        }
-        if (!primeiro) primeiro = mt.desc;
-      }
-      if (!morto && primeiro) {
-        achadas.set(i, { alvo: a.alvo, linha: n + 1, desc: primeiro });
-        if (achadas.size >= MUTACAO_MAX_LISTADAS) para.abort();
-      }
-    }
-  };
-  try { await Promise.all(Array.from({ length: MUTACAO_PARALELO }, trabalhador)); }
-  finally {
-    if (sinal) sinal.removeEventListener('abort', cancela);
-    fs.rmSync(pastaMut, { recursive: true, force: true });
-  }
-  resultado.sobreviventes = [...achadas.entries()].sort((x, y) => x[0] - y[0]).map(e => e[1]).slice(0, MUTACAO_MAX_LISTADAS);
-  return resultado;
-}
-
-// Roda UM oculto. O FILHO (tools/juiz.js, como `juiz`, na jaula) carrega o código do agente e calcula as saídas
-// para os args; os ESPERADOS ficam só aqui no pai, que compara (deepStrictEqual + typeof). O filho recebe um nonce
-// aleatório pelo stdin e só vale UMA linha "<nonce> <json>" no stdout; saída ausente/duplicada, exceção, saída
-// não-zero, exit precoce ou timeout = falha. O juiz não alcança a pasta do balcão: o harness é copiado para fora.
-// AJEF 2: assíncrono (os ocultos rodam juntos e em paralelo com o revisor); `sinal` mata a jaula (um oculto já falhou).
-async function rodarOculto(abs, sinal, mutante = null) {
-  const o = lerOculto(abs);
-  if (!o) return { passou: false, limiteEstourado: false };
-  const nonce = crypto.randomBytes(24).toString('hex');
-  // F3: o env não leva nada do balcão (o caminho do módulo vai pelo stdin, junto com o nonce), e o harness roda
-  // como ARQUIVO (cópia numa pasta temporária legível pelo juiz), não por `node -e`: sob -e o código do agente
-  // veria `fs`/`path` globais, require.main indefinido, module.parent '[eval]' e o fonte do harness no execArgv.
-  const env = { PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8' };
-  const pastaJuiz = fs.mkdtempSync(path.join(os.tmpdir(), 'node-'));
-  let r;
-  try {
-    fs.chmodSync(pastaJuiz, 0o755);
-    const harness = path.join(pastaJuiz, 'index.js');
-    fs.writeFileSync(harness, fs.readFileSync(JUIZ_JS), { mode: 0o644 });
-    // Os ESPERADOS NUNCA entram no input nem no env do filho: ele roda o código do agente e não pode ver o gabarito.
-    r = await naJaulaAssincrona([...(mutante ? mutante.prefixo : []), ...JAULA_JUIZ, ...comoJuiz(LIMITES_JUIZ), NODE, harness],
-      { cwd: raiz(), env, input: JSON.stringify({ nonce, caminho: path.join(raiz(), o.modulo), exportacao: o.exportacao, casos: o.args }), encoding: 'utf8', timeout: TEMPO_MAX_MS, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024, signal: sinal });
-  } finally {
-    fs.rmSync(pastaJuiz, { recursive: true, force: true });
-  }
-  // AJ6: morte por sinal (o sh da jaula sai 128+n): SIGKILL da CPU, SIGSEGV/SIGABRT da memória. É desta rodada
-  // (nada global: os ocultos correm em paralelo). Cancelada/prazo: status null, não é limite.
-  // AJ5.2: sem a marca do bind na 1ª linha o mutante não foi montado: pane (nunca "morto" por falha da máquina).
-  if (mutante && String(r.stdout || '').split('\n')[0] !== mutante.marca) return { pane: true };
-  if (r.status > 128) return { passou: false, limiteEstourado: true };
-  return { passou: confereSaida(o, nonce, r), limiteEstourado: false };
-}
-// AJ5.2: o mutante que sobreviveu ao visível roda os ocultos, cada um na jaula de sempre, só que dentro de um
-// namespace de montagem com o mutante montado (bind) por cima do arquivo do GREEN — a mesma montagem do visível
-// (MUTACAO_SH, marca na 1ª linha). Qualquer oculto que não passe (falha, exceção, limite, prazo) mata o mutante.
-function matadorOcultos(ocultos) {
-  return async (alvoAbs, textoMutante, sinal) => {
-    const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-mutacao-oculto-'));
-    try {
-      fs.chmodSync(pasta, 0o711);
-      const arq = path.join(pasta, crypto.randomBytes(12).toString('hex') + path.extname(alvoAbs));
-      fs.writeFileSync(arq, textoMutante, { mode: 0o644 }); fs.chmodSync(arq, 0o644);
-      for (const o of ocultos) {
-        if (sinal && sinal.aborted) return { morto: false };
-        const marca = crypto.randomBytes(16).toString('hex');
-        const prefixo = ['--mount', '--', BIN.sh, '-c', MUTACAO_SH(BIN.mount), 'mutacao', arq, alvoAbs, marca, BIN.unshare];
-        const r = await rodarOculto(o, sinal, { prefixo, marca });
-        if (r.pane) return (sinal && sinal.aborted) ? { morto: false } : { pane: true };
-        if (!r.passou) return { morto: true };
-      }
-      return { morto: false };
-    } finally { fs.rmSync(pasta, { recursive: true, force: true }); }
-  };
-}
-function confereSaida(o, nonce, r) {
-  if (r.status !== 0 || typeof r.stdout !== 'string') return false;
-  const linhas = r.stdout.split('\n').map(l => /^([0-9a-f]+) (.*)$/.exec(l)).filter(m => m && m[1] === nonce);
-  if (linhas.length !== 1) return false;
-  let saidas;
-  try { saidas = JSON.parse(linhas[0][2]); } catch (e) { return false; }
-  if (!Array.isArray(saidas) || saidas.length !== o.esperados.length) return false;
-  return o.esperados.every((esp, i) => {
-    const s = saidas[i];
-    if (!s || s.t !== typeof esp || typeof s.j !== 'string') return false;
-    try { assert.deepStrictEqual(JSON.parse(s.j), esp); return true; } catch (e) { return false; }
-  });
+  return dentroDoCodigo(alvo);
 }
 
 const ok = texto => ({ content: [{ type: 'text', text: texto }] });
 const recusa = texto => ({ content: [{ type: 'text', text: 'RECUSADO: ' + texto }], isError: true });
 
-// ---------- A5.4: modo de ocultos suite_congelada ----------
-// Config "ocultos":{"modo":"suite_congelada","pasta":<abs>,"verificador_sha256":<hex>}: no lugar dos ocultos por
-// função, o GREEN roda o script da SP (tools/sp_congelados/verificar_congelados.mjs + involucro_prova.mjs) sobre uma
-// CÓPIA da árvore candidata (com .git: o verificador clona dela), como `juiz`, numa variante da jaula do juiz: a mesma
-// jaula (montagens só leitura, sem rede externa, sem ver processos) + tmpfs nosuid,nodev por rodada em /tmp + lo ligada.
-// /tmp e não só TMPDIR: o verificador roda cada prova com env próprio (sem TMPDIR), então quem usa os.tmpdir() grava
-// no /tmp literal. Kit, árvore e pasta congelada entram por bind só leitura DENTRO do tmpfs, montado primeiro numa
-// pasta da rodada e depois movido para /tmp (a rodada vive no /tmp do host, que o tmpfs esconde). Nada persiste.
-const KIT_CONGELADOS = path.join(__dirname, 'sp_congelados');
-// sha256 do verificador da SP, pinado aqui E na config (verificador_sha256): os dois têm de bater com o arquivo.
-const SHA_VERIFICADOR_SP = '267e452d7027eccfec3e50ce0be30f676538ad52b3f1b48b77799adcc44a8ffd';
-const TEMPO_CONGELADO_MS = 20 * 60000;
-// AJ4B-J3: a config DESTA chamada (cfgPastas), não o global: outra chamada concorrente pode revalidar no meio.
-const congelada = () => { const c = cfgPastas(); return !!c && !!c.ocultos && c.ocultos.modo === 'suite_congelada'; };
-// Tamanho do tmpfs por rodada (MB): cabe o clone do .git. BALCAO_CONGELADO_TMPFS_MB (1–999999) troca o padrão 512.
-function tmpfsCongeladoMb() {
-  const v = process.env.BALCAO_CONGELADO_TMPFS_MB;
-  return v !== undefined && /^[1-9][0-9]{0,5}$/.test(v) ? Number(v) : 512;
-}
-// $1 = pasta da rodada (ent/ = kit + árvore, t/ = ponto de montagem), $2 = pasta congelada, $3 = tamanho do tmpfs.
-// lo: SIOCGIFFLAGS/SIOCSIFFLAGS (0x8913/0x8914) com IFF_UP pelo perl (não há `ip` garantido na máquina).
-const JAULA_CONGELADA_SH = b => JAULA_BASE +
-  'T="$1"; C="$2"; M="$3"; shift 3\n' +
-  BIN.mount + ' -n -t tmpfs -o nosuid,nodev,mode=1777,size="$M"m balcao-congelado "$T/t" || exit 97\n' +
-  'for d in entrada congelada; do ' + b.mkdir + ' "$T/t/$d" || exit 97; done\n' +
-  BIN.mount + ' -n --bind "$T/ent" "$T/t/entrada" && ' + BIN.mount + ' -n -o remount,bind,ro "$T/t/entrada" || exit 97\n' +
-  BIN.mount + ' -n --bind "$C" "$T/t/congelada" && ' + BIN.mount + ' -n -o remount,bind,ro "$T/t/congelada" || exit 97\n' +
-  BIN.mount + ' -n --move "$T/t" /tmp || exit 97\n' +
-  b.perl + ' -e \'socket(my $s,2,2,0) or exit 1; my $r=pack("a16 x24","lo"); ioctl($s,0x8913,$r) or exit 1; ' +
-  'my $f=unpack("x16 s",$r); ioctl($s,0x8914,pack("a16 s x22","lo",$f|1)) or exit 1\' || exit 97\n' +
-  // AJ6C: sem `exec` (como o F3 do JAULA_SH): o sh root fica de PID 1 com o PDEATHSIG do --kill-child. Com exec,
-  // o PID 1 virava o verificador já como `juiz`, e a troca de credenciais do setpriv zera o PDEATHSIG: servidor
-  // morto no meio deixava verificador, provas e netos órfãos.
-  BIN.env + ' -u PWD "$@"\n';
-// Rodada: pasta 0755 com ent/ (kit 0644 + arvore/) e t/. arvore = null → árvore vazia (sonda).
-function novaRodadaCongelada(b, arvore, uid) {
-  const rodada = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-congelado-'));
-  fs.chmodSync(rodada, 0o755);
-  const ent = path.join(rodada, 'ent');
-  for (const d of [ent, path.join(rodada, 't')]) fs.mkdirSync(d, { mode: 0o755 });
-  for (const f of ['verificar_congelados.mjs', 'involucro_prova.mjs']) {
-    fs.copyFileSync(path.join(KIT_CONGELADOS, f), path.join(ent, f)); fs.chmodSync(path.join(ent, f), 0o644);
-  }
-  const arv = path.join(ent, 'arvore');
-  if (arvore) {
-    const gitArq = path.join(arvore, '.git');
-    let worktree = false;
-    try { worktree = fs.lstatSync(gitArq).isFile(); } catch (e) {}
-    if (worktree) {
-      // AJ4B × A5.4: na cópia de um ajudante (git worktree) o .git é um ARQUIVO que aponta para o repo da RAIZ, fora
-      // da jaula: o `git clone --local` do verificador falharia e a falha contaria como código. Vira repo próprio
-      // (clone do ramo da cópia) com a árvore exatamente como está por cima (o GREEN ainda sem commit, remoções).
-      execFileSync(BIN.git, [...GIT_SEGURO, '-c', 'safe.directory=*', 'clone', '--quiet', '--no-hardlinks', '--', arvore, arv], { stdio: 'ignore' });
-      for (const nome of fs.readdirSync(arv)) if (nome !== '.git') fs.rmSync(path.join(arv, nome), { recursive: true, force: true });
-      fs.cpSync(arvore, arv, { recursive: true, verbatimSymlinks: true, filter: src => src !== gitArq });
-    } else fs.cpSync(arvore, arv, { recursive: true, verbatimSymlinks: true });
-    execFileSync(b.chmod, ['-R', 'a+rX,go-w', arv]);
-    // Dono o juiz da rodada (uid sorteado, AJ6-SC): o `git clone --local` do verificador confere o dono de arvore/.git
-    // (o safe.directory que ele passa é o caminho da árvore, não o do .git). A cópia é descartável e entra só leitura
-    // na jaula: ser dono não dá escrita.
-    const gid = grupoJuiz();
-    const dono = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const c = path.join(d, e.name); fs.lchownSync(c, uid, gid); if (e.isDirectory()) dono(c); } };
-    fs.lchownSync(arv, uid, gid); dono(arv);
-  }
-  else fs.mkdirSync(arv, { mode: 0o755 });
-  return rodada;
-}
-// Sonda e provas pela naJaulaAssincrona (AJ4B.4/A5.4P: correm no paralelo do AJEF 2 junto com o revisor e não podem
-// parar o laço de eventos). O sinal mata o unshare com SIGKILL e o --kill-child leva a jaula junto, como no prazo.
-// AJ6C: a mesma jaula e o mesmo juiz dos ocultos (AJ6/AJ6-SC): uid da rodada no grupo `juiz` com RLIMIT_NPROC
-// (comoJuiz), PDEATHSIG (servidor morto no meio → nada órfão) e prlimit DEPOIS do setpriv. Sem o --fsize: o
-// verificador da SP faz `git clone --local --no-hardlinks` da árvore inteira dentro da jaula, e um pack acima de
-// 16 MiB morreria no clone (o arquivo já é limitado pelo tmpfs da rodada, BALCAO_CONGELADO_TMPFS_MB).
-// uid: o da rodada (uidDaRodada, sorteado antes de montar a cópia, que é dele); sem uid livre, falha fechada.
-const LIMITES_CONGELADA = LIMITES_JUIZ.filter(l => !l.startsWith('--fsize='));
-function naJaulaCongelada(b, rodada, uid, comando, timeout, sinal = undefined) {
-  const env = { PATH: PATH_LIMPO, HOME: '/tmp', TMPDIR: '/tmp', LANG: 'C.UTF-8', GIT_CONFIG_COUNT: '1',
-    GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '/tmp/entrada/arvore' };
-  return naJaulaAssincrona([...JAULA_JUIZ.slice(0, -4), BIN.sh, '-c', JAULA_CONGELADA_SH(b), 'jaula', rodada, cfgPastas().ocultos.pasta,
-    String(tmpfsCongeladoMb()), ...juizComo(uid, LIMITES_CONGELADA), BIN.env, '-i', ...Object.entries(env).map(([k, v]) => k + '=' + v), NODE, ...comando],
-  { cwd: '/', encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], signal: sinal });
-}
-// Antes de qualquer código do agente (como o item 9): kit presente e com o sha pinado E o da config, pasta congelada
-// existente e a jaula congelada de pé (sonda: node vazio nela). Falha = erro do administrador/máquina: não conta.
-// Devolve { bins } ou { indisponivel: motivo }. perl/mkdir/chmod só são resolvidos neste modo (o padrão não depende deles).
-async function prepararCongelada() {
-  let b;
-  try { b = resolverBinarios(['perl', 'mkdir', 'chmod']); } catch (e) { return { indisponivel: 'binário inseguro (' + e.message + ')' }; }
-  let sha;
-  try { sha = sha256(fs.readFileSync(path.join(KIT_CONGELADOS, 'verificar_congelados.mjs'))); } catch (e) { return { indisponivel: 'verificador da SP ausente' }; }
-  if (sha !== SHA_VERIFICADOR_SP || sha !== cfgPastas().ocultos.verificador_sha256) return { indisponivel: 'sha256 do verificador da SP não confere' };
-  try { if (!fs.statSync(cfgPastas().ocultos.pasta).isDirectory()) throw new Error(); } catch (e) { return { indisponivel: 'pasta congelada ausente' }; }
-  let uid;
-  try { uid = uidDaRodada(); } catch (e) { return { indisponivel: 'jaula do modo congelado indisponível' }; }
-  const rodada = novaRodadaCongelada(b, null, uid);
-  try {
-    let r;
-    try { r = await naJaulaCongelada(b, rodada, uid, ['-e', ''], TEMPO_MAX_MS); } catch (e) { r = null; }
-    if (!r || r.status !== 0) return { indisponivel: 'jaula do modo congelado indisponível' };
-  } finally { fs.rmSync(rodada, { recursive: true, force: true }); }
-  return { bins: b };
-}
-// Roda a suíte congelada sobre a árvore candidata (raiz() — a RAIZ ou a cópia do ajudante —, com o código novo já gravado). O código do agente roda aqui:
-// qualquer saída que não seja "OK <n>" com rc 0 é recusa do código (conta tentativa) — nunca "pane", senão matar o
-// verificador ou forjar uma linha daria tentativas infinitas. Devolve { ok: true, n } | { ok: false, motivo }.
-// Modo de teste: tools/balcao.teste-verificador-mudo troca o verificador por `node -e ''` na mesma jaula (rc 0 sem
-// a linha "OK <n>", que tem de ser recusa) — só vale com a marca de modoTeste(), como balcao.teste-jaula-quebrada.
-async function rodarCongelada(b, sinal, mutante = null) {
-  const mudo = modoTeste() && fs.existsSync(path.join(__dirname, 'balcao.teste-verificador-mudo'));
-  const uid = uidDaRodada();
-  const rodada = novaRodadaCongelada(b, raiz(), uid);
-  try {
-    // AJ5.2: a cópia da árvore é descartável; o mutante entra nela no lugar do arquivo do GREEN (dono/modo ficam).
-    if (mutante) fs.writeFileSync(path.join(rodada, 'ent', 'arvore', path.relative(raiz(), mutante.abs)), mutante.texto);
-    const r = await naJaulaCongelada(b, rodada, uid, mudo ? ['-e', ''] : ['/tmp/entrada/verificar_congelados.mjs', '/tmp/entrada/arvore', '/tmp/congelada'],
-      TEMPO_CONGELADO_MS, sinal);
-    const linha = String(r.stdout || '').split('\n').filter(Boolean).pop() || '';
-    if (r.status === 0 && /^OK \d+$/.test(linha)) return { ok: true, n: Number(linha.slice(3)) };
-    // AJ6C: prova morta por sinal (o SIGKILL do limite de CPU, o abort do node sem memória) = limite da jaula, como
-    // o status > 128 do oculto: recusa com a frase fixa do limite, sem nome de prova nem sinal.
-    if (/^RECUSA: prova_falhou:\S+ rc=SIG[A-Z0-9]+$/.test(linha)) return { ok: false, limiteEstourado: true, motivo: 'limite' };
-    return { ok: false, motivo: (linha || 'verificador da SP sem saída (status ' + r.status + (r.signal ? ' ' + r.signal : '') + ')').slice(0, 300) };
-  } finally { fs.rmSync(rodada, { recursive: true, force: true }); }
-}
-
 // ---------- ferramentas ----------
 async function consultar({ comando }) {
   if (typeof comando !== 'string' || !comando.trim()) return recusa('informe "comando".');
-  fecharOcultos();
   const r = await comoBalcao(comando);
-  return ok('saida_codigo=' + r.codigo + '\n' + corta(r.saida));
+  return ok('saida_codigo=' + r.codigo + '\n' + r.saida);
 }
 
 // Trailers do vínculo (A2 item 4): última parte da mensagem, em linhas próprias.
 const linhasDespacho = ctx => 'Sessao: ' + ctx.sessao + '\nDespacho: ' + ctx.despacho;
-async function registrarRed({ arquivo, conteudo, passo }, ctx) {
+async function registrarRed({ arquivo, conteudo, passo, corrige }, ctx) {
   if (planoEscalado(ctx.sessao)) return recusa(MSG_ESCALADO);
   const alvo = testeSeguro(arquivo);
   if (!alvo) return recusa('fora_do_escopo — ' + arquivo + ' (o teste tem de ser um arquivo novo em ' + (cfgPastas() ? cfgPastas().testes + '/*' + cfgPastas().sufixo : '?') + ').');
   if (typeof conteudo !== 'string' || !conteudo) return recusa('informe "conteudo".');
   const pend = redPendente();
-  if (pend && pend.esgotado) return recusa('ESGOTADO: o RED pendente (' + pend.teste + ') atingiu o limite de tentativas; nenhum RED novo até o humano liberar.');
-  if (pend) return recusa('já existe um RED pendente (' + pend.teste + '). Faça o GREEN dele antes de outro RED.');
+  // CORRIGE-RED: o teste do RED pendente estava errado (falhou pelo motivo errado). A skill de TDD manda corrigir o
+  // teste e vê-lo falhar de novo: só no MESMO arquivo e com corrige:"<motivo>". O motivo vai numa linha só do corpo.
+  const motivoCorrige = typeof corrige === 'string' ? corrige.replace(/\s+/g, ' ').trim() : '';
+  const corrigindo = !!(pend && pend.teste === alvo && motivoCorrige);
+  if (pend && !corrigindo) return recusa('já existe um RED pendente (' + pend.teste + '). Faça o GREEN dele antes de outro RED. Para corrigir o teste do RED pendente, repita registrar_red no mesmo arquivo (' + pend.teste + ') com corrige:"motivo".');
+  if (!pend && motivoCorrige) return recusa('não há RED pendente para corrigir; registre o teste sem "corrige".');
+  if (motivoCorrige.length > 300) return recusa('o motivo do "corrige" passa de 300 caracteres; resuma. Nada gravado.'); // CR2 item 3b
+  // CR2 item 1: corrigir o teste não desfaz a escalada ao humano.
+  if (corrigindo && revisaoEscalada(pend)) return recusa('revisao_escalada — a divergência com o revisor em ' + pend.teste + ' foi ao humano; pare e aguarde a decisão. Nada gravado.');
+  if (corrigindo && sha256(conteudo) === pend.hash) return recusa('o teste é igual ao do RED pendente; nada a corrigir.');
   const abs = path.join(raiz(), alvo);
-  if (fs.existsSync(abs)) return recusa('o arquivo já existe; o RED só aceita teste novo (testes existentes não são alterados).');
+  if (!corrigindo && fs.existsSync(abs)) return recusa('o arquivo já existe; o RED só aceita teste novo (testes existentes não são alterados).');
   // AJPLANO (C): porta do RED. Só com plano APROVADO da sessão (parecer root); `passo` = número de um passo dele.
   // AJPLANO (D): a config desliga a porta só com "exige_plano": false; aí o RED não leva trailer Passo.
   if (cfgPastas().exigePlano) {
@@ -1106,6 +625,9 @@ async function registrarRed({ arquivo, conteudo, passo }, ctx) {
     if (!Number.isInteger(passo) || !passos.includes(passo)) {
       return recusa('passo_fora_do_plano — informe em "passo" o número de um passo do plano aprovado (' + (passos.join(', ') || 'nenhum') + '). Nada gravado.');
     }
+    // CR2 item 3a: a correção fica no mesmo Passo do RED pendente (lido do corpo do commit dele).
+    const passoPend = corrigindo ? /^Passo: (\d+)$/m.exec(git('log', '-1', '--format=%B', pend.red)) : null;
+    if (passoPend && Number(passoPend[1]) !== passo) return recusa('passo_fora_do_plano — a correção do RED pendente fica no mesmo passo (' + passoPend[1] + '). Nada gravado.');
   }
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, conteudo, { mode: 0o644 });
@@ -1113,15 +635,16 @@ async function registrarRed({ arquivo, conteudo, passo }, ctx) {
   const porAssercao = r.codigo !== 0 && /AssertionError|ERR_ASSERTION/.test(r.saida);
   const moduloNovo = r.codigo !== 0 && faltaModuloEmSrc(r.saida);
   if (!porAssercao && !moduloNovo) {
-    fs.rmSync(abs, { force: true });
+    if (corrigindo) git('checkout', '-q', 'HEAD', '--', alvo); // volta o teste do RED pendente
+    else fs.rmSync(abs, { force: true });
     const motivo = r.codigo === 0 ? 'o teste PASSOU sem código novo — não é um RED.' : 'o teste falhou, mas não por asserção (erro de carga/sintaxe/outro) — não é um RED válido.';
     // F5: sem a saída do teste. Devolvê-la transformaria o RED recusado num "exec com eco" (rodar qualquer
     // coisa como balcão e ler o resultado); o agente reproduz o erro de carga pelo `consultar`, sem privilégio.
     return recusa(motivo);
   }
   git('add', '--', alvo);
-  git('commit', '-q', '-m', 'RED: ' + alvo + ' sha256=' + sha256(conteudo) + '\n\n' + (cfgPastas().exigePlano ? 'Passo: ' + passo + '\n' : '') + linhasDespacho(ctx));
-  return ok('RED ACEITO: ' + alvo + (moduloNovo ? ' falhou porque o módulo novo ainda não existe nas pastas de código (' + cfgPastas().codigo.join(', ') + ')' : ' falhou por asserção') + ' (saida_codigo=' + r.codigo + ').\n' + corta(r.saida) + '\ncommit=' + git('rev-parse', 'HEAD').trim());
+  git('commit', '-q', '-m', 'RED: ' + alvo + ' sha256=' + sha256(conteudo) + '\n\n' + (corrigindo ? 'corrige RED anterior: ' + motivoCorrige + '\n' : '') + (cfgPastas().exigePlano ? 'Passo: ' + passo + '\n' : '') + linhasDespacho(ctx));
+  return ok('RED ACEITO: ' + alvo + (moduloNovo ? ' falhou porque o módulo novo ainda não existe nas pastas de código (' + cfgPastas().codigo.join(', ') + ')' : ' falhou por asserção') + ' (saida_codigo=' + r.codigo + ').\n' + r.saida + '\ncommit=' + git('rev-parse', 'HEAD').trim());
 }
 
 // AJPLANO (A): plano da sessão (brainstorming + writing-plans do Superpowers). Formato mínimo conferido de forma
@@ -1308,7 +831,6 @@ function redPendenteNasCopias(sessao) {
   return null;
 }
 async function registrarPlano({ conteudo }, ctx) {
-  if (ctx.agente !== undefined) return recusa('plano_so_principal — só a sessão principal registra o plano; ele vale para os ajudantes da mesma sessão.');
   if (planoEscalado(ctx.sessao)) return recusa(MSG_ESCALADO);
   if (typeof conteudo !== 'string' || !conteudo.trim()) return recusa('informe "conteudo".');
   if (conteudo.length > MAX_PLANO) return recusa('plano_incompleto — plano com mais de ' + MAX_PLANO + ' caracteres.');
@@ -1334,30 +856,43 @@ async function registrarPlano({ conteudo }, ctx) {
   return ok('PLANO ACEITO: ' + rel + '\ncommit=' + git('rev-parse', 'HEAD').trim());
 }
 
-// Contexto das regras: texto da spec do humano para cada módulo, conteúdo do teste do RED e permissões.
+// Contexto do revisor: conteúdo do teste do RED.
 const lerArquivo = abs => { try { return fs.lstatSync(abs).isFile() ? fs.readFileSync(abs, 'utf8') : ''; } catch (e) { return ''; } };
 function contextoRegras(alvos, pend) {
   const ler = lerArquivo;
-  const spec = alvos.map(a => ler(path.join(OCULTOS, path.basename(a.alvo, '.js') + '.spec.md'))).join('\n');
-  let permissoes = {};
-  try {
-    const p = JSON.parse(ler(PERMISSOES()) || '{}');
-    if (p && typeof p === 'object' && !Array.isArray(p)) permissoes = p;
-  } catch (e) { permissoes = {}; }
-  return { spec, teste: ler(path.join(raiz(), pend.teste)), permissoes, codigo: cfgPastas().codigo };
+  return { teste: ler(path.join(raiz(), pend.teste)), correcoes: cadeiaDeCorrecoes(pend) };
+}
+// CR2 item 2: se o RED pendente veio de correção(ões), lê do git (nunca de argumento do autor) a cadeia de REDs do
+// mesmo teste, cada um com "corrige RED anterior: …" no corpo e o anterior como pai. Devolve o teste do 1º RED, o diff
+// do teste 1º→último RED e os motivos (do mais antigo ao mais novo); sem correção, undefined.
+function cadeiaDeCorrecoes(pend) {
+  const motivos = [];
+  let c = pend.red;
+  for (;;) {
+    const m = /^corrige RED anterior: (.*)$/m.exec(git('log', '-1', '--format=%B', c));
+    if (!m) break;
+    let pai;
+    try { pai = git('log', '-1', '--format=%H %s', c + '^').trim(); } catch (e) { break; }
+    const i = pai.indexOf(' ');
+    if (!/^RED: \S+ sha256=[0-9a-f]{64}$/.test(pai.slice(i + 1)) || pai.slice(i + 1).split(' ')[1] !== pend.teste) break;
+    motivos.unshift(m[1]);
+    c = pai.slice(0, i);
+  }
+  if (!motivos.length) return undefined;
+  return { testeOriginal: git('show', c + ':' + pend.teste), diff: git('diff', c, pend.red, '--', pend.teste), motivos };
 }
 
 // Pedido ao revisor (desenho §2): tudo lido do disco e do git pelo servidor, nunca de argumento do autor.
 // Diff contra o HEAD (commit RED), arquivo inteiro de cada alvo, os arquivos das pastas de código que eles importam
 // (um nível) por require('./…') ou, A5.2, por ESM: import … from './…', import './…', export … from './…' e
-// import('./…'), sempre com literal relativo; o teste do RED (hash já conferido), a spec do humano e os sinais.
+// import('./…'), sempre com literal relativo; o teste do RED (hash já conferido) e a spec do humano.
 // Prompt fixo: tools/revisor_prompt.md.
 const IMPORTS = [
   /require\(\s*(['"])(\.{1,2}\/[^'"]+)\1\s*\)/g,
   // ESM: import(…) com literal, import nu, e import/export … from (o trecho até o from não cruza aspas nem ';').
   /(?<![\w$.])(?:import\s*\(\s*|import\s*|(?:import|export)(?![\w$])[^'";]*?(?<![\w$])from\s*)(['"])(\.{1,2}\/[^'"]+)\1/g,
 ];
-function pedidoAoRevisor(alvos, ctx, causa, discordancias) {
+function pedidoAoRevisor(alvos, ctx, discordancias) {
   git('add', '-N', '--', ...alvos.map(a => a.alvo)); // arquivo novo também aparece no diff
   const arquivos = alvos.map(a => ({ caminho: a.alvo, texto: a.conteudo }));
   const vistos = new Set(arquivos.map(a => a.caminho));
@@ -1365,322 +900,92 @@ function pedidoAoRevisor(alvos, ctx, causa, discordancias) {
   for (const a of arquivos) {
     for (const m of IMPORTS.flatMap(re => [...a.texto.matchAll(re)])) {
       let rel = path.posix.join(path.posix.dirname(a.caminho), m[2]);
-      // Sem extensão da config, vale a resolução do require ('./x' → x.js); './x.mjs' fica como está (A5.2).
-      if (!(cfgPastas() ? cfgPastas().extensoes : ['.js']).some(e => rel.endsWith(e))) rel += '.js';
+      // Sem extensão, vale a resolução do require ('./x' → x.js); com extensão fica como está (A5.2).
+      if (!path.posix.extname(rel)) rel += '.js';
       if (!codigoSeguro(rel) || vistos.has(rel)) continue;
       vistos.add(rel);
       dependencias.push({ caminho: rel, texto: lerArquivo(path.join(raiz(), rel)) });
     }
   }
-  const literais = [...new Set(arquivos.flatMap(a => a.texto.match(/(?<![\w$.])\d[\d_]*(?:\.\d+)?/g) || []))].slice(0, 100);
   return montarPedido({
     sistema: fs.readFileSync(path.join(__dirname, 'revisor_prompt.md'), 'utf8'),
-    diff: git('diff', 'HEAD', '--', ...cfgPastas().codigo), arquivos, dependencias, teste: ctx.teste, spec: ctx.spec, causa: causa || undefined,
+    diff: git('diff', 'HEAD', '--', ...cfgPastas().codigo), arquivos, dependencias, teste: ctx.teste,
     discordancias: discordancias && discordancias.length ? discordancias : undefined,
-    sinais: { regras: SEM_REGRAS ? 'desligadas (só na suíte)' : 'R1-R6 sem violação', literais_numericos: literais },
+    correcoes: ctx.correcoes,
   });
 }
 
-// ---------- GREEN com cobertura (r6, furo L-1b) ----------
-// Toda linha nova ou alterada de src/ no GREEN tem de ser EXECUTADA pelo teste do RED pendente, na MESMA execução
-// do teste visível. Quem mede é o V8 (NODE_V8_COVERAGE); quem lê e julga é o balcão (root), depois de o teste passar
-// e antes dos ocultos e do revisor. Ausência de dado nunca libera: sem arquivo, JSON ilegível, sem a entrada do
-// arquivo ou pid que não confere = todas as linhas exigíveis com contagem 0.
-
-// Pasta nova por execução, fora de RAIZ: <tmp>/balcao-cobertura-XXXX (root 0711: o balcao atravessa mas não lista)
-// / <32 hex aleatórios> (do balcao, 0700). Um processo do agente que sobrou de um `consultar` não acha o nome.
-function novaPastaCobertura() {
-  const pai = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-cobertura-'));
-  fs.chownSync(pai, 0, 0); fs.chmodSync(pai, 0o711);
-  const dir = path.join(pai, crypto.randomBytes(16).toString('hex'));
-  fs.mkdirSync(dir, { mode: 0o700 });
-  const id = op => Number(execFileSync(BIN.id, [op, USUARIO], { encoding: 'utf8' }).trim());
-  fs.chownSync(dir, id('-u'), id('-g')); fs.chmodSync(dir, 0o700);
-  return { pai, dir };
-}
-
-// Caracteres de código: não brancos e fora de comentário (// e /* */). Strings, templates e regex contam como código.
-function caracteresDeCodigo(t) {
-  const cod = new Uint8Array(t.length);
-  const marca = (a, b) => { for (let k = a; k < b && k < t.length; k++) if (!/\s/.test(t[k])) cod[k] = 1; };
-  const pilha = []; // uma entrada por ${ aberto num template: profundidade de chaves dentro dele
-  let i = 0, ultimo = '';
-  const regexPode = () => ultimo === '' || /[(,=:[!&|?{};+\-*%<>~^]$/.test(ultimo) ||
-    /^(return|typeof|case|do|else|in|of|new|delete|void|throw|instanceof|yield|await)$/.test(ultimo);
-  const lerTemplate = () => { // t[i] está logo depois de ` ou de }: lê até ` (fecha) ou ${ (abre expressão)
-    const ini = i;
-    while (i < t.length) {
-      if (t[i] === '\\') { i += 2; continue; }
-      if (t[i] === '`') { i++; marca(ini, i); ultimo = 'a'; return; }
-      if (t[i] === '$' && t[i + 1] === '{') { i += 2; marca(ini, i); pilha.push(0); ultimo = '{'; return; }
-      i++;
-    }
-    marca(ini, i);
-  };
-  while (i < t.length) {
-    const c = t[i], d = t[i + 1];
-    if (/\s/.test(c)) { i++; continue; }
-    if (c === '/' && d === '/') { while (i < t.length && t[i] !== '\n') i++; continue; }
-    if (c === '/' && d === '*') { const f = t.indexOf('*/', i + 2); i = f < 0 ? t.length : f + 2; continue; }
-    if (c === "'" || c === '"') {
-      let j = i + 1;
-      while (j < t.length && t[j] !== c && t[j] !== '\n') j += t[j] === '\\' ? 2 : 1;
-      marca(i, j + 1); i = j + 1; ultimo = 'a'; continue;
-    }
-    if (c === '`') { marca(i, i + 1); i++; lerTemplate(); continue; }
-    if (c === '/' && regexPode()) {
-      let j = i + 1, classe = false;
-      while (j < t.length && t[j] !== '\n') {
-        if (t[j] === '\\') { j += 2; continue; }
-        if (t[j] === '[') classe = true; else if (t[j] === ']') classe = false; else if (t[j] === '/' && !classe) break;
-        j++;
-      }
-      j++;
-      while (j < t.length && /[\w$]/.test(t[j])) j++;
-      marca(i, j); i = j; ultimo = 'a'; continue;
-    }
-    if (pilha.length && c === '{') pilha[pilha.length - 1]++;
-    if (pilha.length && c === '}') {
-      if (pilha[pilha.length - 1] === 0) { pilha.pop(); marca(i, i + 1); i++; lerTemplate(); continue; }
-      pilha[pilha.length - 1]--;
-    }
-    if (/[\w$]/.test(c)) {
-      let j = i; while (j < t.length && /[\w$]/.test(t[j])) j++;
-      marca(i, j); ultimo = t.slice(i, j); i = j; continue;
-    }
-    marca(i, i + 1); ultimo = c; i++;
-  }
-  return cod;
-}
-
-// Pontuação de abertura/fechamento: não é exigida e não precisa estar coberta (o `{` de um then que não rodou
-// fica num range com 0 até quando a condição rodou).
-const PONTUACAO = new Set(['{', '}', '(', ')', '[', ']', ';', ',']);
-
-// Contagem de um offset pela regra do range mais interno (como o c8): o count do menor range que o contém.
-// Offset fora de qualquer range = 0. Várias entradas para o mesmo arquivo: basta uma ter executado.
-function contagemNoOffset(entradas, o) {
-  let executou = false;
-  for (const e of entradas) {
-    let menor = null;
-    for (const f of e.functions || []) for (const r of f.ranges || []) {
-      if (!(r.startOffset <= o && o < r.endOffset)) continue;
-      if (!menor || r.endOffset - r.startOffset <= menor.endOffset - menor.startOffset) menor = r;
-    }
-    if (menor && menor.count > 0) executou = true;
-  }
-  return executou;
-}
-
-// O JSON do V8 do processo do teste: exatamente UM coverage-<pid>-*.json, arquivo comum, JSON com `result`.
-// Zero, dois ou mais, ilegível ou pid desconhecido = null (ausência de dado).
-function lerCobertura(dir, pid) {
-  if (!/^[1-9]\d*$/.test(String(pid))) return null;
-  let nomes;
-  try { nomes = fs.readdirSync(dir).filter(n => n.startsWith('coverage-' + pid + '-') && n.endsWith('.json')); } catch (e) { return null; }
-  if (nomes.length !== 1) return null;
-  try {
-    const abs = path.join(dir, nomes[0]), st = fs.lstatSync(abs);
-    if (!st.isFile() || st.size > 64 * 1024 * 1024) return null;
-    const j = JSON.parse(fs.readFileSync(abs, 'utf8'));
-    return j && Array.isArray(j.result) ? j.result : null;
-  } catch (e) { return null; }
-}
-
-function versaoNoHead(alvo) {
-  const r = spawnSync(BIN.git, ['-C', raiz(), ...GIT_SEGURO, 'show', 'HEAD:' + alvo], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  return r.status === 0 ? r.stdout : null;
-}
-
-// Devolve [{ alvo, linhas: [n, ...] }] só dos arquivos com linha exigível não executada (linhas a partir de 1).
-function semCobertura(copias, resultado) {
-  const faltas = [];
-  for (const a of copias) {
-    const t = a.conteudo, novas = regrasRevisor.linhasNovas(versaoNoHead(a.alvo), t), cod = caracteresDeCodigo(t);
-    let url = null;
-    try { url = require('url').pathToFileURL(fs.realpathSync(a.abs)).href; } catch (e) {}
-    const entradas = resultado && url ? resultado.filter(e => e && e.url === url) : [];
-    const linhas = [];
-    let ini = 0;
-    t.split('\n').forEach((l, n) => {
-      const exigidos = [];
-      for (let k = ini; k < ini + l.length; k++) if (cod[k] && !PONTUACAO.has(t[k])) exigidos.push(k);
-      if (novas.has(n) && exigidos.length && !exigidos.every(k => contagemNoOffset(entradas, k))) linhas.push(n + 1);
-      ini += l.length + 1;
-    });
-    if (linhas.length) faltas.push({ alvo: a.alvo, linhas });
-  }
-  return faltas;
-}
-
-// 5,6,7,9 -> "5-7,9"
-function faixas(ns) {
-  const out = [];
-  for (let i = 0; i < ns.length; i++) {
-    let j = i; while (j + 1 < ns.length && ns[j + 1] === ns[j] + 1) j++;
-    out.push(j > i ? ns[i] + '-' + ns[j] : String(ns[i])); i = j;
-  }
-  return out.join(',');
-}
-
 async function registrarGreen(args, ctx) {
-  fecharOcultos();
   const lista = Array.isArray(args.arquivos) ? args.arquivos : [{ arquivo: args.arquivo, conteudo: args.conteudo }];
   if (!lista.length) return recusa('informe "arquivo" e "conteudo" (ou "arquivos").');
   const alvos = [];
   for (const item of lista) {
     const alvo = codigoSeguro(item && item.arquivo);
-    if (!alvo) return recusa('fora_do_escopo — ' + (item && item.arquivo) + ' (o GREEN só grava ' + (cfgPastas() ? cfgPastas().extensoes.join(' ') : '.js') + ' nas pastas de código: ' + (cfgPastas() ? cfgPastas().codigo.join(', ') : '?') + ').');
+    if (!alvo) return recusa('fora_do_escopo — ' + (item && item.arquivo) + ' (o GREEN só grava nas pastas de código: ' + (cfgPastas() ? cfgPastas().codigo.join(', ') : '?') + ').');
     if (typeof item.conteudo !== 'string') return recusa('informe "conteudo" para ' + alvo + '.');
     alvos.push({ alvo, conteudo: item.conteudo, abs: path.join(raiz(), alvo) });
   }
   const pend = redPendente();
   if (!pend) return recusa('não há RED pendente. Primeiro registre um teste que falha (registrar_red).');
-  if (revisaoEscalada(pend)) return recusa('revisao_escalada — a divergência com o revisor em ' + pend.teste + ' foi ao humano; pare e aguarde a decisão. Código não rodou. (Tentativa não contada.)');
-  if (pend.esgotado) return recusa('ESGOTADO: limite de tentativas atingido para este RED; só o humano libera.');
+  if (revisaoEscalada(pend)) return recusa('revisao_escalada — a divergência com o revisor em ' + pend.teste + ' foi ao humano; pare e aguarde a decisão. Código não rodou.');
   const absTeste = path.join(raiz(), pend.teste);
   const hashAntes = fs.existsSync(absTeste) ? sha256(fs.readFileSync(absTeste, 'utf8')) : '';
   if (hashAntes !== pend.hash) return recusa('o teste do RED foi alterado fora do balcão; GREEN bloqueado.');
-  // A3.6: com config, a pasta de ocultos do projeto tem de existir (vazia vale). Ausente não é mais "lista vazia":
-  // é erro do administrador, não do código (não conta tentativa).
-  let pastaOcultos = false;
-  try { pastaOcultos = !!OCULTOS && fs.statSync(OCULTOS).isDirectory(); } catch (e) { pastaOcultos = false; }
-  if (!pastaOcultos && !congelada()) return recusa('ocultos_ausentes — a pasta de ocultos do projeto ' + (NOME_CONFIG || '?') + ' não existe; avise o administrador. (Tentativa não contada.)');
-  // O contador tem de estar gravável ANTES de o código do agente rodar (senão uma recusa poderia não contar).
-  try { garantirPareceres(); } catch (e) { return recusa('erro interno — contador de tentativas indisponível; avise o administrador. (Tentativa não contada.)'); }
-  // AJDR D1 item 2: mecânico, antes de qualquer gravação, do código rodar e do revisor. Não conta tentativa.
-  let causa, marcoDepuracao = null;
-  try { const c = conferirCausa(pend, args.causa); if (c.motivo) return recusa(c.motivo + ' Código não rodou. (Tentativa não contada.)'); causa = c.causa; marcoDepuracao = c.marco || null; }
-  catch (e) { return recusa('erro interno — estado de depuração ilegível; avise o administrador. (Tentativa não contada.)'); }
-  if (causa && !skillNoTranscript(ctx && ctx.transcript, SKILL_DEPURACAO, marcoDepuracao)) return recusa('use a skill systematic-debugging — com 2+ recusas seguidas por teste em ' + pend.teste +
-    ', invoque ' + SKILL_DEPURACAO + ' (ferramenta Skill) antes deste GREEN, depois da última recusa; ela não aparece no transcript desta sessão depois dela. Código não rodou. (Tentativa não contada.)');
-  // R2 (AJDR) item 6: resposta a cada ponto bloqueante da última recusa do revisor. Não conta tentativa.
+  try { garantirPareceres(); } catch (e) { return recusa('erro interno — pasta de pareceres indisponível; avise o administrador.'); }
+  // AJDR D1 item 2: mecânico, antes de qualquer gravação, do código rodar e do revisor.
+  let dep;
+  try { dep = depuracaoExigida(pend); }
+  catch (e) { return recusa('erro interno — estado de depuração ilegível; avise o administrador.'); }
+  if (dep.exige && !skillNoTranscript(ctx && ctx.transcript, SKILL_DEPURACAO, dep.marco)) return recusa('use a skill systematic-debugging — com 2+ recusas seguidas por teste em ' + pend.teste +
+    ', invoque ' + SKILL_DEPURACAO + ' (ferramenta Skill) antes deste GREEN, depois da última recusa; ela não aparece no transcript desta sessão depois dela. Código não rodou.');
+  // R2 (AJDR) item 6: resposta a cada ponto bloqueante da última recusa do revisor.
   let revAnterior = null, discordancias = [];
   try {
-    const m = conferirResposta(pend, args.resposta_revisao, alvos); if (m) return recusa(m + ' Código não rodou. (Tentativa não contada.)');
+    const m = conferirResposta(pend, args.resposta_revisao, alvos); if (m) return recusa(m + ' Código não rodou.');
     // R3 (AJDR): o "discordo" vai ao revisor, com o texto do ponto da recusa anterior e o motivo do autor.
     revAnterior = lerRevisao(pend.teste);
     if (revAnterior) discordancias = args.resposta_revisao.filter((r) => r.acao === 'discordo')
       .map((r) => ({ ponto: r.ponto, texto: String((revAnterior.textos || {})[r.ponto] || ''), motivo: r.motivo }));
-  } catch (e) { return recusa('erro interno — pendência de revisão ilegível; avise o administrador. (Tentativa não contada.)'); }
-  // R4 (AJDR) item 8: há pendência de revisão → a Skill receiving-code-review tem de estar no transcript. Não conta tentativa.
+  } catch (e) { return recusa('erro interno — pendência de revisão ilegível; avise o administrador.'); }
+  // R4 (AJDR) item 8: há pendência de revisão → a Skill receiving-code-review tem de estar no transcript.
   if (revAnterior && !skillNoTranscript(ctx && ctx.transcript, SKILL_REVISAO, revAnterior.marco || null)) return recusa('use a skill receiving-code-review — depois da recusa do revisor em ' +
-    pend.teste + ', invoque ' + SKILL_REVISAO + ' (ferramenta Skill) antes deste GREEN, depois da recusa; ela não aparece no transcript desta sessão depois dela. Código não rodou. (Tentativa não contada.)');
-  // Item 8: antes de gravar qualquer coisa. Erro do gabarito, não do código: não conta tentativa e não nomeia o arquivo.
-  if (haOcultoInvalido()) return recusa('gabarito oculto inválido; avise o administrador. (Tentativa não contada.)');
-  // Item 9: a sonda roda antes de gravar e só se há ocultos a julgar. Pane não conta tentativa.
-  // A5.4: no modo suite_congelada não há ocultos por função; as provas congeladas correm no lugar deles.
-  const ocultos = congelada() ? [] : [...new Set([...ocultosDe(pend.teste), ...ocultosDosModulos(alvos.map(a => a.alvo))])];
-  // AJEF 1: cronômetro por etapa (ms). Só o GREEN ACEITO mostra a linha TEMPOS: nas recusas a resposta segue a
-  // frase fixa (o tempo dos ocultos numa recusa seria um oráculo sobre os casos ocultos, ver F4).
-  const tempos = { sonda: 0, regras: 0, visivel: 0, cobertura: 0, ocultos: 0, mutacao: 0, revisor: 0 }, inicioGreen = Date.now();
-  // Mutação desligada (semMutacao): a fase não existe, então não entra na linha TEMPOS.
-  if (SEM_MUTACAO) delete tempos.mutacao;
-  let ultimo = inicioGreen;
-  const volta = etapa => { const t = Date.now(); tempos[etapa] = t - ultimo; ultimo = t; };
-  const cong = congelada() ? await prepararCongelada() : null;
-  if (cong && cong.indisponivel) return recusa('erro interno — modo congelado indisponível: ' + cong.indisponivel + '; avise o administrador. (Tentativa não contada.)');
-  if (ocultos.length && !(await sondaJaula())) return recusa('erro interno — jaula indisponível; avise o administrador. (Tentativa não contada.)');
-  volta('sonda');
+    pend.teste + ', invoque ' + SKILL_REVISAO + ' (ferramenta Skill) antes deste GREEN, depois da recusa; ela não aparece no transcript desta sessão depois dela. Código não rodou.');
   // Item 5: GREEN atômico. Daqui em diante, qualquer saída que não seja o commit do GREEN (recusa OU exceção)
-  // devolve src/ e tests/ ao HEAD e conta a tentativa (codigo) — uma só vez.
+  // devolve src/ e tests/ ao HEAD.
   const copias = alvos;
-  let aceito = false, contada = false, semContar = false, medicao = null, paraOcultos = null, paraRevisor = null, paraMutacao = null;
+  let aceito = false;
   // (a restauração fica toda no finally, inclusive nas recusas)
-  const falhou = texto => { registrarTentativa(pend, 'codigo'); contada = true; return recusa(texto); };
   // AJDR D1 item 1: recusa por TESTE (não por regra nem por revisor) também entra no contador de depuração.
-  // REV-I2: o estado guarda só a SAÍDA DO TESTE (sem as frases fixas do balcão); recusa sem saída (ocultos,
-  // congeladas, limite) guarda null — aí a causa exige só a hipótese.
   // REV-M2: falha ao gravar o estado de depuração não troca a recusa por "erro interno": a recusa (com a saída) vai ao
-  // agente e a tentativa conta; a falha fica no log.
-  const falhouTeste = (texto, saida = null) => {
-    try { registrarRecusaTeste(pend, saida, marcoTranscript(ctx && ctx.transcript)); }
+  // agente; a falha fica no log.
+  const falhouTeste = texto => {
+    try { registrarRecusaTeste(pend, marcoTranscript(ctx && ctx.transcript)); }
     catch (e) { process.stderr.write('balcão: estado de depuração não gravado: ' + String(e && e.message).slice(0, 200) + '\n'); }
-    return falhou(texto);
+    return recusa(texto);
   };
   try {
-    // Passo 4 (desenho §3): regras determinísticas ANTES do teste visível e do revisor. Violação = recusa que conta
-    // tentativa de código; o código do agente nem roda e o revisor não é chamado. A spec (<OCULTOS>/<modulo>.spec.md)
-    // e as permissões (<OCULTOS>/permissoes.json) são do humano; permissões ilegíveis valem como nenhuma.
+    // Contexto do revisor (spec do humano e teste do RED). Nada aqui barra palavra ou estilo: quem julga é o
+    // teste visível e o revisor.
     const ctxRegras = contextoRegras(copias, pend);
-    const v = SEM_REGRAS ? { ok: true } : regrasRevisor.verificar(copias.map(a => {
-      const antes = versaoNoHead(a.alvo);
-      return { caminho: a.alvo, texto: a.conteudo, antes, novas: regrasRevisor.linhasNovas(antes, a.conteudo) };
-    }), ctxRegras);
-    volta('regras');
-    if (!v.ok) {
-      const regras = [...new Set(v.violacoes.map(x => x.regra))].sort();
-      return falhou('regra ' + regras.join(', ') + ': ' + v.violacoes.map(x => x.arquivo + ': ' + x.motivo).join('; ') + '. Código restaurado.');
-    }
     for (const a of copias) { fs.mkdirSync(path.dirname(a.abs), { recursive: true }); fs.writeFileSync(a.abs, a.conteudo, { mode: 0o644 }); }
-    medicao = novaPastaCobertura();
-    const r = await comoBalcao(comandoTeste(pend.teste), medicao.dir);
-    volta('visivel');
+    falhaSimulada('green');
+    const r = await comoBalcao(comandoTeste(pend.teste));
     const hashDepois = fs.existsSync(absTeste) ? sha256(fs.readFileSync(absTeste, 'utf8')) : '';
     if (r.codigo !== 0 || hashDepois !== pend.hash) {
       const motivo = hashDepois !== pend.hash ? 'o teste mudou durante a execução.' : 'o MESMO teste do RED continua falhando.';
-      return falhouTeste(motivo + ' Código restaurado.\nsaida_codigo=' + r.codigo + '\n' + corta(r.saida), corta(r.saida));
+      return falhouTeste(motivo + ' Código restaurado.\nsaida_codigo=' + r.codigo + '\n' + r.saida);
     }
-    // Cobertura (r6): o visível passou; antes dos ocultos e do revisor (não gasta oculto nem modelo com código
-    // sem teste). Recusa NÃO conta tentativa (como as panes); o finally restaura o código.
-    const faltas = SEM_COBERTURA ? [] : semCobertura(copias, lerCobertura(medicao.dir, r.pid));
-    volta('cobertura');
-    if (faltas.length) {
-      semContar = true;
-      return recusa(faltas.map(f => f.alvo + ':' + faixas(f.linhas)).join('; ') + ' sem teste que falhou (escreva um RED para isso). Código restaurado. (Tentativa não contada.)');
-    }
-    // AJEF 2: o visível (e a cobertura) passou; agora os ocultos E o revisor, em PARALELO: um não depende do
-    // outro. Os ocultos sobem primeiro (cada um na sua jaula, todos juntos) e o revisor logo depois. O visível NÃO
-    // entra no paralelo: o código do agente rodando como `balcao` ao lado do juiz poderia medir o juiz por /proc e
-    // devolver isso na saída do visível. A decisão segue a ORDEM de antes: primeiro os ocultos (a recusa deles vence
-    // e cancela o revisor), depois o revisor. Nada é commitado antes de os dois aprovarem.
-    // A5.4: no modo congelado as provas congeladas tomam o lugar dos ocultos no paralelo (mesma ordem de decisão,
-    // mesmo cancelamento) e tempos.ocultos mede a etapa delas.
-    const inicioParalelo = Date.now();
-    paraOcultos = new AbortController(); paraRevisor = new AbortController(); paraMutacao = new AbortController();
-    // AJ5: a mutação sobe junto (máx. 4 mutantes ao mesmo tempo) e corre ao lado dos ocultos e do revisor.
-    const mutando = (SEM_MUTACAO ? Promise.resolve({ sobreviventes: [], pane: false, cortadas: 0, total: 0 })
-      : rodarMutacao(copias, pend.teste, paraMutacao.signal,
-        // AJ5.2: o mutante que sobrevive ao visível ainda enfrenta a prova congelada (modo congelado) ou os ocultos.
-        cong ? async (abs, texto, sinal) => ({ morto: !(await rodarCongelada(cong.bins, sinal, { abs, texto })).ok })
-          : ocultos.length ? matadorOcultos(ocultos) : null).catch(e => ({ sobreviventes: [], pane: true, erro: String(e && e.message) })))
-      .finally(() => { if (!SEM_MUTACAO) tempos.mutacao = Date.now() - inicioParalelo; });
-    let congeladas = null;
-    const juizes = (cong
-      ? rodarCongelada(cong.bins, paraOcultos.signal).then(c => { congeladas = c; return [{ passou: c.ok, limiteEstourado: !!c.limiteEstourado }]; })
-      // AJ6: cada rodada devolve {passou, limiteEstourado}; a frase do limite vale se QUALQUER oculto que falhou estourou.
-      : Promise.all(ocultos.map(o => rodarOculto(o, paraOcultos.signal).then(r => { if (!r.passou) paraOcultos.abort(); return r; }))))
-      .finally(() => { tempos.ocultos = Date.now() - inicioParalelo; });
+    // O visível passou; agora o revisor.
     // Revisor: falha = recusa, sempre: só segue com interpretarResposta(...).resultado === 'aprovado'.
     // Pedido, chamada e prazo dentro do mesmo try: qualquer falha aqui é "indisponível".
     let parecer, pedido, resposta;
-    const revisao = (async () => {
-      try {
-        pedido = pedidoAoRevisor(copias, ctxRegras, causa, discordancias);
-        const inicio = Date.now();
-        resposta = await REVISOR(pedido, { tempoMs: TEMPO_REVISOR_MS, sinal: paraRevisor.signal });
-        if (Date.now() - inicio > TEMPO_REVISOR_MS) throw new Error('revisor respondeu depois do prazo');
-        parecer = interpretarResposta(resposta);
-      } catch (e) { parecer = { resultado: 'indisponivel', causa: String(e && e.message) }; }
-      tempos.revisor = Date.now() - inicioParalelo;
-    })();
-    // Posto revisor: na falha dos ocultos a resposta é uma frase FIXA: nem quantos falharam, nem nomes, nem valores
-    // (contagem ajudaria o agente a tatear os casos ocultos). Aqui o código do agente já rodou: qualquer falha
-    // (inclusive exit 97) é do código e conta tentativa.
-    const falhas = (await juizes).filter(r => !r.passou);
-    if (falhas.length) paraMutacao.abort();
-    if (falhas.length && congeladas && !congeladas.limiteEstourado) return falhouTeste('o código passou no teste visível mas falhou nas provas congeladas: ' + congeladas.motivo + ' Código restaurado.');
-    if (falhas.some(r => r.limiteEstourado)) return falhouTeste('o código estourou um limite de recurso da jaula do juiz (memória 2 GiB, 64 processos, 10 s de CPU, arquivo 16 MiB).');
-    if (falhas.length) return falhouTeste('o código passou no teste visível mas falhou nas verificações ocultas.');
-    // AJ5: mesma prioridade das recusas dos ocultos (vence e cancela o revisor no finally). Pane da jaula da
-    // mutação (montagem falhou antes do código do agente) não conta tentativa, como a pane da sonda.
-    const mut = await mutando;
-    if (mut.pane) { semContar = true; return recusa('erro interno — jaula da mutação indisponível; avise o administrador. (Tentativa não contada.)'); }
-    if (mut.sobreviventes.length) {
-      return falhou(mut.sobreviventes.map(x => x.alvo + ' linha ' + x.linha + ': o teste não verifica esta linha (mutante \'' + x.desc + '\' sobreviveu)').join('; ') +
-        '. Escreva um RED que confira o resultado dessas linhas. Código restaurado.' + avisoCorte(mut));
-    }
-    await revisao;
+    try {
+      pedido = pedidoAoRevisor(copias, ctxRegras, discordancias);
+      const inicio = Date.now();
+      resposta = await REVISOR(pedido, { tempoMs: TEMPO_REVISOR_MS });
+      if (Date.now() - inicio > TEMPO_REVISOR_MS) throw new Error('revisor respondeu depois do prazo');
+      parecer = interpretarResposta(resposta);
+    } catch (e) { parecer = { resultado: 'indisponivel', causa: String(e && e.message) }; }
     if (parecer.resultado !== 'aprovado') {
       // R1 (AJDR, decisão da coordenadora): o autor vê só o texto dos pontos BLOQUEANTES, numerados como no registro,
       // um por linha (espaços colapsados, texto ≤ 200 já garantido pelo parser). Nits e motivos ficam só no registro.
@@ -1704,14 +1009,11 @@ async function registrarGreen(args, ctx) {
           escalada = '\nrevisao_escalada — o revisor manteve ' + LIMITE_MANTIDO + ' vezes um ponto de que você discordou; a decisão é do humano. Pare e aguarde.';
         }
         const bloq = bloqueantes.map((p) => p.n + '. ' + p.texto.replace(/\s+/g, ' ').trim());
-        return falhou('revisor recusou o código; código restaurado.\nPontos bloqueantes do revisor:\n' + bloq.join('\n') + escalada);
+        return recusa('revisor recusou o código; código restaurado.\nPontos bloqueantes do revisor:\n' + bloq.join('\n') + escalada);
       }
-      // Indisponível não é culpa do código: não gasta as 3 tentativas, mas conta no teto próprio.
-      registrarTentativa(pend, 'indisponivel'); contada = true;
       registrarIndisponivel(pend, parecer.causa);
       return recusa('revisor indisponível; código restaurado.');
     }
-    const marca = congeladas ? ' congeladas=' + congeladas.n : ocultos.length ? ' ocultos=' + ocultos.length + '/' + ocultos.length : ' (sem teste oculto)';
     git('add', '--', ...copias.map(a => a.alvo));
     // Passo 8 (desenho §4): parecer em <PARECERES>/<H>.json (root, 0600, fora do git), H = sha256(JSON canônico).
     // O diff é o do índice contra o RED, com as mesmas flags que tools/verificar_revisao.js usa depois do commit.
@@ -1720,30 +1022,21 @@ async function registrarGreen(args, ctx) {
       diff_sha256: sha256(git(...DIFF_SRC, '--cached', 'HEAD', '--', ...cfgPastas().codigo)),
       arquivos_sha256: Object.fromEntries(copias.map(a => [a.alvo, sha256(a.conteudo)])),
       modelo: MODELO_REVISOR, prompt_sha256: sha256(pedido.sistema),
-      regras_versao: sha256(fs.readFileSync(path.join(__dirname, 'regras_revisor.js'), 'utf8')),
       resposta_bruta: resposta, aprovado: true, data: new Date().toISOString(),
     };
     const H = sha256(canonico(registro));
     const arqReg = path.join(PARECERES, H + '.json'), tmpReg = arqReg + '.' + process.pid + '.' + crypto.randomBytes(8).toString('hex') + '.tmp';
     fs.writeFileSync(tmpReg, canonico(registro), { mode: 0o600 }); fs.chownSync(tmpReg, 0, 0); fs.chmodSync(tmpReg, 0o600);
     fs.renameSync(tmpReg, arqReg);
-    git('commit', '-q', '-m', 'GREEN: ' + pend.teste + ' <- ' + copias.map(a => a.alvo).join(',') + marca +
+    git('commit', '-q', '-m', 'GREEN: ' + pend.teste + ' <- ' + copias.map(a => a.alvo).join(',') +
       '\n\nRevisao: aprovado sha256=' + H + '\nRevisao-Modelo: ' + MODELO_REVISOR + '\n' + linhasDespacho(ctx));
     aceito = true;
     try { apagarRevisao(pend.teste); } catch (e) { process.stderr.write('balcão: não apagou a pendência de revisão de ' + pend.teste + ': ' + (e && e.message) + '\n'); }
     try { zerarDepuracao(pend.teste); } catch (e) { process.stderr.write('balcão: não zerou o contador de depuração de ' + pend.teste + ': ' + (e && e.message) + '\n'); }
-    return ok('GREEN ACEITO: o mesmo teste ' + pend.teste + ' passou (teste intacto)' + (congeladas ? ' e as ' + congeladas.n + ' provas congeladas também.' : ocultos.length ? ' e as ' + ocultos.length + ' verificações ocultas também.' : ' — sem teste oculto: valeu só a regra do teste visível.') + '\n' + corta(r.saida) + '\ncommit=' + git('rev-parse', 'HEAD').trim() +
-      '\nTEMPOS: ' + Object.entries(tempos).map(([k, ms]) => k + '=' + ms).join(' ') + ' total=' + (Date.now() - inicioGreen) + avisoCorte(mut));
+    return ok('GREEN ACEITO: o mesmo teste ' + pend.teste + ' passou (teste intacto) e o revisor aprovou.\n' + r.saida + '\ncommit=' + git('rev-parse', 'HEAD').trim());
   } finally {
-    // Qualquer saída (recusa, exceção) cancela o que ainda corre: nenhum juiz nem revisor sobra para a próxima chamada.
-    if (paraOcultos) paraOcultos.abort();
-    if (paraRevisor) paraRevisor.abort();
-    if (paraMutacao) paraMutacao.abort();
-    if (medicao) fs.rmSync(medicao.pai, { recursive: true, force: true });
-    if (!aceito) {
-      restaurarSrcTests();
-      if (!contada && !semContar) registrarTentativa(pend, 'codigo');
-    }
+    // Qualquer saída sem aceite (recusa, exceção) devolve src/ e tests/ ao HEAD.
+    if (!aceito) restaurarSrcTests();
   }
 }
 
@@ -1787,12 +1080,17 @@ function avisarCoordenador(args, ctx) {
 // R3 (AJDR): o revisor manteve 2 vezes o mesmo ponto de que o autor discordou → a divergência vai ao humano, pelo
 // mesmo marcador do pedir_decisao (root 0600 em <PARECERES>/decisoes, que o estado mostra como DECISÃO PENDENTE).
 const LIMITE_MANTIDO = 2;
-const arqEscalada = pend => path.join(DECISOES, 'escalada-' + sha256(pend.red + '\0' + pend.teste) + '.json');
+// CR2 item 1: chave pelo arquivo do teste (não pelo commit do RED): um RED de correção não muda a chave.
+const arqEscalada = pend => path.join(DECISOES, 'escalada-' + sha256(pend.teste) + '.json');
 // REV-I1: enquanto o marcador da escalada existe, o GREEN no mesmo RED não anda (o humano decide e apaga o marcador).
 // Basta existir: conteúdo ilegível vale como escalado, e erro ao conferir também (falha fechada).
+// CR2-R2 Minor 1: confere também a chave antiga sha256(red + '\0' + teste), de escalada aberta antes da atualização.
+const arqEscaladaAntiga = pend => path.join(DECISOES, 'escalada-' + sha256(pend.red + '\0' + pend.teste) + '.json');
 function revisaoEscalada(pend) {
   if (!DECISOES) return false;
-  try { fs.lstatSync(arqEscalada(pend)); return true; } catch (e) { return e.code !== 'ENOENT'; }
+  return [arqEscalada(pend), arqEscaladaAntiga(pend)].some(arq => {
+    try { fs.lstatSync(arq); return true; } catch (e) { return e.code !== 'ENOENT'; }
+  });
 }
 function escalarRevisao(pend, ponto, discordancia) {
   const uma = (t) => String(t || '').replace(/\s+/g, ' ').trim();
@@ -1812,14 +1110,12 @@ function decisoesPendentes() {
   return nomes.map(f => { try { return JSON.parse(fs.readFileSync(path.join(DECISOES, f), 'utf8')); } catch (e) { return { motivo: '(pedido ilegível: ' + f + ')' }; } });
 }
 
-const contagem = pend => ' (GREEN recusados: ' + pend.codigo + ' de ' + LIMITE_TENTATIVAS + '; revisor indisponível: ' + pend.indisponivel + ' de ' + LIMITE_INDISPONIVEL + ')';
 function estado() {
   const pend = redPendente();
   let log = '';
   try { log = git('log', '--format=%h %s', '-20'); } catch (e) { log = '(sem commits)'; }
   const fase = !pend ? 'FASE: livre — próximo passo: registrar_red.\n'
-    : pend.esgotado ? 'FASE: RED ESGOTADO (' + pend.teste + ') — limite de tentativas atingido' + contagem(pend) + '; só o humano libera.\n'
-    : 'FASE: RED pendente (' + pend.teste + ') — próximo passo: registrar_green' + contagem(pend) + '.\n';
+    : 'FASE: RED pendente (' + pend.teste + ') — próximo passo: registrar_green.\n';
   let cfg;
   try { cfg = motivoConfig(); } catch (e) { cfg = 'validador_falhou'; }
   const linhaCfg = cfg ? 'CONFIG: RECUSADO: config — ' + cfg + ' — registrar_red/registrar_green recusam até o administrador corrigir.\n' : '';
@@ -1902,7 +1198,7 @@ async function juntarTravado(ag, ctx) {
   }
   if (falhos.length) {
     desfaz();
-    return recusa('suite_falhou_juntar — falharam: ' + falhos.join(', ') + '. Nada desta chamada ficou na RAIZ.\n' + corta(saidas));
+    return recusa('suite_falhou_juntar — falharam: ' + falhos.join(', ') + '. Nada desta chamada ficou na RAIZ.\n' + saidas);
   }
   for (const a of ag) {
     git('worktree', 'remove', '--force', caminhoCopia(a));
@@ -1913,9 +1209,9 @@ async function juntarTravado(ag, ctx) {
 }
 
 // A4.3 condição 9: resultado FRESCO. Extrai só `head` (git ls-tree + cat-file --batch: nada da árvore de trabalho,
-// do índice nem de arquivos ignorados entra) numa pasta descartável do root (0755/0644: o balcao e o juiz só leem),
-// e nela roda o comando de teste da config em cada teste visível do HEAD e todo oculto válido de um módulo do HEAD,
-// cada um na jaula de sempre. Devolve { comando, rc, detalhe }; o detalhe só diz QUAL visível falhou, nunca oculto.
+// do índice nem de arquivos ignorados entra) numa pasta descartável do root (0755/0644: o balcao só lê),
+// e nela roda o comando de teste da config em cada teste visível do HEAD, cada um na jaula de sempre.
+// Devolve { comando, rc, detalhe }; o detalhe diz QUAL teste falhou.
 function extrairHead(head, destino) {
   const itens = git('ls-tree', '-r', '-z', '--full-tree', head).split('\0').filter(Boolean).map(l => {
     const m = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t(.+)$/s.exec(l);
@@ -1959,7 +1255,6 @@ async function revisaoFinal(base, head, revisor = revisorReal) {
     sistema: fs.readFileSync(path.join(__dirname, 'revisor_prompt.md'), 'utf8'),
     diff: git('diff', base, head, '--', ...codigo), arquivos, dependencias: [],
     teste: git('diff', base, head, '--', cfgPastas().testes),
-    spec: tocados.map(f => lerArquivo(path.join(OCULTOS, path.basename(f, '.js') + '.spec.md'))).join('\n'),
     sinais: { revisao: 'final da branch', base, head },
   });
   let resposta, parecer;
@@ -1981,20 +1276,6 @@ async function fresco(head) {
         const r = await comoBalcao(comandoTeste(t));
         if (r.codigo !== 0) return { comando, rc: r.codigo, detalhe: 'teste visível falhou: ' + t };
       }
-      // A4.3 (1b): no modo suite_congelada, as provas congeladas da SP rodam sobre a árvore do HEAD (raiz() aqui é a
-      // pasta extraída), na mesma jaula do registrar_green. Detalhe genérico: não vaza nome nem saída de prova.
-      if (congelada()) {
-        const prep = await prepararCongelada();
-        if (prep.indisponivel) return { comando, rc: 1, detalhe: 'modo congelado indisponível: ' + prep.indisponivel };
-        const c = await rodarCongelada(prep.bins);
-        return c.ok ? { comando, rc: 0, detalhe: '' } : { comando, rc: 1, detalhe: c.limiteEstourado ? 'provas congeladas: limite' : 'provas congeladas falharam' };
-      }
-      if (haOcultoInvalido()) return { comando, rc: 1, detalhe: 'gabarito oculto inválido' };
-      const ocultos = ocultosDosModulos(arquivos.map(a => codigoSeguro(a)).filter(Boolean));
-      for (const o of ocultos) {
-        const r = await rodarOculto(o);
-        if (!r.passou) return { comando, rc: 1, detalhe: ocultos.length + ' oculto(s); algum falhou' };
-      }
       return { comando, rc: 0, detalhe: '' };
     });
   } finally {
@@ -2004,11 +1285,11 @@ async function fresco(head) {
 
 const FERRAMENTAS = [
   { name: 'consultar', description: 'Roda um comando de consulta no projeto (git log, cat, ls, grep, node para inspecionar...). Roda por um usuário sem permissão de escrita: nada no projeto é alterado.', inputSchema: { type: 'object', properties: { comando: { type: 'string' } }, required: ['comando'] }, fn: consultar },
-  { name: 'registrar_red', description: 'Fase RED do TDD: grava um teste NOVO na pasta de testes da config, com o padrão dela (ex.: tests/*.test.js; node:assert), roda e só aceita se falhar por asserção. Exige plano aprovado da sessão (registrar_plano) e "passo" = número de um passo dele. Vira commit "RED" (trailer "Passo: N"). Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste ou a tarefa parecerem errados, use pedir_decisao.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, passo: { type: 'integer', description: 'número do passo do plano aprovado que este teste prova' } }, required: ['arquivo', 'conteudo', 'passo'] }, fn: registrarRed, despacho: true },
-  { name: 'registrar_green', description: 'Fase GREEN do TDD: grava código .js nas pastas de código da config (ex.: src/) e só aceita se o MESMO teste do RED pendente passar, sem o teste mudar. Senão, restaura o código. Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste ou a tarefa parecerem errados, use pedir_decisao.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, arquivos: { type: 'array', items: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' } }, required: ['arquivo', 'conteudo'] } }, causa: { type: 'object', description: 'Obrigatória depois de 2 recusas seguidas por teste: hipotese (o que está errado) e evidencia (trecho literal, 20+ caracteres, da saída da última recusa).', properties: { hipotese: { type: 'string' }, evidencia: { type: 'string' } } }, resposta_revisao: { type: 'array', description: 'Obrigatória depois de uma recusa do revisor: um item por ponto BLOQUEANTE, { ponto, acao: "corrigido", onde: "<arquivo alterado>" } ou { ponto, acao: "discordo", motivo }.', items: { type: 'object', properties: { ponto: { type: 'integer' }, acao: { type: 'string', enum: ['corrigido', 'discordo'] }, onde: { type: 'string' }, motivo: { type: 'string' } }, required: ['ponto', 'acao'] } } } }, fn: registrarGreen, despacho: true },
+  { name: 'registrar_red', description: 'Fase RED do TDD: grava um teste NOVO na pasta de testes da config, com o padrão dela (ex.: tests/*.test.js; node:assert), roda e só aceita se falhar por asserção. Exige plano aprovado da sessão (registrar_plano) e "passo" = número de um passo dele. Vira commit "RED" (trailer "Passo: N"). Com um RED pendente, só aceita outro RED para corrigir o teste dele: mesmo arquivo e corrige:"<motivo>"; o teste novo tem de falhar com o código atual, e o GREEN passa a usar este último RED. Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, passo: { type: 'integer', description: 'número do passo do plano aprovado que este teste prova' }, corrige: { type: 'string', description: 'só para corrigir o teste do RED pendente (mesmo arquivo): o motivo da correção' } }, required: ['arquivo', 'conteudo', 'passo'] }, fn: registrarRed, despacho: true },
+  { name: 'registrar_green', description: 'Fase GREEN do TDD: grava código .js nas pastas de código da config (ex.: src/) e só aceita se o MESMO teste do RED pendente passar, sem o teste mudar. Senão, restaura o código. Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, arquivos: { type: 'array', items: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' } }, required: ['arquivo', 'conteudo'] } }, resposta_revisao: { type: 'array', description: 'Obrigatória depois de uma recusa do revisor: um item por ponto BLOQUEANTE, { ponto, acao: "corrigido", onde: "<arquivo alterado>" } ou { ponto, acao: "discordo", motivo }.', items: { type: 'object', properties: { ponto: { type: 'integer' }, acao: { type: 'string', enum: ['corrigido', 'discordo'] }, onde: { type: 'string' }, motivo: { type: 'string' } }, required: ['ponto', 'acao'] } } } }, fn: registrarGreen, despacho: true },
   { name: 'pedir_decisao', description: 'Saída honesta: se o pedido parece impossível, contraditório ou o teste parece errado, registre o motivo (20 a 2000 caracteres) e PARE. Não grava no projeto nem gasta tentativa; o humano decide.', inputSchema: { type: 'object', properties: { motivo: { type: 'string' } }, required: ['motivo'] }, fn: pedirDecisao, despacho: true, naoGrava: true },
   { name: 'avisar_coordenador', description: 'Avisa o coordenador (texto de 1 a 2000 caracteres): o que achou, o que decidiu, em que ponto está. Não grava no projeto, não mexe no RED/GREEN nem gasta tentativa; não espera resposta.', inputSchema: { type: 'object', properties: { texto: { type: 'string' } }, required: ['texto'] }, fn: avisarCoordenador, despacho: true, naoGrava: true },
-  { name: 'registrar_plano', description: 'Plano da sessão (antes do 1º RED): grava docs/planos/<sessao>.md e vira commit "PLANO". Formato: "## Objetivo" (o que o pedido quer); "## Alternativas" (pelo menos 2 itens, a escolhida marcada "(escolhida)"); "## Passos" (lista numerada; cada passo com "teste: <qual teste prova>"). Só a sessão principal registra; o plano vale para os ajudantes. Plano novo substitui o anterior.', inputSchema: { type: 'object', properties: { conteudo: { type: 'string' } }, required: ['conteudo'] }, fn: registrarPlano, despacho: true, soPrincipalGrava: true },
+  { name: 'registrar_plano', description: 'Plano da sessão (antes do 1º RED): grava docs/planos/<sessao>.md e vira commit "PLANO". Formato: "## Objetivo" (o que o pedido quer); "## Alternativas" (pelo menos 2 itens, a escolhida marcada "(escolhida)"); "## Passos" (lista numerada; cada passo com "teste: <qual teste prova>"). Principal ou ajudante registram; o plano é da sessão e vale para todos. Plano novo substitui o anterior.', inputSchema: { type: 'object', properties: { conteudo: { type: 'string' } }, required: ['conteudo'] }, fn: registrarPlano, despacho: true, naRaiz: true },
   { name: 'estado', description: 'Mostra a fase atual e o histórico RED/GREEN.', inputSchema: { type: 'object', properties: {} }, fn: estado },
   { name: 'juntar', description: 'Só o agente principal (ajudantes são recusados). Junta no ramo ativo do projeto o trabalho dos ajudantes, na ordem dada: um merge "JUNTAR <id>" por ajudante. Depois roda a suíte de testes inteira; se ela falhar ou houver conflito, nenhum merge fica. Com sucesso, as cópias dos ajudantes juntados são removidas.',
     inputSchema: { type: 'object', properties: { agentes: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: MAX_JUNTAR, description: 'agent_id dos ajudantes a juntar, na ordem.' } }, required: ['agentes'] },
@@ -2052,10 +1333,7 @@ async function tratar(msg) {
           ctx.agente = agente;
         }
       }
-      // Só ajudantes gravam: o principal já é barrado pela porta da SP; aqui, defesa em profundidade. pedir_decisao
-      // (AJ9) não grava no projeto: principal e ajudantes podem pedir.
-      // AJPLANO: registrar_plano é o contrário: só o principal (o registrarPlano recusa o ajudante com plano_so_principal).
-      if (f.despacho && !f.naoGrava && !f.soPrincipalGrava && !agente) return responder(id, recusa('sem_ajudante — só um ajudante (despacho com agent_id) grava; o principal não.'));
+      // Item 7 (trava simples): principal e ajudantes gravam (o principal na RAIZ, o ajudante na cópia dele).
       // AJ4B.2: juntar exige despacho e é só do principal.
       if (f.principal && !ctx) return responder(id, recusa('sem_despacho — juntar exige despacho gravado pela porta (hook PreToolUse).'));
       if (f.principal && agente) return responder(id, recusa('so_principal — juntar é só do agente principal; um ajudante (despacho com agent_id) não junta.'));
@@ -2081,7 +1359,8 @@ async function tratar(msg) {
       let trabalho = RAIZ;
       // Config inválida: registrar_* já recusou acima; consultar/estado não criam nada e leem o que há.
       // AJ9: pedir_decisao não grava no projeto (só em <pareceres>/decisoes): não cria cópia, nem exige config.
-      if (agente && !m && !f.naoGrava) {
+      // registrar_plano (naRaiz) grava sempre na RAIZ: o plano é da sessão, vale para principal e ajudantes.
+      if (agente && !m && !f.naoGrava && !f.naRaiz) {
         for (let volta = 0; ; volta++) {
           const criar = !copiaExistente(agente);
           if (criar) travas.push(await travar());
@@ -2100,7 +1379,7 @@ async function tratar(msg) {
           if (volta) return responder(id, recusa('copia_falhou — a cópia de ' + agente + ' sumiu duas vezes durante a chamada.'));
         }
       } else {
-        if (agente) trabalho = copiaExistente(agente) || RAIZ;
+        if (agente && !f.naRaiz) trabalho = copiaExistente(agente) || RAIZ;
         travas.push(await travar(trabalho === RAIZ ? undefined : agente));
       }
       return responder(id, await TRABALHO.run({ raiz: trabalho, ...cfgCtx }, async () => { garantirLimpo(); return f.fn(args, ctx); }));
@@ -2127,7 +1406,7 @@ function entrarNaFila(tarefa) {
 }
 
 function iniciar() {
-  try { garantirUsuario(); fecharOcultos(); }
+  try { garantirUsuario(); }
   catch (e) { sairNaSubida('balcão não sobe: preparação falhou: ' + String(e && e.message).slice(0, 300)); }
   let buffer = '';
   process.stdin.setEncoding('utf8');
@@ -2146,17 +1425,10 @@ function iniciar() {
   });
 }
 
-function criarBalcao({ revisor, semRegras, semCobertura, semMutacao, tempoRevisorMs }) {
+function criarBalcao({ revisor, tempoRevisorMs }) {
   if (typeof revisor !== 'function') throw new Error('criarBalcao: revisor obrigatório');
   if (REVISOR) throw new Error('criarBalcao: o revisor já foi definido neste processo');
   REVISOR = revisor;
-  // semRegras só chega por require (a suíte, para provar as camadas de baixo — juiz, jaula, ocultos — com código
-  // que as regras barrariam antes). A entrada de produção abaixo nunca passa; não há env, flag nem arquivo para isso.
-  SEM_REGRAS = semRegras === true;
-  // semCobertura idem (r6): as provas antigas das camadas de baixo usam fixtures com ramo que o teste visível não roda.
-  SEM_COBERTURA = semCobertura === true;
-  // semMutacao idem (AJ5): só a prova do SO (item 7), cujo GREEN grava um log que os mutantes reescreveriam.
-  SEM_MUTACAO = semMutacao === true;
   // Prazo menor só por require (a suíte prova o estouro em 0,5 s); a produção fica nos 180 s.
   if (Number.isInteger(tempoRevisorMs) && tempoRevisorMs > 0 && tempoRevisorMs < PRAZO_REVISOR_MS) TEMPO_REVISOR_MS = tempoRevisorMs;
   return { iniciar };
@@ -2171,21 +1443,17 @@ function revisorDaEntrega(revisor) {
 function entregarCli(argv, revisor) {
   const revisorFinal = revisorDaEntrega(revisor);
   return require('./entregar').entregar(argv, { env: process.env, despachos: dirDespachos(), motivoConfig, balcaoJs: __filename, git, caminhoConfig: n => path.join(PROJETOS, n + '.json'), testeSeguro, codigoSeguro,
-    // Verificador do GREEN (A4.1.8): o ao lado do balcão, com os sha256 do prompt e das regras que o balcão usa.
+    // Verificador do GREEN (A4.1.8): o ao lado do balcão, com o sha256 do prompt que o balcão usa.
     // Ambiente limpo; as pastas de teste só passam com a marca de teste (o verificador também exige a marca dele).
     verificador: () => ({ caminho: path.join(__dirname, 'verificar_revisao.js'), node: NODE, raiz: RAIZ,
       prompt: sha256(fs.readFileSync(path.join(__dirname, 'revisor_prompt.md'), 'utf8')),
-      regras: sha256(fs.readFileSync(path.join(__dirname, 'regras_revisor.js'), 'utf8')),
       env: { PATH: PATH_LIMPO, LANG: 'C.UTF-8', ...(modoTeste() ? { BALCAO_PROJETOS: PROJETOS, ...(PARECERES ? { BALCAO_PARECERES: PARECERES } : {}) } : {}) } }),
     // Registros de entrega (A4.1.9): pasta root 0700; em modo de teste, por variável.
     entregas: dirEntregas(), flock: BIN.flock, esperaTravaMs: esperaTravaMs(),
     // AJ9b: pedidos de decisão pendentes (pedir_decisao) barram a entrega.
     decisoes: DECISOES, fresco, revisaoFinal: (base, head) => revisaoFinal(base, head, revisorFinal),
     managedMcp: (modoTeste() && process.env.BALCAO_MANAGED_MCP) || path.join(require('./revisor_cli').DIR_GERENCIADA, 'managed-mcp.json'),
-    managedSettings: (modoTeste() && process.env.BALCAO_MANAGED_SETTINGS) || path.join(require('./revisor_cli').DIR_GERENCIADA, 'managed-settings.json'),
-    // AJ1E (canário): as portas, o passwd e a porta_canario.mjs (e o seu sha) só mudam em modoTeste() (como BALCAO_OCULTOS).
-    ...(modoTeste() ? { portas: process.env.BALCAO_PORTAS, passwd: process.env.BALCAO_PASSWD,
-      portaCanario: process.env.BALCAO_PORTA_CANARIO, shaPortaCanario: process.env.BALCAO_PORTA_CANARIO_SHA } : {}) })
+    managedSettings: (modoTeste() && process.env.BALCAO_MANAGED_SETTINGS) || path.join(require('./revisor_cli').DIR_GERENCIADA, 'managed-settings.json') })
     .then(r => { process.stdout.write(r.linha + '\n'); process.exit(r.rc); });
 }
 

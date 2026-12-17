@@ -77,30 +77,14 @@ muta estoque_config "testes na pasta errada" "$EST" \
   '"pasta": "test"' '"pasta": "novo/test"'
 muta estoque_config "padrão de teste errado" "$EST" \
   '"padrao": "*.mjs"' '"padrao": "*.test.mjs"'
-muta estoque_config "codigo a mais (novo/ferramentas)" "$EST" \
-  '"codigo": ["novo/src", "novo/teste"]' '"codigo": ["novo/src", "novo/teste", "novo/ferramentas"]'
+muta estoque_config "codigo com pasta a mais" "$EST" \
+  '"codigo": ["novo/src", "novo/teste"]' '"codigo": ["novo/src", "novo/teste", "novo/outra"]'
 muta estoque_config "comando de teste trocado" "$EST" \
   '"teste": ["node"]' '"teste": ["npm"]'
 
-# ---- caminhos proibidos pela sessão do estoque (nem por livres, nem por pasta-mãe)
-muta estoque_proibidos "codigo inclui src/ (código antigo em produção)" "$EST" \
-  '"codigo": ["novo/src", "novo/teste"]' '"codigo": ["novo/src", "novo/teste", "src"]'
-muta estoque_proibidos "codigo = novo (contém novo/wrangler.toml e novo/publicar.sh)" "$EST" \
-  '"codigo": ["novo/src", "novo/teste"]' '"codigo": ["novo"]'
-muta estoque_proibidos "livres com novo/wrangler.toml" "$EST" \
-  '"teste": ["node"]' '"teste": ["node"],
-  "livres": ["novo/wrangler.toml"]'
-muta estoque_proibidos "livres com .github/workflows/**" "$EST" \
-  '"teste": ["node"]' '"teste": ["node"],
-  "livres": [".github/workflows/**"]'
-muta estoque_proibidos "livres com docs/superpowers/plans/**" "$EST" \
-  '"teste": ["node"]' '"teste": ["node"],
-  "livres": ["docs/superpowers/plans/**"]'
-
-# ---- pasta de ocultos
-muta_cmd estoque_ocultos "sem estoque.ocultos/" "rm -rf kit_nuvem/projetos/estoque.ocultos"
-muta_cmd estoque_ocultos "estoque.ocultos é symlink" \
-  "rm -rf kit_nuvem/projetos/estoque.ocultos && ln -s /tmp kit_nuvem/projetos/estoque.ocultos"
+# ---- só configs em projetos/ (sem testes ocultos)
+muta_cmd sem_ocultos "volta a pasta estoque.ocultos/" "mkdir kit_nuvem/projetos/estoque.ocultos"
+muta_cmd sem_ocultos "estoque.ocultos como symlink" "ln -s /tmp kit_nuvem/projetos/estoque.ocultos"
 
 # ---- detecção pelo instalar_nuvem.sh
 muta estoque_detectar "repo errado (dono)" "$EST" \

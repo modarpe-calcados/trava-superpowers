@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # testes/t3_instalar.sh — Tarefa 3: instalar_nuvem.sh <nome> e detectar_projeto, sempre com RAIZ FALSA.
 # Cada caso cria uma raiz falsa nova (TRAVA_RAIZ_TESTE=<tmp>): /home/user, /etc, /srv, /opt vivem dentro dela.
-# Nada é gravado em /etc, /srv, /opt, /var/lib ou /usr de verdade. Os usuários balcao/juiz têm de JÁ existir
-# (o instalador recusa criar usuário com raiz falsa); sem eles o teste para e marca "só na nuvem (Tarefa 9)".
+# Nada é gravado em /etc, /srv, /opt, /var/lib ou /usr de verdade. O usuário balcao tem de JÁ existir
+# (o instalador recusa criar usuário com raiz falsa); sem ele o teste para e marca "só na nuvem (Tarefa 9)".
 # O que só existe sem raiz falsa (apt-get de bubblewrap/socat) fica para a Tarefa 9.
 # Saída: "OK <caso>" ou "FALHOU <caso>: <motivo>"; rc 0 só se todos passarem.
 set -u
@@ -14,7 +14,7 @@ URL_FIXTURE="https://github.com/modarpe-calcados/fixture-balcao.git"
 falhas=0
 
 if [ "$(id -u)" -ne 0 ]; then echo "FALHOU ambiente: rode como root (chown/runuser da instalação)"; exit 1; fi
-for u in balcao juiz; do
+for u in balcao; do
   id -u "$u" >/dev/null 2>&1 || { echo "FALHOU ambiente: usuário $u não existe — este teste é só na nuvem (Tarefa 9)"; exit 1; }
 done
 
@@ -31,7 +31,7 @@ repo_falso() {
 }
 # As peças das Tarefas 6 (instalar_versao.sh) e 5 (verificar_instalacao.sh) têm suítes próprias (t6, t5) e aqui
 # viram stubs (só com raiz falsa o instalar aceita KN_TESTE_VERSAO/KN_TESTE_VERIFICAR): cada chamada vira uma
-# linha no $KN_LOG com o que a peça via naquele momento (trava.json e managed-mcp.json já existiam? SETUP_T0?).
+# linha no $KN_LOG com o que a peça via naquele momento (trava.json e managed-mcp.json já existiam? SETUP_T0 veio? não deve).
 # KN_FALHA_VERSAO / KN_FALHA_VERIFICAR fazem a peça falhar.
 STUBS=$(mktemp -d "${TMPDIR:-/tmp}/t3_stubs.XXXXXX") || exit 1
 trap 'rm -rf "$STUBS"' EXIT
@@ -44,6 +44,10 @@ instalar_superpowers_pxpipe() {
   echo "SP_VERSAO=7.0.1"
 }
 conferir_claude_versao() { echo "claude" >> "$KN_LOG"; echo "CLAUDE_VERSAO=2.1.337 (Claude Code)"; }
+gravar_versao_json() { # o de verdade é testado no t6; aqui só o que o instalar_nuvem passa a ele
+  echo "versaojson porta=$(_tem porta/porta_versao.mjs) $(printf '%s ' "$1" "$2")" >> "$KN_LOG"
+  mkdir -p "$TRAVA_RAIZ_TESTE/etc/claude-code"; printf '%s\n' "$1" "$2" > "$TRAVA_RAIZ_TESTE/etc/claude-code/versao.json"
+}
 EOF
 cat > "$STUBS/verificar.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -147,7 +151,6 @@ rm -rf "$R"
 
 # --- instalação completa, rodada 2× (idempotente) e o que ela deixou ---
 nova_raiz; repo_falso fixture-balcao "$URL_FIXTURE"
-T_ANTES=$(date +%s)
 instalar fixture-balcao; RC1=$RC; SAIDA1=$SAIDA; R1=$(retrato); LOG1=$(cat "$KN_LOG")
 instalar fixture-balcao; RC2=$RC; R2=$(retrato)
 if [ "$RC1" != 0 ]; then SAIDA=$SAIDA1; falhou idempotente "1ª rodada rc=$RC1 (esperado 0)"
@@ -156,15 +159,27 @@ elif [ "$R1" != "$R2" ]; then falhou idempotente "a 2ª rodada mudou a raiz: $(d
 else ok idempotente; fi
 SAIDA=$SAIDA1
 
-# ocultos_fechados: pastas de ocultos e de pareceres do projeto root:root 0700 (o balcão roda como root, igual ao PC),
-# com os ocultos do KIT dentro, sem acesso de grupo/outros
-OC="$R/srv/balcao-ocultos/fixture-balcao"; PA="$R/srv/balcao-pareceres/fixture-balcao"
-if [ "$(stat -c '%a %U %G' "$OC" 2>/dev/null)" != "700 root root" ]; then falhou ocultos_fechados "stat de $OC = '$(stat -c '%a %U %G' "$OC" 2>&1)' (esperado '700 root root')"
-elif [ "$(stat -c '%a %U %G' "$PA" 2>/dev/null)" != "700 root root" ]; then falhou ocultos_fechados "stat de $PA = '$(stat -c '%a %U %G' "$PA" 2>&1)' (esperado '700 root root')"
-elif ! cmp -s "$OC/oculto_fixture.test.mjs" "$KIT/kit_nuvem/projetos/fixture-balcao.ocultos/oculto_fixture.test.mjs"; then falhou ocultos_fechados "ocultos do kit não copiados"
-elif [ -n "$(find "$OC" \( ! -user root -o ! -group root -o -perm /077 \) -print -quit)" ]; then falhou ocultos_fechados "há oculto que não é root:root ou que grupo/outros acessam"
-elif runuser -u balcao -- test -r "$OC/oculto_fixture.test.mjs"; then falhou ocultos_fechados "o usuário balcao lê os ocultos"
-else ok ocultos_fechados; fi
+# safe_dir_sistema (prova real estoque-piloto): o balcao roda a suíte como outro usuário e um teste do projeto que
+# limpa GIT_* e troca o HOME (clone --shared da raiz) só vê a config de SISTEMA. /etc/gitconfig tem de liberar a raiz
+# e a raiz/.git, uma vez cada (a 2ª rodada não duplica: o "idempotente" acima compara o retrato).
+GC="$R/etc/gitconfig"; SD=$(git config --file "$GC" --get-all safe.directory 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')
+if [ "$SD" != "/home/user/fixture-balcao /home/user/fixture-balcao/.git " ]; then falhou safe_dir_sistema "safe.directory em $GC = '$SD'"
+else ok safe_dir_sistema; fi
+
+# sem_ocultos_nem_jaula: a pasta de pareceres do projeto é root:root 0700 (o balcão roda como root, igual ao PC);
+# não há testes ocultos (/srv/balcao-ocultos) nem a jaula/usuário juiz do tools/instalar.sh (o balcão novo não os usa)
+PA="$R/srv/balcao-pareceres/fixture-balcao"
+if [ "$(stat -c '%a %U %G' "$PA" 2>/dev/null)" != "700 root root" ]; then falhou sem_ocultos_nem_jaula "stat de $PA = '$(stat -c '%a %U %G' "$PA" 2>&1)' (esperado '700 root root')"
+elif [ -e "$R/srv/balcao-ocultos" ]; then falhou sem_ocultos_nem_jaula "criou $R/srv/balcao-ocultos"
+elif printf '%s\n' "$SAIDA" | grep -qiE 'instalar\.sh\||jaula|juiz|ocultos'; then falhou sem_ocultos_nem_jaula "a saída ainda fala de jaula/juiz/ocultos: $(printf '%s\n' "$SAIDA" | grep -iE 'instalar\.sh\||jaula|juiz|ocultos' | head -3 | tr '\n' ' ')"
+else ok sem_ocultos_nem_jaula; fi
+
+# sem_juiz: sem o usuário juiz na máquina a instalação passa (só o balcao é exigido)
+IDF=$(mktemp -d /tmp/t3_id.XXXXXX) || exit 1
+printf '#!/bin/sh\nfor a; do [ "$a" = juiz ] && exit 1; done\nexec /usr/bin/id "$@"\n' > "$IDF/id"; chmod 0755 "$IDF/id"
+PATH_ORIG=$PATH; PATH="$IDF:$PATH"; instalar fixture-balcao; PATH=$PATH_ORIG; rm -rf "$IDF"
+if [ "$RC" != 0 ]; then falhou sem_juiz "rc=$RC sem o usuário juiz (esperado 0)"
+else ok sem_juiz; fi
 
 # balcao_do_kit: <clone>/tools é cópia exata do tools/ do KIT (cmp arquivo a arquivo; o balcao.js "do agente" que
 # o repo trazia foi sobrescrito), root:root, sem escrita de grupo/outros; /opt/balcao não é mais usado
@@ -212,7 +227,9 @@ if [ ! -f "$O_MD" ] || [ -L "$O_MD" ]; then falhou orientacao "sem /etc/claude-c
 elif [ "$(stat -c '%U %a' "$O_MD")" != "root 644" ]; then falhou orientacao "não é root 644"
 elif ! cmp -s "$O_MD" "$KIT/kit_nuvem/orientacao.md"; then falhou orientacao "difere de kit_nuvem/orientacao.md"
 elif ! grep -q 'mcp__balcao__registrar_red' "$O_MD" || ! grep -q 'mcp__balcao__registrar_green' "$O_MD"; then falhou orientacao "não cita o RED/GREEN do balcão"
-elif ! grep -q 'mcp__balcao__juntar' "$O_MD" || ! grep -qi 'ajudante' "$O_MD"; then falhou orientacao "não diz que RED/GREEN são dos ajudantes e que o principal junta (sem_ajudante)"
+elif grep -q 'sem_ajudante' "$O_MD" || grep -qi 'só ajudante' "$O_MD"; then falhou orientacao "ainda obriga ajudante (fluxo simples: o principal faz RED/GREEN)"
+elif ! grep -qi 'principal.*RED' "$O_MD" || ! grep -qi 'ajudante.*opcional' "$O_MD"; then falhou orientacao "não diz que o principal pode fazer RED/GREEN e que ajudante é opcional"
+elif ! grep -q 'afrouxar ou remover asserção para caber no código não é correção' "$O_MD"; then falhou orientacao "não diz que afrouxar/remover asserção não é correção" # CR2 item 3d
 else ok orientacao; fi
 
 # servidor_real: sobe o balcão INSTALADO (node <clone>/tools/balcao.js --projeto <nome>, como root, por stdio),
@@ -228,7 +245,7 @@ SAIDA=$(printf '%s\n' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"consultar","arguments":{"comando":"cat a.js"}}}' \
   '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"estado","arguments":{}}}' \
-  | (cd / && BALCAO_PROJETOS="$R/etc/balcao/projetos" BALCAO_OCULTOS="$R/srv/balcao-ocultos/fixture-balcao" \
+  | (cd / && BALCAO_PROJETOS="$R/etc/balcao/projetos" \
        BALCAO_PARECERES="$R/srv/balcao-pareceres/fixture-balcao" BALCAO_LOG_SUBIDA="$R/var/log/balcao" \
        BALCAO_DESPACHOS="$R/var/lib/balcao-sessoes" BALCAO_ENTREGAS="$R/var/lib/balcao-entregas" BALCAO_COPIAS="$R/srv/balcao-copias" \
        timeout 30 node "$O/balcao.js" --projeto fixture-balcao) 2>&1)
@@ -272,28 +289,63 @@ elif [ "$(stat -c '%U %a' "$TR")" != "root 644" ]; then falhou liga_trava "trava
 elif grep -qE '@[A-Z]+@' "$TR"; then falhou liga_trava "marcador sobrou: $(grep -oE '@[A-Z]+@' "$TR" | sort -u | tr '\n' ' ')"
 elif ! m=$(node -e 'const [arq,d,kit,sha]=process.argv.slice(1); const t=JSON.parse(require("fs").readFileSync(arq,"utf8"));
     const deny=t.permissions.deny, f=t.sandbox.filesystem, txt=JSON.stringify(t); const e=[];
-    if(!deny.includes("Edit(/"+d+"/**)"))e.push("Edit do clone não negado");
-    if(!f.denyWrite.includes(d))e.push("denyWrite sem o clone");
+    // só o método fica fechado (config da fixture: codigo ["src"], testes "testes"); a raiz inteira, não
+    for(const x of ["src","testes","tools",".git","wrangler.toml"]){const c=d+"/"+x;
+      if(!deny.includes("Edit(/"+c+")")||!deny.includes("Edit(/"+c+"/**)"))e.push("Edit de "+x+" não negado");
+      if(!f.denyWrite.includes(c))e.push("denyWrite sem "+x);}
+    if(deny.includes("Edit(/"+d+"/**)")||f.denyWrite.includes(d))e.push("raiz inteira fechada (docs e planos têm de ser livres)");
     if(!deny.includes("Read(/"+kit+"/**)"))e.push("Read do kit não negado");
-    if(!txt.includes("/opt/balcao/"+sha+"/"))e.push("hooks sem o sha do kit");
+    if(JSON.stringify(t.hooks).includes("/opt/balcao"))e.push("hooks ainda em /opt/balcao (os ganchos vão para /etc/claude-code/porta)");
     if(e.length){console.log(e.join("; "));process.exit(1)}' "$TR" "$D" "$KIT" "$SHA_FALSO" 2>&1); then falhou liga_trava "$m"
 else ok liga_trava; fi
 
-# liga_verificar: por último, verificar_instalacao.sh (Tarefa 5) com SETUP_T0 (epoch do começo do instalar), o
+# liga_verificar: por último, verificar_instalacao.sh (Tarefa 5) sem SETUP_T0 (não há mais medição de tempo), o
 # KIT_SHA fixado e o versao_fixada.json do kit; só ele troca o managed-settings (o stub não troca ⇒ tem de faltar)
 v=$(printf '%s\n' "$LOG1" | grep '^verificar ' | tail -n 1)
 t0=$(sed -n 's/.* t0=\([^ ]*\) .*/\1/p' <<< "$v")
 if [ -z "$v" ]; then falhou liga_verificar "verificar_instalacao.sh não foi chamado"
-elif ! [[ "$t0" =~ ^[0-9]{9,}(\.[0-9]+)?$ ]] || ! awk -v a="$T_ANTES" -v t="$t0" -v b="$(date +%s)" 'BEGIN{exit !(a<=t+0 && t+0<=b+1)}'; then
-  falhou liga_verificar "SETUP_T0 ausente ou fora da rodada: '$t0'"
+elif [ -n "$t0" ]; then
+  falhou liga_verificar "SETUP_T0 ainda exportado (medição extra): '$t0'"
 elif [[ "$v" != *" sha=$SHA_FALSO fixada=$FIX" ]]; then falhou liga_verificar "KIT_SHA/VERSAO_FIXADA errados: $v"
 elif [ -e "$R/etc/claude-code/managed-settings.json" ]; then falhou liga_verificar "instalar_nuvem.sh mexeu no managed-settings.json (só o verificar troca)"
 elif ! printf '%s\n' "$SAIDA1" | grep -q "^INSTALADO: fixture-balcao"; then falhou liga_verificar "sem a linha INSTALADO"
 else ok liga_verificar; fi
 
+# liga_porta: os ganchos de tools/porta/ do kit (só os .mjs de produção, sem *.test.mjs) em /etc/claude-code/porta/,
+# root 0755 (pasta) / 0644 (arquivos), iguais aos do kit; e o trava.json instalado só aponta para arquivos que existem
+P="$R/etc/claude-code/porta"
+esperados=$(cd "$KIT/tools/porta" && ls porta*.mjs | grep -v '\.test\.mjs$' | sort | tr '\n' ' ')
+if [ ! -d "$P" ]; then falhou liga_porta "$P não existe"
+elif [ "$(stat -c '%U %a' "$P")" != "root 755" ]; then falhou liga_porta "pasta da porta não é root 755: $(stat -c '%U %a' "$P")"
+elif [ "$(cd "$P" && ls | sort | tr '\n' ' ')" != "$esperados" ]; then falhou liga_porta "conteúdo '$(cd "$P" && ls | tr '\n' ' ')' ≠ '$esperados'"
+elif [ -n "$(find "$P" -type f ! \( -user root -perm 0644 \))" ]; then falhou liga_porta "arquivo fora de root 0644: $(find "$P" -type f ! \( -user root -perm 0644 \) | tr '\n' ' ')"
+elif ! for f in $esperados; do cmp -s "$KIT/tools/porta/$f" "$P/$f" || exit 1; done; then falhou liga_porta "gancho instalado difere do kit"
+elif ! m=$(node -e 'const [arq,r]=process.argv.slice(1);const fs=require("fs");const h=JSON.parse(fs.readFileSync(arq,"utf8")).hooks||{};
+    const cs=[...new Set(JSON.stringify(h).match(/\/[\w./-]+\.(?:mjs|js)\b/g)||[])];const falta=cs.filter(c=>!fs.existsSync(r+c));
+    const nodes=[...new Set(JSON.stringify(h).match(/\/[\w./-]+\/node(?= )/g)||[])];
+    if(nodes.length!==1||nodes[0]!==fs.realpathSync(process.execPath))falta.push("node dos hooks: "+nodes.join(","));
+    if(cs.length<5||falta.length){console.log("scripts="+cs.join(",")+" faltam="+falta.join(","));process.exit(1)}' "$TR" "$R" 2>&1); then
+  falhou liga_porta "trava.json aponta para arquivo inexistente: $m"
+else ok liga_porta; fi
+
+# liga_versao_json: o passo 8 grava /etc/claude-code/versao.json com a saída de instalar_superpowers_pxpipe e de
+# conferir_claude_versao (o gravar_versao_json de verdade e o formato que o porta_versao.mjs lê: t6), DEPOIS dos
+# ganchos copiados
+VJ="$R/etc/claude-code/versao.json"
+if [ ! -f "$VJ" ]; then falhou liga_versao_json "versao.json não gravado"
+elif [ "$(cat "$VJ")" != "$(printf 'SP_VERSAO=7.0.1\nCLAUDE_VERSAO=2.1.337 (Claude Code)')" ]; then falhou liga_versao_json "conteúdo: $(tr '\n' ' ' < "$VJ")"
+elif ! printf '%s\n' "$LOG1" | grep -q '^versaojson porta=sim '; then falhou liga_versao_json "versao.json gravado antes dos ganchos: $(grep '^versaojson' <<< "$LOG1")"
+else ok liga_versao_json; fi
+
+# liga_porta_velho: gancho que saiu do kit (porta_canario.mjs da instalação antiga) some na próxima instalação
+printf 'velho\n' > "$P/porta_canario.mjs"; instalar fixture-balcao
+if [ "$RC" != 0 ]; then falhou liga_porta_velho "rc=$RC"
+elif [ -e "$P/porta_canario.mjs" ]; then falhou liga_porta_velho "porta_canario.mjs velho ficou em /etc/claude-code/porta"
+else ok liga_porta_velho; fi
+
 # liga_ordem: instalar_versao → (revisor, managed-mcp) → gerar_trava → verificar, uma vez cada
 ordem=$(printf '%s\n' "$LOG1" | cut -d' ' -f1 | tr '\n' ' ')
-if [ "$ordem" != "versao claude verificar " ]; then falhou liga_ordem "chamadas: '$ordem' (esperado 'versao claude verificar ')"
+if [ "$ordem" != "versao claude versaojson verificar " ]; then falhou liga_ordem "chamadas: '$ordem' (esperado 'versao claude versaojson verificar ')"
 elif ! printf '%s\n' "$LOG1" | grep -q '^versao trava=nao mcp=nao '; then falhou liga_ordem "instalar_versao rodou depois do managed-mcp/trava: $(grep '^versao' <<< "$LOG1")"
 elif ! printf '%s\n' "$LOG1" | grep -q '^verificar trava=sim '; then falhou liga_ordem "verificar rodou antes do gerar_trava"
 else ok liga_ordem; fi
@@ -322,7 +374,8 @@ rm -rf "$R"
 # @KIT@ saem (senão o agente nem leria o projeto); controle: projeto ≠ kit ⇒ ficam ---
 nova_raiz
 TR="$R/trava.json"
-gera() { TRAVA_RAIZ_TESTE="$R" bash -c '. "$1"; gerar_trava "$2" proj "$3" "$4" "$5"' x "$INST" "$1" "$KIT" "$SHA_FALSO" "$TR" >/dev/null 2>&1; }
+CFG="$R/proj.json"; printf '%s\n' '{"testes":{"pasta":"test","padrao":"*.mjs"},"codigo":["novo/src","./novo/teste/"]}' > "$CFG"
+gera() { TRAVA_RAIZ_TESTE="$R" bash -c '. "$1"; gerar_trava "$2" proj "$3" "$4" "$5" "$6" "$7"' x "$INST" "$1" "$KIT" "$SHA_FALSO" "$TR" "$(readlink -f "$(command -v node)")" "$CFG" >/dev/null 2>&1; }
 conta() { node -e 'const t=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const k=process.argv[2];
   const p=t.permissions.deny, f=t.sandbox.filesystem;
   console.log([p.filter(x=>x==="Read(/"+k+"/**)").length, p.filter(x=>x==="Edit(/"+k+"/**)").length,
@@ -331,15 +384,32 @@ if ! gera /home/user/outro; then falhou trava_projeto_kit "controle: gerar_trava
 elif [ "$(conta)" != "1 1 1 1" ]; then falhou trava_projeto_kit "controle (projeto ≠ kit): Read/Edit/denyRead/denyWrite do kit = '$(conta)' (esperado '1 1 1 1')"
 elif ! gera "$KIT"; then falhou trava_projeto_kit "gerar_trava falhou com o projeto = kit"
 elif grep -qE '@[A-Z]+@' "$TR"; then falhou trava_projeto_kit "projeto = kit: marcador sobrou"
-elif [ "$(conta)" != "0 1 0 1" ]; then falhou trava_projeto_kit "@KIT@ não removido no projeto-kit: Read/Edit/denyRead/denyWrite = '$(conta)' (esperado '0 1 0 1': só as do @RAIZ@)"
+elif [ "$(conta)" != "0 0 0 0" ]; then falhou trava_projeto_kit "@KIT@ não removido no projeto-kit: Read/Edit/denyRead/denyWrite = '$(conta)' (esperado '0 0 0 0')"
+elif ! grep -qF "\"$KIT/kit_nuvem\"" "$TR"; then falhou trava_projeto_kit "projeto = kit: kit_nuvem/ ficou aberto (o @KIT@ saiu e nada o fecha)"
 else ok trava_projeto_kit; fi
+# trava_fechados: com uma config de várias pastas, o que fica fechado no clone é exatamente código + testes + tools +
+# .git + wrangler.toml (barra final da config não muda nada); a raiz inteira não
+gera /home/user/est
+fech=$(node -e 'const t=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const c="/home/user/est";
+  const dw=t.sandbox.filesystem.denyWrite.filter(x=>x===c||x.startsWith(c+"/")).sort();
+  const ed=t.permissions.deny.filter(x=>x.startsWith("Edit(/"+c)).sort();
+  console.log(dw.join(",")+"|"+ed.length)' "$TR" 2>&1)
+if [ "$fech" != "/home/user/est/.claude,/home/user/est/.git,/home/user/est/.github,/home/user/est/.mcp.json,/home/user/est/.npmrc,/home/user/est/CLAUDE.md,/home/user/est/docs/planos,/home/user/est/node_modules,/home/user/est/novo/src,/home/user/est/novo/teste,/home/user/est/package-lock.json,/home/user/est/package.json,/home/user/est/test,/home/user/est/tools,/home/user/est/wrangler.toml|30" ]; then falhou trava_fechados "fechados = '$fech'"
+else ok trava_fechados; fi
+# trava_config_ruim: pasta com glob, "..", absoluta ou vazia na config faz o gerar_trava recusar (não gera trava aberta)
+ruins=""
+for cod in '["src/*"]' '["../x"]' '["/abs"]' '[""]' '["."]' '"src"'; do
+  printf '%s\n' '{"testes":{"pasta":"test","padrao":"*.mjs"},"codigo":'"$cod"'}' > "$CFG"
+  rm -f "$TR"; gera /home/user/est && ruins="$ruins $cod"
+done
+if [ -n "$ruins" ]; then falhou trava_config_ruim "gerar_trava aceitou:$ruins"
+else ok trava_config_ruim; fi
 rm -rf "$R"
 
 # --- contrato_pecas: as peças de verdade têm a interface que o instalar usa ---
 if ! (set +u; . "$KIT/kit_nuvem/instalar_versao.sh" && declare -F instalar_superpowers_pxpipe conferir_claude_versao) >/dev/null 2>&1; then
   falhou contrato_pecas "instalar_versao.sh sem instalar_superpowers_pxpipe/conferir_claude_versao"
 elif [ ! -f "$KIT/kit_nuvem/verificar_instalacao.sh" ]; then falhou contrato_pecas "verificar_instalacao.sh ausente"
-elif ! grep -q 'SETUP_T0' "$KIT/kit_nuvem/verificar_instalacao.sh"; then falhou contrato_pecas "verificar_instalacao.sh não lê SETUP_T0"
 else ok contrato_pecas; fi
 
 # --- pecas_so_no_teste: sem raiz falsa, KN_TESTE_VERSAO/KN_TESTE_VERIFICAR são ignorados (na nuvem as peças são as do kit) ---
@@ -347,21 +417,18 @@ SAIDA=$(env -u TRAVA_RAIZ_TESTE KN_TESTE_VERSAO=/x KN_TESTE_VERIFICAR=/y bash -c
 if [ "$SAIDA" != "$KIT/kit_nuvem/instalar_versao.sh|$KIT/kit_nuvem/verificar_instalacao.sh" ]; then falhou pecas_so_no_teste "peças sem raiz falsa: '$SAIDA'"
 else ok pecas_so_no_teste; fi
 
-# --- nome_do_clone: o clone tem nome diferente do projeto (estoque em /home/user/estoque-app). Ocultos e pareceres
+# --- nome_do_clone: o clone tem nome diferente do projeto (estoque em /home/user/estoque-app). Os pareceres
 # vão pelo NOME da config (o --projeto, que o balcao.js usa: NOME_CONFIG), não pelo basename do clone ---
 rm -rf "$R"; nova_raiz; repo_falso estoque-app "https://github.com/modarpe-calcados/estoque.git"
 KCOP=$(mktemp -d /tmp/t3_kit.XXXXXX) || exit 1
 cp -R "$KIT/kit_nuvem" "$KIT/tools" "$KCOP/" || exit 1
 printf '%s\n' '{"repo":"modarpe-calcados/estoque","esquema":1,"raiz":"/home/user/estoque-app","claude":"/root/.claude","alvo":"main","testes":{"pasta":"testes","padrao":"*.test.mjs"},"codigo":["src"],"teste":["node","--test"]}' \
   > "$KCOP/kit_nuvem/projetos/estoque.json"
-mkdir -p "$KCOP/kit_nuvem/projetos/estoque.ocultos" && echo "// oculto do estoque" > "$KCOP/kit_nuvem/projetos/estoque.ocultos/oculto_estoque.test.mjs"
 INST_ORIG=$INST; INST="$KCOP/kit_nuvem/instalar_nuvem.sh"; instalar estoque; INST=$INST_ORIG
 rm -rf "$KCOP"
 if [ "$RC" != 0 ]; then falhou nome_do_clone "rc=$RC (esperado 0)"
-elif [ "$(stat -c '%a %U %G' "$R/srv/balcao-ocultos/estoque" 2>/dev/null)" != "700 root root" ]; then falhou nome_do_clone "sem $R/srv/balcao-ocultos/estoque root:root 0700 (o balcao.js procura os ocultos pelo nome da config)"
-elif [ "$(stat -c '%a %U %G' "$R/srv/balcao-pareceres/estoque" 2>/dev/null)" != "700 root root" ]; then falhou nome_do_clone "sem $R/srv/balcao-pareceres/estoque root:root 0700"
-elif [ ! -f "$R/srv/balcao-ocultos/estoque/oculto_estoque.test.mjs" ]; then falhou nome_do_clone "ocultos do kit não foram para a pasta do nome da config"
-elif [ -e "$R/srv/balcao-ocultos/estoque-app" ] || [ -e "$R/srv/balcao-pareceres/estoque-app" ]; then falhou nome_do_clone "criou pasta pelo basename do clone (estoque-app)"
+elif [ "$(stat -c '%a %U %G' "$R/srv/balcao-pareceres/estoque" 2>/dev/null)" != "700 root root" ]; then falhou nome_do_clone "sem $R/srv/balcao-pareceres/estoque root:root 0700 (o balcao.js procura pelo nome da config)"
+elif [ -e "$R/srv/balcao-pareceres/estoque-app" ]; then falhou nome_do_clone "criou pasta pelo basename do clone (estoque-app)"
 else ok nome_do_clone; fi
 rm -rf "$R"
 
@@ -439,7 +506,7 @@ instalar fixture-balcao; RC1=$RC
 O="$P/tools"
 mkdir -p "$R/var/lib/balcao-sessoes" "$R/var/lib/balcao-entregas" "$R/srv/balcao-copias" "$R/var/log/balcao"; chmod 0700 "$R/var/lib/balcao-sessoes" "$R/var/lib/balcao-entregas"
 echo '{}' > "$O/balcao.modo-teste.json"; chmod 0644 "$O/balcao.modo-teste.json"
-ENV_BALCAO=(BALCAO_PROJETOS="$R/etc/balcao/projetos" BALCAO_OCULTOS="$R/srv/balcao-ocultos/fixture-balcao"
+ENV_BALCAO=(BALCAO_PROJETOS="$R/etc/balcao/projetos"
   BALCAO_PARECERES="$R/srv/balcao-pareceres/fixture-balcao" BALCAO_LOG_SUBIDA="$R/var/log/balcao"
   BALCAO_DESPACHOS="$R/var/lib/balcao-sessoes" BALCAO_ENTREGAS="$R/var/lib/balcao-entregas" BALCAO_COPIAS="$R/srv/balcao-copias")
 SAIDA_MCP=$(printf '%s\n' \
@@ -477,12 +544,14 @@ colide() {
   fi
   rm -rf "$R"
 }
+# um arquivo do tools/ do kit que não é o balcao.js nem o despacho.js (o primeiro em ordem): sem âncora num nome que pode sair
+ARQ_KIT=$(cd "$KIT/tools" && find . -maxdepth 1 -type f ! -name balcao.js ! -name despacho.js -printf '%P\n' | LC_ALL=C sort | head -1)
 colide "tools/balcao.js versionado e diferente do kit" "tools/balcao.js" \
   'git -c safe.directory="*" add tools/balcao.js && git -c safe.directory="*" -c user.name=t -c user.email=t@t commit -qm b' \
 && colide "tools/despacho.js do projeto, versionado, com outro conteúdo" "tools/despacho.js" \
   'echo "// do projeto" > tools/despacho.js && git -c safe.directory="*" add tools/despacho.js && git -c safe.directory="*" -c user.name=t -c user.email=t@t commit -qm d' \
-&& colide "pasta do projeto onde o kit tem arquivo" "tools/juiz.js" \
-  'mkdir tools/juiz.js && echo x > tools/juiz.js/a.txt' \
+&& colide "pasta do projeto onde o kit tem arquivo" "tools/$ARQ_KIT" \
+  "mkdir tools/$ARQ_KIT && echo x > tools/$ARQ_KIT/a.txt" \
 && colide "arquivo do projeto onde o kit tem pasta" "tools/sp_congelados" \
   'echo x > tools/sp_congelados' \
 && colide "link simbólico dentro de tools/" "tools/planilha_definitiva/link" \

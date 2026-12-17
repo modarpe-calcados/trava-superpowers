@@ -10,15 +10,15 @@ Toda gravação no projeto passa pelas ferramentas do balcão, assim:
 1. Você (a sessão principal) chama `mcp__balcao__registrar_plano` antes de qualquer teste. Formato da descrição da
    ferramenta: "## Objetivo"; "## Alternativas" com pelo menos 2 itens e a escolhida marcada "(escolhida)";
    "## Passos" numerados, cada um com "teste: <qual teste prova>".
-2. Para cada passo, despache um ajudante (ferramenta Agent, sem isolation). Só ajudante grava teste e código; se a
-   sessão principal chamar RED ou GREEN, o balcão recusa com "sem_ajudante". O ajudante, na cópia dele:
+2. Para cada passo, você mesmo (a sessão principal) pode fazer o RED e o GREEN:
    - `mcp__balcao__registrar_red`: grava um teste NOVO na pasta de testes da config, roda e só aceita se falhar por
      asserção (informe o número do passo);
    - `mcp__balcao__registrar_green`: grava o código (pastas de código da config, inclusive apoio de teste dessas
      pastas) e só aceita se o teste do RED pendente passar, sem o teste mudar.
-   Passos independentes podem ir para ajudantes em paralelo.
-3. No fim, você (principal) chama `mcp__balcao__juntar` com os agent_id dos ajudantes, na ordem: o balcão junta o
-   trabalho no ramo ativo e roda a suíte inteira.
+   Usar ajudante é opcional: se quiser, despache ajudantes (ferramenta Agent, sem isolation) para passos
+   independentes, em paralelo. Cada ajudante faz o RED/GREEN na cópia dele.
+3. Se usou ajudantes, no fim chame `mcp__balcao__juntar` com os agent_id deles, na ordem: o balcão junta o trabalho
+   no ramo ativo e roda a suíte inteira.
 
 Para ler e rodar coisas sem gravar: `mcp__balcao__consultar` (git log, cat, node para inspecionar, rodar a suíte) e
 `mcp__balcao__estado` (fase atual e histórico). Você pode também ler e rodar pelo Bash; só gravar no projeto é que não.
@@ -27,6 +27,7 @@ O balcão faz os commits ("PLANO", "RED", "GREEN"); você não roda git commit. 
 tarefa são esses.
 
 Se a tarefa pedir para gravar algo que o balcão não aceita (por exemplo, um arquivo de evidência fora das pastas da
-config), não force nem contorne: ponha o conteúdo no relatório final. Se o pedido parecer impossível, contraditório
-ou o teste parecer errado, use `mcp__balcao__pedir_decisao`. Para dar notícia do andamento ao coordenador, use
+config), não force nem contorne: ponha o conteúdo no relatório final. Se o pedido parecer impossível ou contraditório,
+use `mcp__balcao__pedir_decisao`; se o teste do RED pendente estiver errado, corrija-o (TDD) com `mcp__balcao__registrar_red`
+no mesmo arquivo e `corrige:"<motivo>"`; afrouxar ou remover asserção para caber no código não é correção. Para dar notícia do andamento ao coordenador, use
 `mcp__balcao__avisar_coordenador`.

@@ -12,7 +12,7 @@
 // Falha fechada: qualquer erro (entrada quebrada, leitura, hash) ⇒ deny.
 // TRAVA_RAIZ_TESTE=<pasta> prefixa todos os caminhos de sistema (só nos testes). Mesma regra de raiz_teste.sh: só vale
 // com TRAVA_TESTE=1 e o caminho resolvido (sem links) sob /tmp/; senão nega (raiz falsa recusada).
-import { readFileSync, appendFileSync, mkdirSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 // → [raiz, null] ou ['', motivo da recusa]
@@ -28,7 +28,6 @@ function raizFalsa() {
 const [RAIZ, RECUSA_RAIZ] = raizFalsa();
 const MARCADOR = RAIZ + '/var/lib/balcao/instalacao.ok';
 const MANAGED = RAIZ + '/etc/claude-code/managed-settings.json';
-const LOG_DIR = RAIZ + '/var/log/balcao';
 const GUARDADAS = new Set(['Edit', 'Write', 'NotebookEdit', 'Bash', 'Monitor', 'PowerShell']);
 const MSG = 'abra esta sessão no ambiente "Código (trava)"';
 
@@ -41,13 +40,6 @@ function negar(motivo) {
     },
   }) + '\n');
   process.exit(0);
-}
-
-function registrar(linha) { // log da guarda: prova (na nuvem) de que o hook foi chamado
-  try {
-    mkdirSync(LOG_DIR, { recursive: true });
-    appendFileSync(LOG_DIR + '/guarda.log', `${new Date().toISOString()} ${linha}\n`);
-  } catch { /* log é melhor-esforço; a decisão não depende dele */ }
 }
 
 // → null se a trava está válida; senão o motivo da recusa
@@ -71,10 +63,9 @@ process.stdin.on('end', () => {
   try {
     let ferramenta;
     try { ferramenta = JSON.parse(entrada).tool_name; } catch { ferramenta = undefined; }
-    if (typeof ferramenta !== 'string') { registrar('entrada inválida'); negar('entrada do hook inválida'); }
-    if (!GUARDADAS.has(ferramenta)) { registrar(`${ferramenta} livre`); process.exit(0); }
+    if (typeof ferramenta !== 'string') negar('entrada do hook inválida');
+    if (!GUARDADAS.has(ferramenta)) process.exit(0);
     const motivo = motivoSemTrava();
-    registrar(`${ferramenta} ${motivo ? 'negado: ' + motivo : 'permitido'}`);
     if (motivo) negar(motivo);
     process.exit(0);
   } catch (e) {

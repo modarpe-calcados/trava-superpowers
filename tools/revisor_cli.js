@@ -156,7 +156,7 @@ function criarRevisorCli(executar, iso, arqToken, arqProxy) {
     // o process.env do balcão não é tocado.
     const env = Object.assign({}, process.env, token === null || token === MARCADOR_REDE ? {} : { CLAUDE_CODE_OAUTH_TOKEN: token });
     if (token === MARCADOR_REDE) delete env.CLAUDE_CODE_OAUTH_TOKEN; // marcador: nem a variável herdada vai ao filho
-    // Item 5: o proxy também entra SÓ nesta cópia (nunca no process.env, nem no env do agente ou do juiz).
+    // Item 5: o proxy também entra SÓ nesta cópia (nunca no process.env nem no env do agente).
     const proxy = lerProxy(arqProx);
     if (proxy !== null) Object.assign(env, { HTTPS_PROXY: proxy, HTTP_PROXY: proxy });
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-revisor-'));
@@ -173,20 +173,20 @@ function criarRevisorCli(executar, iso, arqToken, arqProxy) {
     };
     let r;
     try {
-      r = executar(arq, args, Object.assign({
+      r = executar(arq, args, {
         cwd, input: pedido.usuario, encoding: 'utf8', timeout: tempoMs, killSignal: 'SIGKILL', maxBuffer: MAX_SAIDA, env,
-      }, opcoes.sinal ? { signal: opcoes.sinal } : {}));
+      });
     } catch (e) { apaga(); throw e; }
-    // AJEF 2: executor assíncrono (produção) → a resposta vem numa promessa e o cwd só sai depois dela; `sinal`
-    // cancela o CLI (o balcão cancela quando os ocultos já recusaram). As regras da resposta são as mesmas.
+    // AJEF 2: executor assíncrono (produção) → a resposta vem numa promessa e o cwd só sai depois dela.
+    // As regras da resposta são as mesmas.
     if (r && typeof r.then === 'function') return r.then(x => { try { return trata(x); } finally { apaga(); } }, e => { apaga(); throw e; });
     try { return trata(r); } finally { apaga(); }
   };
 }
 
 // AJEF 2: o contrato do spawnSync (status, signal, stdout, stderr, error; timeout com killSignal; maxBuffer; input
-// pelo stdin), mas numa promessa: o filho roda fora do laço do balcão (revisor em paralelo com os ocultos).
-// `signal` (AbortSignal) cancela com o killSignal. Nunca rejeita: falha de spawn vira `error`, como no spawnSync.
+// pelo stdin), mas numa promessa: o filho roda fora do laço do balcão.
+// Nunca rejeita: falha de spawn vira `error`, como no spawnSync.
 function executarAssincrono(arq, args, op) {
   return new Promise(resolve => {
     let filho, erro = null, feito = false, tam = 0, prazo = null;
@@ -194,17 +194,16 @@ function executarAssincrono(arq, args, op) {
     const texto = b => (op.encoding ? Buffer.concat(b).toString(op.encoding) : Buffer.concat(b));
     const fim = (status, signal) => {
       if (feito) return; feito = true;
-      clearTimeout(prazo); if (op.signal) op.signal.removeEventListener('abort', aborta);
+      clearTimeout(prazo);
       resolve({ status, signal, stdout: texto(saida), stderr: texto(erros), fd3: op.fd3 === 'pipe' ? texto(extra) : undefined, error: erro || undefined });
     };
     const mata = e => { if (!erro) erro = e; try { filho.kill(op.killSignal || 'SIGTERM'); } catch (x) {} };
-    const aborta = () => mata(Object.assign(new Error('spawn ' + arq + ' cancelado'), { code: 'ABORT_ERR' }));
     // AJ4B.4: op.fd3 = 'pipe' (lido como fd3 no resultado) ou um fd herdado pelo filho como 3.
     const stdio = op.fd3 === undefined ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe', op.fd3];
     try { filho = spawn(arq, args, { cwd: op.cwd, env: op.env, stdio }); }
     catch (e) { erro = e; return fim(null, null); }
     filho.on('error', e => { if (!erro) erro = e; if (filho.pid === undefined) fim(null, null); });
-    // Morto por prazo/cancelamento/maxBuffer: responde na saída do processo, sem esperar neto que segure o pipe.
+    // Morto por prazo/maxBuffer: responde na saída do processo, sem esperar neto que segure o pipe.
     filho.on('exit', (status, signal) => { if (erro) fim(status, signal); });
     filho.on('close', fim);
     const junta = lista => d => {
@@ -215,7 +214,6 @@ function executarAssincrono(arq, args, op) {
     filho.stdout.on('data', junta(saida)); filho.stderr.on('data', junta(erros));
     if (op.fd3 === 'pipe') filho.stdio[3].on('data', junta(extra));
     if (op.timeout) prazo = setTimeout(() => mata(Object.assign(new Error('spawn ' + arq + ' ETIMEDOUT'), { code: 'ETIMEDOUT' })), op.timeout);
-    if (op.signal) { if (op.signal.aborted) aborta(); else op.signal.addEventListener('abort', aborta, { once: true }); }
     filho.stdin.on('error', () => {}); // o filho pode sair sem ler tudo (EPIPE): o resultado vem do status
     filho.stdin.end(op.input === undefined ? '' : op.input);
   });

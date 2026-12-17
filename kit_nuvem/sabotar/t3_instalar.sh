@@ -7,13 +7,29 @@ set -u
 KIT=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 total=0; mordidas=0; problemas=0
 
+# nova_copia: monta em $COPIA a cópia que toda mutação usa (kit_nuvem/ + tools/ do repositório).
+nova_copia() {
+  COPIA=$(mktemp -d "${TMPDIR:-/tmp}/t3_sabot.XXXXXX") || { echo "ERRO: mktemp"; exit 2; }
+  cp -R "$KIT/kit_nuvem" "$KIT/tools" "$COPIA/" || { echo "ERRO: cópia"; rm -rf "$COPIA"; exit 2; }
+}
+
+# controle: a cópia montada como as mutações montam, SEM mutação, tem de passar no mesmo teste; senão toda
+# mutação "morre" sem provar nada (achado na caixa do PC). Falhou -> rc=2 e nenhuma mutação roda.
+controle() {
+  local COPIA saida; nova_copia
+  if ! saida=$(bash "$COPIA/kit_nuvem/testes/t3_instalar.sh" 2>&1); then
+    echo "CONTROLE FALHOU: t3_instalar.sh (cópia sem mutação)"; printf '%s\n' "$saida" | tail -n 15; rm -rf "$COPIA"; exit 2
+  fi
+  echo "controle: cópia sem mutação passa ($(printf '%s\n' "$saida" | tail -n 1))"; rm -rf "$COPIA"
+}
+controle
+
 # muta <caso esperado> <descrição> <antigo> <novo> [<antigo> <novo> ...]
 muta() {
   local caso="$1" desc="$2"; shift 2
   total=$((total + 1))
-  local COPIA; COPIA=$(mktemp -d "${TMPDIR:-/tmp}/t3_sabot.XXXXXX") || { echo "ERRO: mktemp"; exit 2; }
-  cp -R "$KIT/kit_nuvem" "$KIT/tools" "$COPIA/" || { echo "ERRO: cópia"; rm -rf "$COPIA"; exit 2; }
-  if ! python3 - "$COPIA/kit_nuvem/instalar_nuvem.sh" "$@" <<'PY'
+  local COPIA; nova_copia
+  if ! python3 - "$COPIA/kit_nuvem/${MUTA_ARQ:-instalar_nuvem.sh}" "$@" <<'PY'
 import sys
 arq, pares = sys.argv[1], sys.argv[2:]
 s = open(arq, encoding="utf-8").read()
@@ -82,10 +98,14 @@ muta detectar "normalizar_remoto não entende https (dono errado)" \
   'local dono="${resto##*[/:]}"' 'local dono="${resto##*:}"'
 muta config_instalada "config instalada com raiz errada" \
   'c.raiz = raiz' 'c.raiz = "/home/user/outro"'
-muta ocultos_fechados "ocultos abertos para outros (0755)" \
-  'chmod 0700 "$OC" "$PA" && chmod -R u=rwX,go= "$OC"' 'chmod 0755 "$OC" "$PA" && chmod -R u=rwX,go=rX "$OC"'
-muta ocultos_fechados "versão antiga: ocultos e pareceres do usuário balcao" \
-  'chown -R root:root "$OC" "$PA"' 'chown -R balcao:balcao "$OC" "$PA"'
+muta sem_ocultos_nem_jaula "pareceres abertos para outros (0755)" \
+  'chmod 0700 "$PA"' 'chmod 0755 "$PA"'
+muta sem_ocultos_nem_jaula "versão antiga: pareceres do usuário balcao" \
+  'chown -R root:root "$PA"' 'chown -R balcao:balcao "$PA"'
+muta sem_ocultos_nem_jaula "volta a criar /srv/balcao-ocultos" \
+  'local PA="$RAIZ/srv/balcao-pareceres/$NOME"' 'local PA="$RAIZ/srv/balcao-pareceres/$NOME"; mkdir -p "$RAIZ/srv/balcao-ocultos/$NOME"'
+muta sem_juiz "volta a exigir o usuário juiz" \
+  'if ! id -u balcao >/dev/null 2>&1; then' 'id -u juiz >/dev/null 2>&1 || falha "usuário juiz ausente"; if ! id -u balcao >/dev/null 2>&1; then'
 muta arvore_do_projeto "árvore do projeto gravável por outros" \
   'chmod -R go-w,o+rX "$PROJ"' 'chmod -R o+rwX "$PROJ"'
 muta arvore_do_projeto "versão antiga: árvore root:balcao com g+w (o balcao grava no projeto)" \
@@ -95,11 +115,8 @@ muta managed_mcp "versão antiga: managed-mcp com runuser -u balcao" \
   'args: [`${proj}' 'args: ["-u", "balcao", "--", node, `${proj}'
 muta managed_mcp "managed-mcp com node relativo (PATH decide)" \
   '"$CC/.managed-mcp.json.novo" "$NODE"' '"$CC/.managed-mcp.json.novo" "node"'
-muta nome_do_clone "versão antiga: ocultos e pareceres pelo basename do clone" \
-  '"$TMPI/$NOME/tools" && cp "$KIT/tools/instalar.sh" "$TMPI/$NOME/tools/"' '"$TMPI/$(basename "$PROJ")/tools" && cp "$KIT/tools/instalar.sh" "$TMPI/$(basename "$PROJ")/tools/"' \
-  'git init -q "$TMPI/$NOME"' 'git init -q "$TMPI/$(basename "$PROJ")"' \
-  'bash "$TMPI/$NOME/tools/instalar.sh"' 'bash "$TMPI/$(basename "$PROJ")/tools/instalar.sh"' \
-  'local OC="$RAIZ/srv/balcao-ocultos/$NOME" PA="$RAIZ/srv/balcao-pareceres/$NOME"' 'local OC="$RAIZ/srv/balcao-ocultos/$(basename "$PROJ")" PA="$RAIZ/srv/balcao-pareceres/$(basename "$PROJ")"'
+muta nome_do_clone "versão antiga: pareceres pelo basename do clone" \
+  'local PA="$RAIZ/srv/balcao-pareceres/$NOME"' 'local PA="$RAIZ/srv/balcao-pareceres/$(basename "$PROJ")"'
 muta tools_adulterado "tools/ sempre recopiado, mesmo conferindo" \
   'if [ -f "$PROJ/tools/$f" ] && [ ! -L "$PROJ/tools/$f" ] && cmp -s "$KIT/tools/$f" "$PROJ/tools/$f"; then continue; fi' 'if false; then continue; fi'
 muta tools_adulterado "reaproveita conferindo só o balcao.js (outro arquivo adulterado passa)" \
@@ -118,13 +135,14 @@ muta trava_projeto_kit "@KIT@ não removido no projeto-kit" \
 muta trava_projeto_kit "@KIT@ removido sempre (o kit fica legível para qualquer projeto)" \
   'const tira = clone === kit' 'const tira = true'
 muta liga_trava "trava.json não gerado (passo 11 fora do ar)" \
-  'gerar_trava "${PROJ#"$RAIZ"}" "$NOME" "${KIT#"$RAIZ"}" "$SHA" "$CC/trava.json" || falha' 'true || falha'
+  'gerar_trava "${PROJ#"$RAIZ"}" "$NOME" "${KIT#"$RAIZ"}" "$SHA" "$CC/trava.json" "$NODE" "$ETC_P/$NOME.json" || falha' 'true || falha'
 muta liga_trava "trava.json com o caminho da raiz falsa (o agente não vê esse caminho)" \
   'gerar_trava "${PROJ#"$RAIZ"}"' 'gerar_trava "$PROJ"'
 muta liga_verificar "verificar não chamado" \
   'KIT_SHA="$SHA" VERSAO_FIXADA="$VERSAO_FIXADA_KIT" HOME_ALVO=/root bash "$PECA_VERIFICAR"' 'true'
-muta liga_verificar "SETUP_T0 não exportado" \
-  'SETUP_T0=$(date +%s); export SETUP_T0' ':'
+muta liga_verificar "volta a exportar SETUP_T0 (medição extra)" \
+  'principal() {' 'principal() {
+  SETUP_T0=$(date +%s); export SETUP_T0'
 muta verificar_falha "falha do verificar ignorada" \
   '|| falha "verificar_instalacao.sh (a trava não foi ativada)"' '|| true'
 muta liga_ordem "verificar antes do gerar_trava" \
@@ -160,6 +178,28 @@ muta orientacao "instalação não grava a orientação do agente (passo 10b som
   'install -o root -g root -m 0644 "$KIT_NUVEM/orientacao.md" "$CC/CLAUDE.md" || falha "gravar $CC/CLAUDE.md"' 'true'
 muta orientacao "orientação gravada com permissão errada (0666)" \
   'install -o root -g root -m 0644 "$KIT_NUVEM/orientacao.md"' 'install -o root -g root -m 0666 "$KIT_NUVEM/orientacao.md"'
+MUTA_ARQ=orientacao.md muta orientacao "orientação volta a obrigar ajudante (sem_ajudante)" \
+  '2. Para cada passo, você mesmo (a sessão principal) pode fazer o RED e o GREEN:' \
+  '2. Para cada passo, despache um ajudante. Só ajudante grava teste e código; o principal recebe "sem_ajudante":'
+
+# 7a: safe.directory de sistema (prova real estoque-piloto): sem a raiz/.git o clone --shared da raiz recusa
+muta safe_dir_sistema "safe.directory de sistema sem a raiz/.git" \
+  'for sd in "${PROJ#"$RAIZ"}" "${PROJ#"$RAIZ"}/.git"; do' 'for sd in "${PROJ#"$RAIZ"}"; do'
+muta idempotente "safe.directory acrescentado de novo a cada instalação" \
+  'git config --file "$GC" --fixed-value --get-all safe.directory "$sd" >/dev/null 2>&1 \' 'false \'
+# trava_fechados (prova real 16/12): o gerar_trava deixa a pasta de testes de fora
+muta trava_fechados "gerar_trava não fecha a pasta de testes da config" \
+  'const rel = [...cfg.codigo, cfg.testes.pasta].map(norm)' 'const rel = [...cfg.codigo].map(norm)'
+muta trava_fechados "docs/planos fica aberto (agente troca a pasta por link durante a revisão do plano)" \
+  '"wrangler.toml", "docs/planos",' '"wrangler.toml",'
+muta trava_fechados "package.json/node_modules/.claude ficam abertos" \
+  '"node_modules", "package.json", "package-lock.json", ".npmrc",' ''
+muta trava_projeto_kit "projeto = kit sem kit_nuvem/ fechado" \
+  '...(tira ? ["kit_nuvem"] : [])' ''
+muta trava_fechados "config ./pasta vira caminho que o sandbox não casa" \
+  'const n = require("path").posix.normalize(p).replace' 'const n = p.replace'
+muta trava_config_ruim "nome com glob na config passa" \
+  '!/^[A-Za-z0-9._\/-]+$/.test(p) ||' ''
 
 echo "sabotagens t3_instalar: $mordidas/$total mordidas"
 [ "$problemas" = 0 ]

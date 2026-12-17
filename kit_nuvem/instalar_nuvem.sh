@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # kit_nuvem/instalar_nuvem.sh [<nome>] — Tarefa 3: instala a trava do projeto <nome> no ambiente da nuvem, em ordem.
 # Sem <nome> (como o bootstrap chama): o projeto detectado no único clone anexado com config.
-# Cada passo só roda se o anterior passou. Ordem: ... → 8 instalar_versao.sh (Tarefa 6) → 9 revisor → 10 managed-mcp →
+# Cada passo só roda se o anterior passou. Ordem: ... → 7b ganchos da porta (/etc/claude-code/porta) → 8 instalar_versao.sh (Tarefa 6, + versao.json) → 9 revisor → 10 managed-mcp →
 # 11 trava.json (Tarefa 4, ao lado) → verificar_instalacao.sh (Tarefa 5) por último: só ele troca o managed-settings.
 #
 # rc 0 = instalado; rc 3 = recusa de entrada (nome inválido, projeto sem config, ambíguo); rc 1 = falha.
@@ -11,7 +11,6 @@
 #   Com raiz falsa: não roda apt-get e não cria usuários (os dois só na nuvem, Tarefa 9).
 # KIT_SHA=<40 hex>: commit de onde veio o kit; o bootstrap passa o KIT_COMMIT (padrão, público) ou o HEAD do clone
 # (modo clone, só teste): o kit extraído não é repositório git. Ausente: o HEAD do repositório do kit (uso local).
-# SETUP_T0: exportado no começo do principal (epoch), o verificar_instalacao.sh mede o setup inteiro a partir dele.
 # KN_TESTE_VERSAO / KN_TESTE_VERIFICAR: só COM raiz falsa trocam instalar_versao.sh / verificar_instalacao.sh (stubs
 #   do t3_instalar.sh; as peças têm suítes próprias, t6 e t5). Sem raiz falsa são ignorados.
 #
@@ -148,8 +147,38 @@ kit_confere() {
 # Tarefa 6: Superpowers + Pxpipe fixados e a versão do Claude conferida (numa subshell: as funções e variáveis da
 # biblioteca não vazam para cá). Qualquer falha dela já diz "BLOQUEIO: ..." e devolve 1.
 instalar_versao() {
+  # também grava /etc/claude-code/versao.json (porta de versão) com o que foi instalado e conferido: a cada
+  # instalação, então a aprovação sozinha de versão nova (Claude pelo canário, Superpowers com as skills) o regrava
   ( export VERSAO_FIXADA="$VERSAO_FIXADA_KIT" HOME_ALVO=/root
-    . "$PECA_VERSAO" && instalar_superpowers_pxpipe && conferir_claude_versao )
+    . "$PECA_VERSAO" || exit 1
+    sp=$(instalar_superpowers_pxpipe) || exit 1
+    cl=$(conferir_claude_versao) || exit 1
+    printf '%s\n' "$sp" "$cl"
+    gravar_versao_json "$sp" "$cl" )
+}
+
+# Ganchos da porta (tools/porta/porta*.mjs do KIT, sem os *.test.mjs) em /etc/claude-code/porta/, onde o managed
+# (trava.modelo.json) os chama: pasta root:root 0755, arquivos root:root 0644 (cópia ao lado + mv, atômico). O que
+# não é gancho do kit sai da pasta (gancho tirado do kit, como o porta_canario.mjs, não pode ficar para trás).
+instalar_porta() {
+  local d="$RAIZ/etc/claude-code/porta" f b n=0
+  install -d -o root -g root -m 0755 "$RAIZ/etc/claude-code" "$d" && [ -d "$d" ] && [ ! -L "$d" ] \
+    && chown root:root "$d" && chmod 0755 "$d" || { echo "BLOQUEIO: pasta $d" >&2; return 1; }
+  for f in "$KIT/tools/porta"/porta*.mjs; do
+    b=${f##*/}
+    case $b in *.test.mjs) continue ;; esac
+    [ -f "$f" ] && [ ! -L "$f" ] || { echo "BLOQUEIO: gancho do kit não é arquivo comum: $f" >&2; return 1; }
+    install -o root -g root -m 0644 "$f" "$d/.$b.novo" && mv -f "$d/.$b.novo" "$d/$b" \
+      || { rm -f "$d/.$b.novo"; echo "BLOQUEIO: não copiei $b" >&2; return 1; }
+    n=$((n + 1))
+  done
+  [ "$n" -ge 4 ] || { echo "BLOQUEIO: só $n gancho(s) em $KIT/tools/porta" >&2; return 1; }
+  for f in "$d"/* "$d"/.[!.]*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    b=${f##*/}
+    case $b in porta*.mjs) case $b in *.test.mjs) ;; *) [ -f "$KIT/tools/porta/$b" ] && [ ! -L "$f" ] && continue ;; esac ;; esac
+    rm -rf -- "$f" || return 1
+  done
 }
 # Tarefa 7: /etc/balcao/revisor.token root 0600 com o marcador público REDE_AUTENTICA (não é segredo). Com ele o
 # tools/revisor_cli.js roda o CLI do revisor sem CLAUDE_CODE_OAUTH_TOKEN e a rede do contêiner autentica.
@@ -178,31 +207,51 @@ ligar_inbox() {
     fs.renameSync(f + ".novo", f)' "$d/settings.json" || return 1
   chown root:root "$d/settings.json"
 }
-# Tarefa 4: gerar_trava <clone> <nome> <kit> <sha> <destino> — trava.json (root 0644) a partir de
+# Tarefa 4: gerar_trava <clone> <nome> <kit> <sha> <destino> <node> <config> — trava.json (root 0644) a partir de
 # managed/trava.modelo.json, caminhos como o agente os vê. Quando o projeto É o kit, as entradas com @KIT@ saem
-# (senão o agente nem leria o próprio projeto); as do @RAIZ@ ficam e já fecham a escrita. Não ativa nada.
+# (senão o agente nem leria o próprio projeto) e kit_nuvem/ entra nas pastas fechadas. @NODE@ = o node resolvido
+# (o mesmo do managed-mcp; /usr/bin/node pode não existir). Não ativa nada.
 gerar_trava() {
-  local clone="$1" nome="$2" kit="$3" sha="$4" dest="$5"
+  local clone="$1" nome="$2" kit="$3" sha="$4" dest="$5" node="$6" cfg="$7"
+  [ -n "$node" ] && [ -x "$node" ] || { echo "BLOQUEIO: node inválido para os hooks: $node" >&2; return 1; }
+  [ -f "$cfg" ] || { echo "BLOQUEIO: config do projeto ausente para a trava: $cfg" >&2; return 1; }
   node -e '
-    const fs = require("fs"); const [modelo, clone, nome, kit, sha, saida] = process.argv.slice(1)
+    const fs = require("fs"); const [modelo, clone, nome, kit, sha, saida, node, cfgArq] = process.argv.slice(1)
     const tira = clone === kit
+    // @FECHADO@: só o método fica trancado no clone = pastas de código e de testes da config + tools/ (balcão do kit)
+    // + .git + wrangler.toml + docs/planos (destino do registrar_plano: aberto, o agente trocaria a pasta por um link
+    // no meio da revisão) + o que muda como o código roda ou o que a sessão carrega (os PROIBIDOS do config_projeto).
+    // O resto do projeto (docs, outros arquivos da raiz) fica livre. Pasta-mãe de fechado não é renomeável: o sandbox
+    // nativo "pina" (vira ponto de montagem) todo ancestral de caminho protegido. Projeto = kit: kit_nuvem/ também.
+    const cfg = JSON.parse(fs.readFileSync(cfgArq, "utf8"))
+    if (!Array.isArray(cfg.codigo) || !cfg.testes || typeof cfg.testes.pasta !== "string") { console.error("config com pasta inválida"); process.exit(1) }
+    const norm = (p) => {
+      if (typeof p !== "string" || !/^[A-Za-z0-9._\/-]+$/.test(p) || p.startsWith("/") || p.split("/").includes("..")) return null
+      const n = require("path").posix.normalize(p).replace(/\/+$/, "")
+      return n && n !== "." ? n : null
+    }
+    const fixos = ["tools", ".git", "wrangler.toml", "docs/planos", ".claude", ".github", ".mcp.json", "CLAUDE.md",
+      "node_modules", "package.json", "package-lock.json", ".npmrc", ...(tira ? ["kit_nuvem"] : [])]
+    const rel = [...cfg.codigo, cfg.testes.pasta].map(norm)
+    if (rel.some((p) => p === null)) { console.error("config com pasta inválida"); process.exit(1) }
+    const fechados = [...new Set([...rel, ...fixos])].map((p) => clone + "/" + p)
     const troca = (v) => {
       if (typeof v === "string") return v.replaceAll("@RAIZ@", clone).replaceAll("@PROJETO@", nome)
-        .replaceAll("@SHA@", sha).replaceAll("@KIT@", kit)
-      if (Array.isArray(v)) return v.filter((x) => !(tira && typeof x === "string" && x.includes("@KIT@"))).map(troca)
+        .replaceAll("@SHA@", sha).replaceAll("@KIT@", kit).replaceAll("@NODE@", node)
+      if (Array.isArray(v)) return v.filter((x) => !(tira && typeof x === "string" && x.includes("@KIT@")))
+        .flatMap((x) => typeof x === "string" && x.includes("@FECHADO@") ? fechados.map((f) => x.replaceAll("@FECHADO@", f)) : [x]).map(troca)
       if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, troca(x)]))
       return v
     }
     const t = troca(JSON.parse(fs.readFileSync(modelo, "utf8")))
     const txt = JSON.stringify(t, null, 2) + "\n"
     const sobra = txt.match(/@[A-Z]+@/); if (sobra) { console.error("marcador sem valor: " + sobra[0]); process.exit(1) }
-    fs.writeFileSync(saida, txt)' "$KIT_NUVEM/managed/trava.modelo.json" "$clone" "$nome" "$kit" "$sha" "$dest.novo" \
+    fs.writeFileSync(saida, txt)' "$KIT_NUVEM/managed/trava.modelo.json" "$clone" "$nome" "$kit" "$sha" "$dest.novo" "$node" "$cfg" \
     && chown root:root "$dest.novo" && chmod 0644 "$dest.novo" && mv -f "$dest.novo" "$dest" \
     || { rm -f "$dest.novo"; return 1; }
 }
 
 principal() {
-  SETUP_T0=$(date +%s); export SETUP_T0
   # sem argumento (é assim que o bootstrap chama: o setup é um só para todo projeto) ⇒ o projeto do único clone
   # anexado que tem config; nenhum ou mais de um ⇒ a recusa do detectar_projeto, rc 3. Argumento vazio NÃO é ausência.
   local NOME
@@ -296,49 +345,37 @@ principal() {
     } > "$EXCL.balcao-novo.$$" && mv -f "$EXCL.balcao-novo.$$" "$EXCL"; } \
     || { rm -f "$EXCL.balcao-novo.$$"; falha "BLOQUEIO: gravar os arquivos do kit em $EXCL"; }
 
-  # 5. usuários e jaula: tools/instalar.sh, rodado de uma cópia descartável <tmp>/<nome>/tools/instalar.sh
-  #    (ele deriva projeto e <repo> da própria localização: o chown dele cai na cópia, não no clone).
-  #    O argumento "root" é o usuário real do agente: na nuvem o Claude roda como root. O instalar.sh usa esse nome
-  #    só para conferir e avisar (sudo/grupos do agente); quem segura o agente na nuvem é o sandbox + as
-  #    permissões gerenciadas (Tarefa 4), não o dono dos arquivos.
-  passo "5: usuários balcao/juiz e jaula (tools/instalar.sh)"
-  local u
-  for u in balcao juiz; do
-    id -u "$u" >/dev/null 2>&1 && continue
-    [ -z "$RAIZ" ] || falha "usuário $u não existe e com raiz falsa não se criam usuários (só na nuvem, Tarefa 9)"
-  done
-  # A cópia descartável se chama <nome da config>, não <basename do clone>: o instalar.sh cria ocultos/pareceres
-  # pelo nome da pasta do repo, e o balcao.js procura pelo nome da config (NOME_CONFIG, o --projeto).
-  local TMPI; TMPI=$(mktemp -d) || falha "mktemp"
-  mkdir -p "$TMPI/$NOME/tools" && cp "$KIT/tools/instalar.sh" "$TMPI/$NOME/tools/" \
-    && git init -q "$TMPI/$NOME" || { rm -rf "$TMPI"; falha "cópia descartável do instalar.sh"; }
-  local saida_i
-  saida_i=$(BALCAO_PREFIXO="$RAIZ" bash "$TMPI/$NOME/tools/instalar.sh" root 2>&1); local rci=$?
-  rm -rf "$TMPI"
-  printf '%s\n' "$saida_i" | sed 's/^/  instalar.sh| /'
-  [ "$rci" -eq 0 ] || falha "tools/instalar.sh rc=$rci"
-
-  # 6. ocultos do kit para /srv/balcao-ocultos/<nome> (root:root 0700, como no PC: o balcão roda como root)
-  passo "6: testes ocultos"
-  local OC="$RAIZ/srv/balcao-ocultos/$NOME" PA="$RAIZ/srv/balcao-pareceres/$NOME"
-  [ -d "$OC" ] || falha "instalar.sh não criou $OC"
-  # Esvazia antes de copiar: o kit é a fonte dos ocultos; um oculto tirado do kit tem de sumir daqui
-  # (senão a 2ª instalação deixaria um teste velho que ninguém vê). Os pareceres/contadores ficam: não são do kit.
-  find "$OC" -mindepth 1 -delete || falha "limpar $OC"
-  if [ -d "$KIT_NUVEM/projetos/$NOME.ocultos" ]; then
-    cp -R --no-preserve=all "$KIT_NUVEM/projetos/$NOME.ocultos/." "$OC/" || falha "copiar ocultos"
-  else
-    echo "aviso: o kit não tem ocultos para $NOME"
+  # 5. usuário balcao (sem login; o balcão grava como ele) e /srv/balcao-pareceres/<nome> root:root 0700, pelo
+  #    NOME da config (o --projeto, que o balcao.js usa: NOME_CONFIG), não pelo basename do clone. Na nuvem o
+  #    Claude roda como root: quem segura o agente é o sandbox + as permissões gerenciadas (Tarefa 4).
+  passo "5: usuário balcao e pasta de pareceres"
+  if ! id -u balcao >/dev/null 2>&1; then
+    [ -z "$RAIZ" ] || falha "usuário balcao não existe e com raiz falsa não se criam usuários (só na nuvem, Tarefa 9)"
+    useradd -r -M -d /nonexistent -s "$(command -v nologin || echo /usr/sbin/nologin)" balcao || falha "criar o usuário balcao"
   fi
-  chown -R root:root "$OC" "$PA" && chmod 0700 "$OC" "$PA" && chmod -R u=rwX,go= "$OC" || falha "chown/chmod dos ocultos"
+  local PA="$RAIZ/srv/balcao-pareceres/$NOME"
+  mkdir -p "$PA" && chown -R root:root "$PA" && chmod 0700 "$PA" || falha "criar $PA (root:root 0700)"
 
-  # 7. árvore do projeto: root:root, go-w,o+rX, como no tools/instalar.sh do PC (o balcão grava como root; o agente lê)
+  # 7. árvore do projeto: root:root, go-w,o+rX, como no PC (o balcão grava como root; o agente lê)
   passo "7: árvore do projeto"
   chown -R root:root "$PROJ" && chmod -R go-w,o+rX "$PROJ" \
     && find "$PROJ" -type d -exec chmod g-s {} + || falha "chown/chmod em $PROJ"
 
-  # 8. Superpowers + Pxpipe + versão do Claude (Tarefa 6)
-  passo "8: Superpowers + Pxpipe (instalar_versao.sh)"; instalar_versao || falha "instalar_versao.sh (passo 8)"
+  # 7a. safe.directory de SISTEMA para o projeto (raiz e raiz/.git): o balcão roda a suíte como o usuário balcao e o
+  #     repo é do root; um teste do projeto que limpa GIT_* e troca o HOME (ex.: git clone --shared da raiz) só vê a
+  #     config de sistema (achado da prova real na estoque-piloto). Só acrescenta o que falta: idempotente.
+  passo "7a: safe.directory do projeto em /etc/gitconfig"
+  local GC="$RAIZ/etc/gitconfig" sd
+  for sd in "${PROJ#"$RAIZ"}" "${PROJ#"$RAIZ"}/.git"; do
+    git config --file "$GC" --fixed-value --get-all safe.directory "$sd" >/dev/null 2>&1 \
+      || git config --file "$GC" --add safe.directory "$sd" || falha "gravar safe.directory $sd em $GC"
+  done
+  chown root:root "$GC" && chmod 0644 "$GC" || falha "chown/chmod de $GC"
+
+  # 7b. ganchos da porta (antes do versao.json, que o porta_versao.mjs lê)
+  passo "7b: ganchos da porta em /etc/claude-code/porta"; instalar_porta || falha "instalar_porta (passo 7b)"
+  # 8. Superpowers + Pxpipe + versão do Claude (Tarefa 6) + /etc/claude-code/versao.json
+  passo "8: Superpowers + Pxpipe + versao.json (instalar_versao.sh)"; instalar_versao || falha "instalar_versao.sh (passo 8)"
   passo "9: revisor"; instalar_revisor || falha "instalar_revisor"
   passo "9b: mensagens entre sessões"; ligar_inbox || falha "ligar_inbox (/root/.claude/settings.json)"
 
@@ -361,7 +398,7 @@ principal() {
 
   # 11. trava.json ao lado, sem ativar (Tarefa 4)
   passo "11: trava.json"
-  gerar_trava "${PROJ#"$RAIZ"}" "$NOME" "${KIT#"$RAIZ"}" "$SHA" "$CC/trava.json" || falha "gerar_trava"
+  gerar_trava "${PROJ#"$RAIZ"}" "$NOME" "${KIT#"$RAIZ"}" "$SHA" "$CC/trava.json" "$NODE" "$ETC_P/$NOME.json" || falha "gerar_trava"
 
   # 12. verificação e troca atômica do managed-settings (Tarefa 5): por último, só ela ativa a trava
   passo "12: verificar_instalacao.sh"

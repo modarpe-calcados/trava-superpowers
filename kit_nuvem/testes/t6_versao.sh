@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # t6_versao.sh - Tarefa 6: Superpowers e Pxpipe fixados no ambiente.
 # Tudo numa raiz falsa (TRAVA_RAIZ_TESTE=<pasta tmp>); claude e npm são falsos (nada de rede, nada em /opt ou /usr).
-# Casos: arvore_ok, arvore_divergente, versao_sp_divergente, pxpipe_versao_errada, sem_versao_fixada,
+# Casos: arvore_ok, arvore_divergente, sp_nova_* / sp_aprovada_* (Superpowers nova aprovada sozinha se tem as skills), pxpipe_versao_errada, sem_versao_fixada,
 #        claude_versao_igual, claude_versao_nova (canário passa -> segue; canário falha -> bloqueia),
 #        comprimido_sem_plugin.
 # Uso: bash kit_nuvem/testes/t6_versao.sh   (INSTALAR_VERSAO=<cópia> troca o código testado; a sabotagem usa isso)
@@ -50,7 +50,8 @@ case "$1 ${2:-} ${3:-}" in
     [ -n "${FAKE_SEM_PLUGIN:-}" ] && exit 1
     d=${FAKE_INSTALL_PATH:-$HOME/.claude/plugins/cache/superpowers-marketplace/superpowers/$FAKE_SP_VERSAO}
     mkdir -p "$d" "$HOME/.claude/plugins" && cp -a "$FAKE_SP_FONTE/." "$d/"
-    printf '{"name":"superpowers","version":"%s"}\n' "$FAKE_SP_VERSAO" > "$d/.claude-plugin/plugin.json"
+    if [ -n "${FAKE_SP_PJ_VERSAO+x}" ]; then printf '{"name":"superpowers"%s}\n' "$FAKE_SP_PJ_VERSAO" > "$d/.claude-plugin/plugin.json"
+    else printf '{"name":"superpowers","version":"%s"}\n' "$FAKE_SP_VERSAO" > "$d/.claude-plugin/plugin.json"; fi
     printf '{"version":2,"plugins":{"superpowers@superpowers-marketplace":[{"scope":"user","installPath":"%s","version":"%s"}]}}\n' \
       "$d" "$FAKE_SP_VERSAO" > "$HOME/.claude/plugins/installed_plugins.json" ;;
   *) exit 1 ;;
@@ -70,7 +71,7 @@ EOF
   printf '#!/usr/bin/env bash\necho canario >> "$FAKE_LOG"\nexit "${FAKE_CANARIO_RC:-0}"\n' > "$T/bin/canario"
   chmod +x "$T/bin/"*
   export CLAUDE_BIN=$T/bin/claude NPM_BIN=$T/bin/npm CANARIO=$T/bin/canario
-  unset FAKE_CANARIO_RC FAKE_SEM_PLUGIN FAKE_INSTALL_PATH
+  unset FAKE_CANARIO_RC FAKE_SEM_PLUGIN FAKE_INSTALL_PATH FAKE_SP_PJ_VERSAO
 }
 
 # roda uma função do instalador num subshell; saída em $T/out, código em RC
@@ -82,13 +83,14 @@ APROV=raiz/var/lib/balcao/claude_versao.aprovada
 cenario; rodar instalar_superpowers_pxpipe
 if [ "$RC" = 0 ] && [ -x "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ] \
    && grep -q "plugin marketplace add obra/superpowers-marketplace" "$FAKE_LOG" \
-   && grep -q "^SP_ARVORE=$ARV\$" "$T/out"; then ok arvore_ok
+   && grep -q "^SP_ARVORE=$ARV\$" "$T/out" && [ ! -e "$T/raiz/var/lib/balcao/superpowers.aprovada" ]; then ok arvore_ok
 else falha arvore_ok "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
 
 # --- arvore_divergente: um byte a mais numa skill -> bloqueia citando a árvore, sem claude-comprimido
 cenario; printf 'x' >> "$FAKE_SP_FONTE/skills/brainstorming/SKILL.md"; rodar instalar_superpowers_pxpipe
 if [ "$RC" != 0 ] && grep -q "versão: árvore do Superpowers não conferida" "$T/out" \
-   && [ ! -e "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ]; then ok arvore_divergente
+   && [ ! -e "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ] \
+   && [ ! -e "$T/raiz/var/lib/balcao/superpowers.aprovada" ]; then ok arvore_divergente
 else falha arvore_divergente "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
 
 # --- arvore_divergente com arquivo a mais (como o agents/code-reviewer.md do snapshot do PC)
@@ -105,10 +107,122 @@ cenario; mkdir -p "$FAKE_SP_FONTE/skills/.in_use"; printf 'x\n' > "$FAKE_SP_FONT
 if [ "$RC" != 0 ] && grep -q "árvore do Superpowers não conferida" "$T/out"; then ok in_use_so_no_topo
 else falha in_use_so_no_topo "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
 
-# --- versao_sp_divergente: o marketplace entrega outra versão (hoje: 7.0.2) -> bloqueia e diz qual
-cenario; export FAKE_SP_VERSAO=7.0.2; rodar instalar_superpowers_pxpipe
-if [ "$RC" != 0 ] && grep -q "instalável é 7.0.2" "$T/out" && grep -q "fixado 7.0.1" "$T/out"; then ok versao_sp_divergente
-else falha versao_sp_divergente "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
+# --- Superpowers nova (o marketplace aponta para a ponta do obra/superpowers): sem chamar ninguém, confere que as
+#     skills que a trava usa existem; passou -> grava $SPAPROV ("<versao>\t<arvore>") e segue com a nova
+SKILLS_TRAVA="test-driven-development systematic-debugging receiving-code-review requesting-code-review verification-before-completion"
+com_skills() { local s; for s in $SKILLS_TRAVA; do mkdir -p "$FAKE_SP_FONTE/skills/$s"; printf '%s\n' "$s" > "$FAKE_SP_FONTE/skills/$s/SKILL.md"; done; }
+arvore_instalada() { arvore_ref "$TRAVA_RAIZ_TESTE/root/.claude/plugins/cache/superpowers-marketplace/superpowers/$FAKE_SP_VERSAO"; }
+SPAPROV=raiz/var/lib/balcao/superpowers.aprovada
+
+# --- sp_nova_aprovada: 7.1.0 com as 5 skills -> rc 0, registro gravado (arquivo comum, uma linha), mensagem, saída da nova
+cenario; com_skills; export FAKE_SP_VERSAO=7.1.0; rodar instalar_superpowers_pxpipe; A=$(arvore_instalada)
+if [ "$RC" = 0 ] && [ -f "$T/$SPAPROV" ] && [ ! -L "$T/$SPAPROV" ] && [ "$(wc -l < "$T/$SPAPROV")" = 1 ] \
+   && [ "$(cat "$T/$SPAPROV")" = "$(printf '7.1.0\t%s' "$A")" ] \
+   && grep -qF "Superpowers nova: 7.1.0 (árvore $A); conferência passou; aprovada sozinha (decisão do Ewerton)" "$T/out" \
+   && grep -q "^SP_VERSAO=7.1.0\$" "$T/out" && grep -q "^SP_ARVORE=$A\$" "$T/out" \
+   && [ -x "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ]; then ok sp_nova_aprovada
+else falha sp_nova_aprovada "rc=$RC reg='$(cat "$T/$SPAPROV" 2>/dev/null)' $(tr '\n' ' ' < "$T/out")"; fi
+# --- sp_nova_ja_aprovada: segunda rodada com a mesma (versão, árvore) -> rc 0 sem regravar (mesmo inode, sem mensagem)
+INODE=$(stat -c %i "$T/$SPAPROV" 2>/dev/null); rodar instalar_superpowers_pxpipe
+if [ "$RC" = 0 ] && [ -n "$INODE" ] && [ "$(stat -c %i "$T/$SPAPROV")" = "$INODE" ] && ! grep -q "aprovada sozinha" "$T/out" \
+   && grep -q "^SP_VERSAO=7.1.0\$" "$T/out"; then ok sp_nova_ja_aprovada
+else falha sp_nova_ja_aprovada "rc=$RC inode=$INODE $(tr '\n' ' ' < "$T/out")"; fi
+
+# --- sp_nova_sem_skill_<nome>: falta uma skill que a trava usa -> bloqueia dizendo qual, sem registro nem claude-comprimido
+for s in $SKILLS_TRAVA; do
+  cenario; com_skills; rm -r "$FAKE_SP_FONTE/skills/$s"; export FAKE_SP_VERSAO=7.1.0; rodar instalar_superpowers_pxpipe
+  if [ "$RC" != 0 ] && grep -qF "Superpowers nova 7.1.0 sem a skill $s" "$T/out" && [ ! -e "$T/$SPAPROV" ] \
+     && [ ! -e "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ]; then ok "sp_nova_sem_skill_$s"
+  else falha "sp_nova_sem_skill_$s" "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
+done
+
+# --- sp_aprovada_arvore_diferente: 7.1.0 já aprovada com outra árvore -> bloqueia (mesma versão, conteúdo diferente)
+cenario; com_skills; export FAKE_SP_VERSAO=7.1.0; mkdir -p "$T/raiz/var/lib/balcao"
+printf '7.1.0\t%s\n' "$(printf c%.0s {1..64})" > "$T/$SPAPROV"; ANTES=$(cat "$T/$SPAPROV"); rodar instalar_superpowers_pxpipe
+if [ "$RC" != 0 ] && grep -q "Superpowers 7.1.0 já aprovada com outra árvore" "$T/out" && [ "$(cat "$T/$SPAPROV")" = "$ANTES" ] \
+   && [ ! -e "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ]; then ok sp_aprovada_arvore_diferente
+else falha sp_aprovada_arvore_diferente "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
+
+# --- sp_nova_acrescenta_ao_historico: registro com outra versão (7.0.9) -> confere e ACRESCENTA a nova no fim
+#     (superpowers.aprovada é histórico, uma linha "<versao>\t<arvore>" por versão; a 7.0.9 continua lá)
+cenario; com_skills; export FAKE_SP_VERSAO=7.1.0; mkdir -p "$T/raiz/var/lib/balcao"
+printf '7.0.9\t%s\n' "$(printf c%.0s {1..64})" > "$T/$SPAPROV"; INODE=$(stat -c %i "$T/$SPAPROV")
+rodar instalar_superpowers_pxpipe; A=$(arvore_instalada)
+# troca atômica (tmp+mv): o registro novo é outro inode, nunca o antigo reescrito no lugar; não sobra tmp
+if [ "$RC" = 0 ] && [ "$(cat "$T/$SPAPROV")" = "$(printf '7.0.9\t%s\n7.1.0\t%s' "$(printf c%.0s {1..64})" "$A")" ] \
+   && grep -q "aprovada sozinha" "$T/out" && [ "$(stat -c %i "$T/$SPAPROV")" != "$INODE" ] \
+   && [ "$(ls -A "$T/raiz/var/lib/balcao")" = superpowers.aprovada ]; then ok sp_nova_acrescenta_ao_historico
+else falha sp_nova_acrescenta_ao_historico "rc=$RC reg='$(cat "$T/$SPAPROV")' $(tr '\n' ' ' < "$T/out")"; fi
+
+# --- sp_alternancia: 7.1.0(A) -> 7.2.0(B) -> 7.1.0 de volta. Com a mesma árvore A: segue sem regravar (rollback);
+#     com outra árvore C: bloqueia (a 7.1.0 continua aprovada só com A, mesmo depois de outra versão no meio)
+cenario; com_skills; export FAKE_SP_VERSAO=7.1.0; rodar instalar_superpowers_pxpipe; A=$(arvore_instalada); RC1=$RC
+SK=$FAKE_SP_FONTE/skills/brainstorming/SKILL.md; cp "$SK" "$T/sk.orig"
+printf 'b\n' >> "$SK"; export FAKE_SP_VERSAO=7.2.0; rodar instalar_superpowers_pxpipe
+B=$(arvore_instalada); RC2=$RC; HIST=$(printf '7.1.0\t%s\n7.2.0\t%s' "$A" "$B")
+cp "$T/sk.orig" "$SK"; export FAKE_SP_VERSAO=7.1.0; INODE=$(stat -c %i "$T/$SPAPROV"); rodar instalar_superpowers_pxpipe
+if [ "$RC1$RC2$RC" = 000 ] && [ "$(arvore_instalada)" = "$A" ] && [ "$(cat "$T/$SPAPROV")" = "$HIST" ] \
+   && [ "$(stat -c %i "$T/$SPAPROV")" = "$INODE" ] && ! grep -q "aprovada sozinha" "$T/out"; then ok sp_alternancia_volta_mesma_arvore
+else falha sp_alternancia_volta_mesma_arvore "rc=$RC1$RC2$RC reg='$(cat "$T/$SPAPROV")' $(tr '\n' ' ' < "$T/out")"; fi
+rm -f "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido"
+printf 'c\n' >> "$FAKE_SP_FONTE/skills/brainstorming/SKILL.md"; rodar instalar_superpowers_pxpipe
+if [ "$RC" != 0 ] && grep -q "Superpowers 7.1.0 já aprovada com outra árvore" "$T/out" && [ "$(cat "$T/$SPAPROV")" = "$HIST" ] \
+   && [ ! -e "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ]; then ok sp_alternancia_outra_arvore_bloqueia
+else falha sp_alternancia_outra_arvore_bloqueia "rc=$RC reg='$(cat "$T/$SPAPROV")' $(tr '\n' ' ' < "$T/out")"; fi
+# --- sp_historico_fora_da_1a_linha: a versão procurada NÃO está na 1ª linha (7.0.9 em cima, 7.1.0 com outra árvore
+#     embaixo) -> bloqueia sem regravar. Quem só olha a 1ª linha aprovaria a 7.1.0 de novo (achado: a sabotagem
+#     "só a 1ª linha procurada" sobrevivia; nos outros casos a versão procurada estava sempre na 1ª linha)
+cenario; com_skills; export FAKE_SP_VERSAO=7.1.0; mkdir -p "$T/raiz/var/lib/balcao"
+HIST=$(printf '7.0.9\t%s\n7.1.0\t%s' "$(printf c%.0s {1..64})" "$(printf d%.0s {1..64})")
+printf '%s\n' "$HIST" > "$T/$SPAPROV"; rodar instalar_superpowers_pxpipe
+if [ "$RC" != 0 ] && grep -q "Superpowers 7.1.0 já aprovada com outra árvore" "$T/out" && [ "$(cat "$T/$SPAPROV")" = "$HIST" ] \
+   && [ ! -e "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ]; then ok sp_historico_fora_da_1a_linha
+else falha sp_historico_fora_da_1a_linha "rc=$RC reg='$(cat "$T/$SPAPROV")' $(tr '\n' ' ' < "$T/out")"; fi
+
+# --- sp_versao_fora_do_formato_<n>: version do plugin.json não é string ^[0-9]+.[0-9]+.[0-9]+$ -> bloqueia,
+#     sem registro nem claude-comprimido (tab/quebra de linha cortariam a versão no read; número/ausente viram texto)
+n=0
+for pj in ',"version":7' ',"version":7.1' '' ',"version":""' ',"version":"7.1.0\tlixo"' ',"version":"7.1.0\nlixo"' \
+          ',"version":"7.1.0-rc1"' ',"version":"v7.1.0"' ',"version":"7.1.0 "' ',"version":["7.1.0"]'; do
+  n=$((n+1)); cenario; com_skills; export FAKE_SP_VERSAO=7.1.0 FAKE_SP_PJ_VERSAO=$pj; rodar instalar_superpowers_pxpipe
+  if [ "$RC" != 0 ] && grep -q "versão do Superpowers fora do formato" "$T/out" && [ ! -e "$T/$SPAPROV" ] \
+     && [ ! -e "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ]; then ok "sp_versao_fora_do_formato_$n"
+  else falha "sp_versao_fora_do_formato_$n ($pj)" "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
+done
+unset FAKE_SP_PJ_VERSAO
+
+# --- sp_aprovada_link: o registro é link simbólico -> bloqueia sem seguir o link
+cenario; com_skills; export FAKE_SP_VERSAO=7.1.0; mkdir -p "$T/raiz/var/lib/balcao"; printf '7.0.9\tx\n' > "$T/alvo"
+ln -s "$T/alvo" "$T/$SPAPROV"; rodar instalar_superpowers_pxpipe
+if [ "$RC" != 0 ] && grep -q "superpowers.aprovada não é arquivo comum" "$T/out" && [ "$(cat "$T/alvo")" = "$(printf '7.0.9\tx')" ] \
+   && [ -L "$T/$SPAPROV" ]; then ok sp_aprovada_link
+else falha sp_aprovada_link "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
+
+# --- sp_registro_dono_modo_<caso>: registro ou /var/lib/balcao com dono que não é root (na raiz falsa, quem roda o
+#     teste) ou gravável por grupo/outros -> bloqueia sem tocar no registro (falha fechada)
+for caso in reg_dono reg_0666 reg_0620 dir_dono dir_0777 dir_0757; do
+  cenario; com_skills; export FAKE_SP_VERSAO=7.1.0; mkdir -p "$T/raiz/var/lib/balcao"; chmod 0755 "$T/raiz/var/lib/balcao"
+  printf '7.0.9\t%s\n' "$(printf c%.0s {1..64})" > "$T/$SPAPROV"; chmod 0644 "$T/$SPAPROV"; ANTES=$(cat "$T/$SPAPROV")
+  case $caso in
+    reg_dono) chown 65534 "$T/$SPAPROV" ;; reg_0666) chmod 0666 "$T/$SPAPROV" ;; reg_0620) chmod 0620 "$T/$SPAPROV" ;;
+    dir_dono) chown 65534 "$T/raiz/var/lib/balcao" ;; dir_0777) chmod 0777 "$T/raiz/var/lib/balcao" ;;
+    dir_0757) chmod 0757 "$T/raiz/var/lib/balcao" ;;
+  esac
+  rodar instalar_superpowers_pxpipe
+  if [ "$RC" != 0 ] && grep -q "dono ou modo errado" "$T/out" && [ "$(cat "$T/$SPAPROV")" = "$ANTES" ] \
+     && [ ! -e "$TRAVA_RAIZ_TESTE/usr/local/bin/claude-comprimido" ]; then ok "sp_registro_dono_modo_$caso"
+  else falha "sp_registro_dono_modo_$caso" "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
+done
+# --- sp_registro_dir_novo_gravavel: sem registro, mas /var/lib/balcao já existe gravável -> bloqueia sem criar registro
+cenario; com_skills; export FAKE_SP_VERSAO=7.1.0; mkdir -p "$T/raiz/var/lib/balcao"; chmod 0777 "$T/raiz/var/lib/balcao"
+rodar instalar_superpowers_pxpipe
+if [ "$RC" != 0 ] && grep -q "dono ou modo errado" "$T/out" && [ ! -e "$T/$SPAPROV" ]; then ok sp_registro_dir_novo_gravavel
+else falha sp_registro_dir_novo_gravavel "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
+# --- sp_registro_umask_000: chamador com umask 000 -> registro e pasta nascem sem escrita de grupo/outros
+cenario; com_skills; export FAKE_SP_VERSAO=7.1.0; rm -rf "$T/raiz/var/lib/balcao"; umask 000; rodar instalar_superpowers_pxpipe; umask 022
+if [ "$RC" = 0 ] && [ "$(stat -c '%u %a' "$T/$SPAPROV")" = "$(id -u) 644" ] \
+   && [ $(( 0$(stat -c %a "$T/raiz/var/lib/balcao") & 022 )) -eq 0 ]; then ok sp_registro_umask_000
+else falha sp_registro_umask_000 "rc=$RC reg=$(stat -c '%u %a' "$T/$SPAPROV" 2>&1) dir=$(stat -c %a "$T/raiz/var/lib/balcao" 2>&1)"; fi
 
 # --- plugin_nao_instala: o claude plugin install falha -> bloqueia
 cenario; export FAKE_SEM_PLUGIN=1; rodar instalar_superpowers_pxpipe
@@ -186,6 +300,61 @@ else falha comprimido_sem_plugin "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
 CAN_PADRAO=$(dirname "$INSTALAR_VERSAO")/verificar_instalacao.sh
 if [ -f "$CAN_PADRAO" ] && [ -x "$CAN_PADRAO" ]; then ok canario_executavel
 else falha canario_executavel "kit_nuvem/verificar_instalacao.sh sem bit de execução"; fi
+
+# --- versao.json (/etc/claude-code/versao.json, o que o porta_versao.mjs lê): gravar_versao_json grava, com o
+# exe real do Claude (aqui CLAUDE_EXE = uma cópia do bash, que faz o papel do binário), dev/ino/tamanho/ctime_ns/
+# sha256 dele e a árvore do Superpowers instalado. Prova de que bate: o porta_versao.mjs DO KIT, rodando com um
+# ancestral cujo /proc/<pid>/exe é esse exe, libera PreToolUse e UserPromptSubmit.
+export PORTA_VERSAO_MJS=$AQUI/../../tools/porta/porta_versao.mjs
+fluxo() { # o que o instalar_nuvem.sh faz no passo 8
+  rodar bash -c '. "$1"; sp=$(instalar_superpowers_pxpipe) && cl=$(conferir_claude_versao) && printf "%s\n" "$sp" "$cl" && gravar_versao_json "$sp" "$cl"' x "$INSTALAR_VERSAO"
+}
+VJ() { echo "$TRAVA_RAIZ_TESTE/etc/claude-code/versao.json"; }
+porta_libera() { # <evento>: roda o porta_versao.mjs com o "claude" falso como ancestral
+  printf '{"hook_event_name":"%s","tool_name":"Read","tool_input":{"file_path":"/x"}}' "$1" \
+    | "$CLAUDE_EXE" -c 'VERSAO_JSON="$1" node "$2"; echo "rc=$?"' x "$(VJ)" "$PORTA_VERSAO_MJS" 2>&1
+}
+campos() { node -e 'const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const c=v.claude,s=v.superpowers;
+process.stdout.write([c.versao,c.exe,c.sha256,c.dev,c.ino,c.tamanho,c.ctime_ns,s.versao,s.dir,s.arvore_sha256].join("|"))' "$(VJ)"; }
+real() { node -e 'const fs=require("fs"),c=require("crypto");const f=process.argv[1];const st=fs.statSync(f,{bigint:true});
+process.stdout.write([c.createHash("sha256").update(fs.readFileSync(f)).digest("hex"),st.dev,st.ino,st.size,st.ctimeNs].join("|"))' "$1"; }
+
+cenario; cp /bin/bash "$T/bin/claude-exe"; export CLAUDE_EXE=$T/bin/claude-exe; fluxo
+SPD=$TRAVA_RAIZ_TESTE/root/.claude/plugins/cache/superpowers-marketplace/superpowers/7.0.1
+if [ "$RC" != 0 ] || [ ! -f "$(VJ)" ]; then falha versao_json_grava "rc=$RC sem versao.json $(tr '\n' ' ' < "$T/out")"
+elif [ "$(stat -c '%u %a' "$(VJ)")" != "0 644" ]; then falha versao_json_grava "dono/modo $(stat -c '%u %a' "$(VJ)")"
+elif [ "$(campos)" != "2.1.337 (Claude Code)|$CLAUDE_EXE|$(real "$CLAUDE_EXE")|7.0.1|$SPD|$ARV" ]; then falha versao_json_grava "campos: $(campos)"
+elif ! porta_libera PreToolUse | grep -qx 'rc=0'; then falha versao_json_grava "porta_versao nega PreToolUse: $(porta_libera PreToolUse)"
+elif ! porta_libera UserPromptSubmit | grep -qx 'rc=0'; then falha versao_json_grava "porta_versao nega UserPromptSubmit: $(porta_libera UserPromptSubmit)"
+else ok versao_json_grava; fi
+
+# --- versao_json_aprovacao_regrava: Claude novo (outro binário, outra versão) aprovado sozinho pelo canário ⇒ o
+# versao.json é regravado com ele, e o porta_versao libera o novo (e não o velho)
+cp "$CLAUDE_EXE" "$T/bin/claude-velho"; printf 'x' >> "$CLAUDE_EXE"; export FAKE_CLAUDE_VERSAO="2.1.400 (Claude Code)"; fluxo
+if [ "$RC" != 0 ]; then falha versao_json_aprovacao_regrava "rc=$RC $(tr '\n' ' ' < "$T/out")"
+elif ! grep -q "aprovada sozinha" "$T/out"; then falha versao_json_aprovacao_regrava "não passou pela aprovação sozinha"
+elif [ "$(campos | cut -d'|' -f1,3)" != "2.1.400 (Claude Code)|$(real "$CLAUDE_EXE" | cut -d'|' -f1)" ]; then falha versao_json_aprovacao_regrava "não regravou: $(campos)"
+elif ! porta_libera UserPromptSubmit | grep -qx 'rc=0'; then falha versao_json_aprovacao_regrava "porta_versao nega o novo: $(porta_libera UserPromptSubmit)"
+elif CLAUDE_EXE=$T/bin/claude-velho porta_libera UserPromptSubmit | grep -qx 'rc=0'; then falha versao_json_aprovacao_regrava "porta_versao ainda libera o velho"
+else ok versao_json_aprovacao_regrava; fi
+
+# --- pino_claude (prova real na nuvem): o balcão (--despacho, porta das ferramentas) só aceita chamada vinda do
+# Claude fixado em /etc/balcao/claude.json ({exe, sha256}, root, sem escrita de grupo/outros). Sem ele TODO
+# registrar_* é recusado ("pino do claude inválido ou ausente"). O passo do versao.json grava o pino junto, e
+# regrava quando um Claude novo é aprovado. Prova: o carregarPino do tools/despacho.js DO KIT aceita o arquivo.
+PINO() { echo "$TRAVA_RAIZ_TESTE/etc/balcao/claude.json"; }
+pino_ok() { node -e 'const d=require(process.argv[1]);const p=d.carregarPino(process.argv[2]);
+process.stdout.write(p?p.exe+"|"+p.sha256:"nulo")' "$AQUI/../../tools/despacho.js" "$(PINO)"; }
+if [ ! -f "$(PINO)" ]; then falha pino_claude "sem $(PINO)"
+elif [ "$(stat -c '%u %a' "$(PINO)")" != "0 644" ]; then falha pino_claude "dono/modo $(stat -c '%u %a' "$(PINO)")"
+elif [ "$(pino_ok)" != "$CLAUDE_EXE|$(real "$CLAUDE_EXE" | cut -d'|' -f1)" ]; then falha pino_claude "carregarPino: $(pino_ok)"
+else ok pino_claude; fi
+
+# --- versao_json_sem_exe: exe do Claude ilegível ⇒ bloqueia e não grava versao.json
+cenario; export CLAUDE_EXE=$T/bin/nao-existe; fluxo
+if [ "$RC" != 0 ] && grep -q "BLOQUEIO" "$T/out" && [ ! -e "$(VJ)" ]; then ok versao_json_sem_exe
+else falha versao_json_sem_exe "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
+unset CLAUDE_EXE
 
 echo "t6_versao: $PASSOU ok, $FALHOU falha(s)"
 [ "$FALHOU" = 0 ]

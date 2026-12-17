@@ -33,5 +33,6 @@ sabota "R3 campo extra passa" "\nmotivo do autor: \${texto(d.motivo)}" "\nmotivo
 sabota "R3 discordância fora do bloco não confiável" \
   "    ...(Array.isArray(e.discordancias)" "    ...(false" \
   "    spec," "    spec, ...(Array.isArray(e.discordancias) ? e.discordancias.map(d => 'discordou ponto ' + d.ponto + ' ' + d.texto + ' ' + d.motivo) : []),"
+sabota "CR2 correções (teste do 1º RED, diff, motivos) fora do pedido" "    ...(e.correcoes && typeof e.correcoes === 'object' ?" "    ...(false ?"
 
 termina

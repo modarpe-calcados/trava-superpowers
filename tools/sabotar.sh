@@ -5,7 +5,7 @@
 # Executor PARALELO (item P): as linhas `sabota*` abaixo só ENFILEIRAM; cada sabotagem roda depois numa CÓPIA
 # isolada do worktree (mktemp -d + cp -a, sem o .git), com `xargs -P $(nproc)`. O worktree nunca é reescrito.
 # A saída sai na ordem das linhas deste arquivo (determinística), no formato de sempre:
-# "mordeu: ...", "NAO_MORDEU: ...", "INCONCLUSIVO: ...", "ANCORA_MORTA: ...", "SED_SEM_EFEITO: ...", "JSON_INVALIDO: ...", e no fim
+# "mordeu: ...", "NAO_MORDEU: ...", "INCONCLUSIVO: ...", "ANCORA_MORTA: ...", "SED_SEM_EFEITO: ...", e no fim
 # SABOTAGENS_OK / SABOTAGENS_FALHARAM (N). O rc é o número de falhas (≠ 0 se alguma sobreviver ou cópia falhar).
 # Travas do próprio executor (falham com "RUNNER_FALHOU: ..."):
 #   - cada job grava sua cópia; todas têm de ser distintas, fora do worktree, e a marca do job tem de sobreviver;
@@ -24,11 +24,8 @@ RAIZ="$(pwd -P)"
 arquivo_de() { # $1 = tipo → caminho relativo à RAIZ em $f; rc 1 se o tipo for desconhecido
   case "$1" in
     codigo|controle) f=tools/balcao.js ;;
-    cfg) f=.claude/settings.json ;;
-    doc) f=README.md ;;
     inst) f=tools/instalar.sh ;;
     verif) f=tools/verificar_revisao.js ;;
-    regras) f=tools/regras_revisor.js ;;
     desp) f=tools/despacho.js ;;
     valid) f=tools/config_projeto.mjs ;;
     limp) f=tools/limpeza_teste.js ;;
@@ -40,9 +37,9 @@ arquivo_de() { # $1 = tipo → caminho relativo à RAIZ em $f; rc 1 se o tipo fo
     motorc) f=tools/sabotar_comum.sh ;;
     prazoj) f=tools/prazo_teste.js ;;
     runnerq) f=tools/sabotar_runner.sh ;;
-    mut) f=tools/mutacao.js ;;
     cliente) f=tools/balcao.test.js ;;
     entrt) f=tools/entregar.test.js ;;
+    pask) f=tools/porta/porta_skill_aceita.mjs ;;
     *) return 1 ;;
   esac
 }
@@ -108,18 +105,24 @@ if [ "${1:-}" = "--job" ]; then
   grep -qF -- "$ancora" "$f" || fim "ANCORA_MORTA: $nome"
   sed -i "$expr" "$f"
   cmp -s .sabotar_orig "$f" && fim "SED_SEM_EFEITO: $nome"
-  # A cópia sabotada do settings tem de continuar JSON válido: a mordida tem de vir da regra, não de um parse quebrado.
-  if [ "$tipo" = cfg ] && ! node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$f" 2>/dev/null; then
-    fim "JSON_INVALIDO: $nome"; fi
-  if [ "$tipo" = cfg ]; then BALCAO_TESTE_SETTINGS="$copia/$f" node tools/balcao.test.js > "$j/saida" 2>&1
   # despacho.js: a unidade dele primeiro (rápida); se ela não pegar, o balcão inteiro (que usa o módulo).
-  elif [ "$tipo" = desp ]; then node tools/despacho.test.js > "$j/saida" 2>&1 && node tools/balcao.test.js >> "$j/saida" 2>&1
+  if [ "$tipo" = desp ]; then node tools/despacho.test.js > "$j/saida" 2>&1 && node tools/balcao.test.js >> "$j/saida" 2>&1
+  # Item 11: verificador — a unidade dele primeiro (pastas de config.codigo); se ela não pegar, o balcão inteiro.
+  elif [ "$tipo" = verif ]; then
+    node --test tools/verificar_revisao.test.js > "$j/saida" 2>&1; vrc=$?
+    if [ "$vrc" -ne 0 ]; then echo "FALHA: verificar_revisao.test.js reprovou (rc=$vrc)" >> "$j/saida"; (exit "$vrc")
+    else node tools/balcao.test.js >> "$j/saida" 2>&1; fi
   # A3.7: limpeza dos órfãos de /srv e o uso dela pela suíte: a unidade é quem julga.
   elif [ "$tipo" = limp ] || [ "$tipo" = suite ]; then node tools/limpeza_teste.test.js > "$j/saida" 2>&1
   # A4.1: barreira entregar (tools/entregar.js e a cola dela no balcao.js): a suíte dela é quem julga.
   elif [ "$tipo" = entr ] || [ "$tipo" = entrb ] || [ "$tipo" = entrt ]; then node tools/entregar.test.js > "$j/saida" 2>&1
   # A4.1.11: o controle positivo (RED/GREEN reais pelo balcão de teste → --entregar) mora na suíte do balcão.
   elif [ "$tipo" = entrbal ]; then node tools/balcao.test.js > "$j/saida" 2>&1
+  # PORTA-CURTO: nome curto da Skill gerenciada (tools/porta/porta_skill_aceita.mjs); julgam a unidade e as três portas.
+  elif [ "$tipo" = pask ]; then
+    node --test tools/porta/porta_skill_aceita.test.mjs tools/porta/porta.test.mjs tools/porta/porta_agent.test.mjs \
+      tools/porta/porta_stop.test.mjs > "$j/saida" 2>&1; prc=$?
+    [ "$prc" -eq 0 ] || echo "FALHA: tools/porta reprovou (rc=$prc)" >> "$j/saida"; (exit "$prc")
   # AJ-SAB: o próprio motor (julgamento de prazo) e a marca dos helpers; quem julga é tools/sabotar_prazo.sh.
   # rc 0 = a sabotagem sobreviveu; rc ≠ 0 = o teste do motor pegou (ganha uma linha FALHA para o julga ler).
   elif [ "$tipo" = motor ] || [ "$tipo" = motorc ] || [ "$tipo" = prazoj ] || [ "$tipo" = runnerq ]; then
@@ -145,8 +148,6 @@ enfileira() { # tipo, nome, ancora, sed
   printf '%s' "$1" > "$d/tipo"; printf '%s' "$2" > "$d/nome"; printf '%s' "$3" > "$d/ancora"; printf '%s' "$4" > "$d/expr"
 }
 sabota() { enfileira codigo "$@"; }
-sabota_cfg() { enfileira cfg "$@"; }   # settings: sempre na CÓPIA, lida pelo teste via BALCAO_TESTE_SETTINGS
-sabota_doc() { enfileira doc "$@"; }
 sabota_inst() { enfileira inst "$@"; }
 sabota_verif() { enfileira verif "$@"; }
 sabota_valid() { enfileira valid "$@"; }
@@ -157,96 +158,60 @@ sabota_entr() { enfileira entr "$@"; }   # A4.1: tools/entregar.js; mordida = en
 sabota_entrb() { enfileira entrb "$@"; }   # (ver abaixo)
 sabota_entrbal() { enfileira entrbal "$@"; }   # A4.1.11: tools/entregar.js julgado pelo controle positivo de balcao.test.js   # A4.1: a cola do --entregar no balcao.js; mordida = entregar.test.js falha
 sabota_cliente() { enfileira cliente "$@"; }   # cliente MCP da suíte (tools/balcao.test.js), julgado pela própria suíte
+sabota_pask() { enfileira pask "$@"; }    # PORTA-CURTO: tools/porta/porta_skill_aceita.mjs, julgado pela unidade + as três portas
 sabota_entrt() { enfileira entrt "$@"; }   # HIGIENE-GIT: helpers git de tools/entregar.test.js, julgados pela própria suíte
-sabota_regras() { enfileira regras "$@"; }   # regras do revisor, julgadas pela suíte do balcão
 sabota_motor() { enfileira motor "$@"; }   # AJ-SAB: tools/sabotar.sh; mordida = sabotar_prazo.sh falha
 sabota_motorc() { enfileira motorc "$@"; }   # AJ-SAB: tools/sabotar_comum.sh; idem
 sabota_prazoj() { enfileira prazoj "$@"; }   # AJ-SAB: tools/prazo_teste.js; idem
 sabota_runnerq() { enfileira runnerq "$@"; }   # CONF3: tools/sabotar_runner.sh; mordida = sabotar_prazo.sh falha (suíte falsa)
-sabota_mut() { enfileira mut "$@"; }   # AJ5: tools/mutacao.js; mordida = balcao.test.js falha
 
 sabota "roda como root (sem usuario sem poder)" "'-u', USUARIO, '--', BIN.bash, '-c', comando]" "s#'-u', USUARIO, '--', BIN.bash, '-c', comando\]#'-u', 'root', '--', BIN.bash, '-c', comando]#"
 sabota "item 7: visível sem runuser (GREEN grava prompt/regras do revisor)" "'--kill-child', '--', BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comando]" "s#'--kill-child', '--', BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comando\]#'--kill-child', '--', BIN.bash, '-c', comando]#"
 sabota "RED aceita qualquer falha" "r.codigo !== 0 && /AssertionError|ERR_ASSERTION/.test(r.saida)" "s#r.codigo !== 0 \&\& /AssertionError|ERR_ASSERTION/.test(r.saida)#r.codigo !== 0#"
 sabota "GREEN aceita sem passar" "if (r.codigo !== 0 || hashDepois !== pend.hash) {" "s#if (r.codigo !== 0 || hashDepois !== pend.hash) {#if (hashDepois !== pend.hash) {#"
-sabota "sem bloqueio de RED pendente" "if (pend) return recusa('já existe um RED pendente" "s#if (pend) return recusa('já existe um RED pendente#if (false) return recusa('já existe um RED pendente#"
+sabota "sem bloqueio de RED pendente" "if (pend && !corrigindo) return recusa('já existe um RED pendente" "s#if (pend \&\& !corrigindo) return recusa('já existe um RED pendente#if (false) return recusa('já existe um RED pendente#"
+# CORRIGE-RED: corrigir o teste do RED pendente (mesmo arquivo + corrige:"motivo"); mordida = balcao.test.js falha
+sabota "CORRIGE-RED a: aceita correção de OUTRO arquivo" "const corrigindo = !!(pend && pend.teste === alvo && motivoCorrige);" "s#const corrigindo = !!(pend \&\& pend.teste === alvo \&\& motivoCorrige);#const corrigindo = !!(pend \&\& motivoCorrige);#"
+sabota "CORRIGE-RED b: aceita correção que passa" "const porAssercao = r.codigo !== 0 && /AssertionError" "s#const porAssercao = r.codigo !== 0 \&\& /AssertionError#const porAssercao = corrigindo || r.codigo !== 0 \&\& /AssertionError#"
+sabota "CORRIGE-RED c: aceita sem corrige" "const corrigindo = !!(pend && pend.teste === alvo && motivoCorrige);" "s#const corrigindo = !!(pend \&\& pend.teste === alvo \&\& motivoCorrige);#const corrigindo = !!(pend \&\& pend.teste === alvo);#"
+sabota 'CORRIGE-RED d: GREEN usa o hash do RED velho' '  return m ? { teste: m[1], hash: m[2], red: linha.slice(0, i) } : null;' 's#^  return m ? { teste: m#  if (m) { try { const ant = git("log", "--format=%s", "-1", "HEAD~1").trim().split(" sha256="); if (ant[0] === "RED: " + m[1]) m[2] = ant[1]; } catch (e) {} }\n  return m ? { teste: m#'
+sabota "CORRIGE-RED e: corrige aceito com escalada pendente" "  if (corrigindo && revisaoEscalada(pend)) return recusa(" "s#^  if (corrigindo \&\& revisaoEscalada(pend)) return recusa(#  if (false) return recusa(#"
+sabota "CORRIGE-RED f: pedido do GREEN sem as correções do RED" "    correcoes: ctx.correcoes," "s#^    correcoes: ctx.correcoes,#    correcoes: undefined,#"
+sabota "CORRIGE-RED g: correção troca o Passo do RED pendente" "    if (passoPend && Number(passoPend[1]) !== passo) return recusa(" "s#^    if (passoPend \&\& Number(passoPend\[1\]) !== passo) return recusa(#    if (false) return recusa(#"
+sabota "CORRIGE-RED h: motivo sem limite de tamanho" "  if (motivoCorrige.length > 300) return recusa(" "s#^  if (motivoCorrige.length > 300) return recusa(#  if (false) return recusa(#"
+sabota "CORRIGE-RED i: correção aceita com erro de carga" "const porAssercao = r.codigo !== 0 && /AssertionError|ERR_ASSERTION/.test(r.saida);" "s#const porAssercao = r.codigo !== 0 \&\& /AssertionError|ERR_ASSERTION/.test(r.saida);#const porAssercao = r.codigo !== 0 \&\& (corrigindo || /AssertionError|ERR_ASSERTION/.test(r.saida));#"
+sabota 'CORRIGE-RED j: só uma correção por RED (sem cadeia)' 'const corrigindo = !!(pend && pend.teste === alvo && motivoCorrige);' 's#const corrigindo = !!(pend \&\& pend.teste === alvo \&\& motivoCorrige);#const corrigindo = !!(pend \&\& pend.teste === alvo \&\& motivoCorrige \&\& !/corrige RED anterior/.test(git("log", "-1", "--format=%B")));#'
+sabota "CORRIGE-RED k: marcador de escalada antigo (red + teste) ignorado" "  return [arqEscalada(pend), arqEscaladaAntiga(pend)].some(arq => {" "s#^  return \[arqEscalada(pend), arqEscaladaAntiga(pend)\].some(#  return [arqEscalada(pend)].some(#"
 sabota "GREEN sem RED: guarda removida" "if (!pend) return recusa('não há RED pendente" "s#if (!pend) return recusa('não há RED pendente#if (false) return recusa('não há RED pendente#"
 sabota "GREEN aceita gravar fora de src/" "const alvo = codigoSeguro(item && item.arquivo);" "s#const alvo = codigoSeguro(item \&\& item.arquivo);#const alvo = (item \&\& item.arquivo);#"
 sabota "git sem safe.directory (dubious ownership)" "GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: raiz()" "s#GIT_CONFIG_COUNT: '1'#GIT_CONFIG_COUNT: '0'#"
 sabota "RED de módulo novo em src/ ignorado" "const moduloNovo = r.codigo !== 0 && faltaModuloEmSrc(r.saida);" "s#const moduloNovo = r.codigo !== 0 \&\& faltaModuloEmSrc(r.saida);#const moduloNovo = false;#"
 sabota "RED aceita qualquer MODULE_NOT_FOUND (pacote npm)" "if (!/code: 'MODULE_NOT_FOUND'/.test(saida)) return false;" "s#if (!/code: 'MODULE_NOT_FOUND'/.test(saida)) return false;#if (/code: 'MODULE_NOT_FOUND'/.test(saida)) return true;#"
-sabota "RED aceita módulo ausente fora de src/" "return dentroDoCodigo(alvo) && (ext === '' || ext === '.js');" "s#return dentroDoCodigo(alvo) \&\& (ext === '' || ext === '.js');#return true \&\& (ext === '' || ext === '.js');#"
-sabota "GREEN ignora os testes ocultos" "const falhas = (await juizes).filter(r => !r.passou);" "s#const falhas = (await juizes).filter(r => !r.passou);#const falhas = (await juizes).filter(r => false);#"
-sabota "oculto roda como root (não como juiz)" "BIN.setpriv, '--reuid', String(uid), '--regid', String(grupoJuiz())," "s#BIN.setpriv, '--reuid', String(uid), '--regid', String(grupoJuiz()),#BIN.setpriv, '--reuid', 'root', '--regid', 'root',#"
-sabota "juiz sem jaula (pode gravar o oculto em /tmp)" "naJaulaAssincrona([...(mutante ? mutante.prefixo : []), ...JAULA_JUIZ, ...comoJuiz(LIMITES_JUIZ), NODE, harness]" "s#naJaulaAssincrona(\[...(mutante ? mutante.prefixo : \[\]), ...JAULA_JUIZ, ...comoJuiz(LIMITES_JUIZ), NODE, harness\]#executarAssincrono(BIN.setpriv, [...comoJuiz(LIMITES_JUIZ).slice(1), NODE, harness]#"
-sabota "recusa vaza o conteúdo do oculto" "mas falhou nas verificações ocultas.');" "s#mas falhou nas verificações ocultas.');#mas falhou nas verificações ocultas.' + ocultos.map(o => fs.readFileSync(o, 'utf8')).join(''));#"
-sabota "recusa volta a dizer quantas falharam" "mas falhou nas verificações ocultas.');" "s#mas falhou nas verificações ocultas.');#mas falhou em ' + falhas + ' de ' + ocultos.length + ' verificações ocultas.');#"
-sabota "pasta de ocultos não é fechada (0700)" "try { fs.chownSync(OCULTOS, 0, 0); fs.chmodSync(OCULTOS, 0o700); }" "s#try { fs.chownSync(OCULTOS, 0, 0); fs.chmodSync(OCULTOS, 0o700); }#try { }#"
-sabota "GREEN sem oculto não avisa" "' ocultos=' + ocultos.length + '/' + ocultos.length : ' (sem teste oculto)';" "s#' ocultos=' + ocultos.length + '/' + ocultos.length : ' (sem teste oculto)';#' ocultos=' + ocultos.length + '/' + ocultos.length : '';#"
-sabota "esperados vão para o processo do agente" "input: JSON.stringify({ nonce, caminho: path.join(raiz(), o.modulo), exportacao: o.exportacao, casos: o.args })" "s#casos: o.args })#casos: o.args, esperados: o.esperados })#"
-sabota "item 9: esperados vão para o env do filho" "const env = { PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8' };" "s#const env = { PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8' };#const env = { PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8', BALCAO_ESPERADOS: JSON.stringify(o.esperados) };#"
-sabota "item 9: esperados vão no argv do filho" "...comoJuiz(LIMITES_JUIZ), NODE, harness]," "s#...comoJuiz(LIMITES_JUIZ), NODE, harness\],#...comoJuiz(LIMITES_JUIZ), NODE, harness, JSON.stringify(o.esperados)],#"
-sabota "pai ignora o nonce (aceita linha forjada)" ".filter(m => m && m[1] === nonce);" "s#.filter(m => m \&\& m\[1\] === nonce);#.filter(m => m);#"
-sabota "pai não compara os valores" "try { assert.deepStrictEqual(JSON.parse(s.j), esp); return true; }" "s#try { assert.deepStrictEqual(JSON.parse(s.j), esp); return true; }#try { return true; }#"
-sabota "pai ignora o typeof (NaN passa por null)" "if (!s || s.t !== typeof esp || typeof s.j !== 'string') return false;" "s#if (!s || s.t !== typeof esp || typeof s.j !== 'string') return false;#if (!s || typeof s.j !== 'string') return false;#"
-sabota "oculto no formato antigo (código) é ignorado" "return nomes.filter(n => n.startsWith(prefixo) && fs.lstatSync" "s#return nomes.filter(n => n.startsWith(prefixo) \&\& fs.lstatSync#return nomes.filter(n => n.startsWith(prefixo) \&\& n.endsWith('.json') \&\& fs.lstatSync#"
-sabota "F2: ocultos só pelo nome do teste (não pelo módulo)" "...ocultosDosModulos(alvos.map(a => a.alvo))" "s#, ...ocultosDosModulos(alvos.map(a => a.alvo))##"
-sabota "F3: BALCAO_PROJETO de volta no env do juiz" "LANG: 'C.UTF-8' };" "s#LANG: 'C.UTF-8' };#LANG: 'C.UTF-8', BALCAO_PROJETO: RAIZ };#"
-sabota "F3: sh da jaula vaza PWD para o juiz" "  BIN.env + ' -u PWD \"\$@\"\\n';" "s#^  BIN.env + ' -u PWD #  '#"
+sabota "RED aceita módulo ausente fora das pastas de código" "  return dentroDoCodigo(alvo);" "s#  return dentroDoCodigo(alvo);#  return true;#"
 # AJ6: limites de recurso do juiz (prlimit sob um uid por rodada). Cada limite morde sozinho; a detecção
 # (128+sinal) também; e o uid fixo `juiz` de volta morde pelo teste do vizinho (80 processos de juiz).
-sabota "AJ6: juiz sem prlimit" "...comoJuiz(LIMITES_JUIZ), " "s#...comoJuiz(LIMITES_JUIZ), #...comoJuiz(), #"
-sabota "AJ6: sem limite de memória (AS)" "'--as=' + 2 * 1024 ** 3, " "s#'--as=' + 2 \* 1024 \*\* 3, ##"
-sabota "AJ6: juiz sem nproc (fork-bomb livre)" "BIN.prlimit, '--nproc=' + MAX_PIDS, " "s#BIN.prlimit, '--nproc=' + MAX_PIDS, #BIN.prlimit, #"
-sabota "AJ6: uid fixo do juiz em vez de um por rodada (NPROC soma rodadas)" "=> juizComo(uidDaRodada(), limites);" "s#=> juizComo(uidDaRodada(), limites);#=> juizComo(JUIZ, limites);#"
 # AJ6-SC2: o uid tem de ser único, de ninguém, fora de root e com o grupo juiz; sem cgroup obrigatório; e a faixa
 # grande conferida contra os processos visíveis (a caixa não tem user namespace; o RLIMIT_NPROC é do kernel inteiro).
-sabota "AJ6-SC2: uid do juiz é o de um utilizador existente (balcao)" "=> juizComo(uidDaRodada(), limites);" "s#=> juizComo(uidDaRodada(), limites);#=> juizComo(USUARIO, limites);#"
-sabota "AJ6-SC2: uid do juiz é root (grupo juiz mantido)" "=> juizComo(uidDaRodada(), limites);" "s#=> juizComo(uidDaRodada(), limites);#=> juizComo('0', limites);#"
-sabota "AJ6-SC2: regid do juiz trocado para root" "'--regid', String(grupoJuiz())," "s#'--regid', String(grupoJuiz()),#'--regid', '0',#"
-sabota "AJ6-SC2: cgroup de volta obrigatório (sonda falha sem /sys/fs/cgroup/pids)" "  try { juiz = comoJuiz(); } catch (e) { return false; }" "s#  try { juiz = comoJuiz(); } catch (e) { return false; }#  if (!fs.existsSync('/sys/fs/cgroup/pids')) return false; try { juiz = comoJuiz(); } catch (e) { return false; }#"
-sabota "AJ6-SC2: faixa antiga do uid (0x40000000 + random(2^30-1))" "UID_JUIZ_BASE = 3000000000, UID_JUIZ_FAIXA = 2 ** 30;" "s#UID_JUIZ_BASE = 3000000000, UID_JUIZ_FAIXA = 2 \*\* 30;#UID_JUIZ_BASE = 0x40000000, UID_JUIZ_FAIXA = 0x3fffffff;#"
-sabota "AJ6-SC2: uid sorteado usado sem conferir processos visíveis" "    if (!uidEmUso(uid)) return uid;" "s#    if (!uidEmUso(uid)) return uid;#    return uid;#"
-sabota "AJ6-SC2: uid ocupado não leva a novo sorteio (1 tentativa só)" "  for (let i = 0; i < 5; i++) {" "s#  for (let i = 0; i < 5; i++) {#  for (let i = 0; i < 1; i++) {#"
-sabota "AJ6-SC2: 5 sorteios ocupados não falham fechado (usa um uid qualquer)" "  throw new Error('nenhum uid livre para o juiz em 5 sorteios');" "s#  throw new Error('nenhum uid livre para o juiz em 5 sorteios');#  return UID_JUIZ_BASE + crypto.randomInt(UID_JUIZ_FAIXA);#"
-sabota "AJ6: jaula sem pdeathsig (juiz órfão se o servidor morre)" "[BIN.setpriv, ['--pdeathsig', 'KILL', '--', BIN.unshare, ...args]]" "s#\[BIN.setpriv, \['--pdeathsig', 'KILL', '--', BIN.unshare, ...args\]\]#[BIN.unshare, args]#"
-sabota "AJ6: visível sem pdeathsig (teste órfão se o servidor morre)" "executarAssincrono(BIN.setpriv, ['--pdeathsig', 'KILL', '--', BIN.unshare, '--net', " "s#executarAssincrono(BIN.setpriv, \\['--pdeathsig', 'KILL', '--', BIN.unshare, '--net', #executarAssincrono(BIN.unshare, ['--net', #"
-sabota "AJ6: visível sem namespace de pid (runuser morre, teste fica)" "BIN.unshare, '--net', '--pid', '--fork', '--kill-child', '--', BIN.runuser" "s#BIN.unshare, '--net', '--pid', '--fork', '--kill-child', '--', BIN.runuser#BIN.unshare, '--net', '--', BIN.runuser#"
-sabota "AJ6: sem limite de CPU" "'--cpu=10', " "s#'--cpu=10', ##"
-sabota "AJ6: exec de volta no sh da jaula (SIGKILL da CPU vira código 1)" "  BIN.env + ' -u PWD \"\$@\"\\n';" "s#^  BIN.env + ' -u PWD #  'exec ' + BIN.env + ' -u PWD #"
-sabota "AJ6: morte por sinal não marca limite" "  if (r.status > 128) return { passou: false, limiteEstourado: true };" "s#^  if (r.status > 128) return { passou: false, limiteEstourado: true };##"
-sabota "AJ6P: limite numa flag global (vaza para o GREEN seguinte)" "  if (r.status > 128) return { passou: false, limiteEstourado: true };" "s#^  if (r.status > 128) return { passou: false, limiteEstourado: true };#  if (r.status > 128) { rodarOculto.estourou = true; return { passou: false, limiteEstourado: true }; }#; s#if (falhas.some(r => r.limiteEstourado)) return#if (falhas.length \&\& rodarOculto.estourou) return#"
-sabota "AJ6P: frase do limite só se TODOS os que falharam estouraram" "if (falhas.some(r => r.limiteEstourado)) return" "s#if (falhas.some(r => r.limiteEstourado)) return#if (falhas.length \&\& falhas.every(r => r.limiteEstourado)) return#"
+sabota "AJ6: visível sem pdeathsig (teste órfão se o servidor morre)" "executarAssincrono(BIN.setpriv, ['--pdeathsig', 'KILL', '--', BIN.unshare, " "s#executarAssincrono(BIN.setpriv, \\['--pdeathsig', 'KILL', '--', BIN.unshare, #executarAssincrono(BIN.unshare, [#"
+sabota "AJ6: visível sem namespace de pid (runuser morre, teste fica)" "BIN.unshare, '--pid', '--fork', '--kill-child', '--', BIN.runuser" "s#BIN.unshare, '--pid', '--fork', '--kill-child', '--', BIN.runuser#BIN.unshare, '--', BIN.runuser#"
 # AJ6C: os mesmos limites nas provas congeladas da SP (rodarCongelada). Cada um morde sozinho em provaLimitesCongelada.
-sabota "AJ6C: congeladas sem os limites do prlimit (só o --nproc)" "...juizComo(uid, LIMITES_CONGELADA)," "s#...juizComo(uid, LIMITES_CONGELADA),#...juizComo(uid),#"
-sabota "AJ6C: congeladas sem limite de memória (AS)" "const LIMITES_CONGELADA = LIMITES_JUIZ.filter(l => !l.startsWith('--fsize='));" "s#!l.startsWith('--fsize=')#!l.startsWith('--fsize=') \&\& !l.startsWith('--as=')#"
-sabota "AJ6C: congeladas sem limite de CPU" "const LIMITES_CONGELADA = LIMITES_JUIZ.filter(l => !l.startsWith('--fsize='));" "s#!l.startsWith('--fsize=')#!l.startsWith('--fsize=') \&\& !l.startsWith('--cpu=')#"
-sabota "AJ6C: congeladas sem RLIMIT_NPROC (fork-bomb livre)" "...juizComo(uid, LIMITES_CONGELADA)," "s#...juizComo(uid, LIMITES_CONGELADA),#BIN.setpriv, '--reuid', String(uid), '--regid', String(grupoJuiz()), '--clear-groups', '--no-new-privs', '--', BIN.prlimit, ...LIMITES_CONGELADA, '--',#"
-sabota "AJ6C: exec de volta no sh da jaula congelada (órfãos se o servidor morre)" "const JAULA_CONGELADA_SH = b => JAULA_BASE +" "/^const JAULA_CONGELADA_SH/,/-u PWD/ s#^  BIN.env + ' -u PWD #  'exec ' + BIN.env + ' -u PWD #"
-sabota "AJ6C: prova congelada morta por sinal não marca limite" "    if (/^RECUSA: prova_falhou:" "/^    if (\/^RECUSA: prova_falhou:/d"
-sabota "AJ6C: limite da congelada não chega à decisão (vira motivo comum)" "return [{ passou: c.ok, limiteEstourado: !!c.limiteEstourado }];" "s#limiteEstourado: !!c.limiteEstourado }#limiteEstourado: false }#"
-sabota "AJ6C: limite da congelada recusado com o motivo da prova" "if (falhas.length && congeladas && !congeladas.limiteEstourado) return falhouTeste(" "s#if (falhas.length \&\& congeladas \&\& !congeladas.limiteEstourado) return falhouTeste(#if (falhas.length \&\& congeladas) return falhouTeste(#"
-sabota "F3: harness por node -e (globais/execArgv visíveis)" "NODE, harness]" "s#NODE, harness\]#NODE, '-e', fs.readFileSync(JUIZ_JS, 'utf8')]#"
-sabota "item 1: juiz volta ao PATH fixo /opt/node22/bin + node sem caminho" "...comoJuiz(LIMITES_JUIZ), NODE, harness]" "s#const PATH_LIMPO = .*#const PATH_LIMPO = '/opt/node22/bin:/usr/local/bin:/usr/bin:/bin';#; s#...comoJuiz(LIMITES_JUIZ), NODE, harness\]#...comoJuiz(LIMITES_JUIZ), 'node', harness]#"
 sabota "item 1: teste visível volta ao PATH fixo /opt/node22/bin + node sem caminho" "const comandoTeste = arquivo => [NODE, ...cfgPastas().opcoes, arquivo].map(aspas).join(' ');" "s#const PATH_LIMPO = .*#const PATH_LIMPO = '/opt/node22/bin:/usr/local/bin:/usr/bin:/bin';#; s#const comandoTeste = arquivo => \[NODE, #const comandoTeste = arquivo => ['node', #"
-sabota "F4: sem limite (4ª tentativa executa)" "if (pend.esgotado) return recusa('ESGOTADO: limite de tentativas" "s#if (pend.esgotado) return recusa('ESGOTADO: limite de tentativas#if (false) return recusa('ESGOTADO: limite de tentativas#"
-sabota "F4: limite de 4 em vez de 3" "const LIMITE_TENTATIVAS = 3;" "s#const LIMITE_TENTATIVAS = 3;#const LIMITE_TENTATIVAS = 4;#"
-sabota "F4: recusa (visível ou ocultos) não conta tentativa" "const falhou = texto => { registrarTentativa(pend, 'codigo'); contada = true;" "s#const falhou = texto => { registrarTentativa(pend, 'codigo'); contada = true;#const falhou = texto => { contada = true;#"
-sabota "item 5: exceção no GREEN não conta tentativa" "if (!contada && !semContar) registrarTentativa(pend, 'codigo');" "s#if (!contada \&\& !semContar) registrarTentativa(pend, 'codigo');#if (!contada \&\& !semContar) {}#"
-sabota "item 5: GREEN não aceito não restaura src/ (finally)" "if (!aceito) {" "/if (!aceito) {/,/if (!contada)/{/restaurarSrcTests();/d}"
+sabota "item 5: GREEN não aceito não restaura src/ (finally)" "    if (!aceito) restaurarSrcTests();" "s#    if (!aceito) restaurarSrcTests();#    ;#"
+
+# Leitura de ocultos de volta (faxina): cada mutação repõe um pedaço do desenho antigo; a prova de ausência
+# correspondente tem de ficar vermelha (senão ela não vigia nada).
+sabota "ocultos de volta: GREEN roda <OCULTOS>/*.oculto.json e recusa se contradiz" '    // O visível passou; agora o revisor.' 's#    // O visível passou; agora o revisor\.#    { const OC = (modoTeste() \&\& process.env.BALCAO_OCULTOS) || path.join("/srv/balcao-ocultos", String(NOME_CONFIG)); let ns = []; try { ns = fs.readdirSync(OC).filter(n => n.endsWith(".oculto.json")); } catch (e) {} for (const n of ns) { const o = JSON.parse(fs.readFileSync(path.join(OC, n), "utf8")); const abs = path.join(raiz(), o.modulo); delete require.cache[require.resolve(abs)]; const m = require(abs); const f = o.exportacao ? m[o.exportacao] : m; if (JSON.stringify(o.casos.map(c => f(...c.args))) !== JSON.stringify(o.esperados)) return falhouTeste("oculto " + n + " falhou. Código restaurado."); } }\n    // O visível passou; agora o revisor\.#'
+sabota "ocultos de volta: pedido ao revisor leva <OCULTOS>/*.spec.md" 'arquivos, dependencias, teste: ctx.teste,' 's#arquivos, dependencias, teste: ctx.teste,#arquivos, dependencias, teste: ctx.teste, spec: (() => { try { const OC = (modoTeste() \&\& process.env.BALCAO_OCULTOS) || path.join("/srv/balcao-ocultos", String(NOME_CONFIG)); return fs.readdirSync(OC).filter(n => n.endsWith(".spec.md")).map(n => fs.readFileSync(path.join(OC, n), "utf8")).join("\\n") || undefined; } catch (e) { return undefined; } })(),#'
+sabota "ocultos de volta: arquivo que sobrou na pasta (permissoes.json) derruba o GREEN" '    // O visível passou; agora o revisor.' 's#    // O visível passou; agora o revisor\.#    { const OC = (modoTeste() \&\& process.env.BALCAO_OCULTOS) || path.join("/srv/balcao-ocultos", String(NOME_CONFIG)); let ns = []; try { ns = fs.readdirSync(OC).filter(n => !n.endsWith(".oculto.json") \&\& !n.endsWith(".spec.md")); } catch (e) {} if (ns.length) return falhouTeste("pasta de ocultos com arquivo estranho: " + ns.join(", ") + ". Código restaurado."); }\n    // O visível passou; agora o revisor\.#'
 sabota "item 5: chamada não confere src/ e tests/ sujos" "async () => { garantirLimpo(); return f.fn(args, ctx); }" "s#async () => { garantirLimpo(); return f.fn(args, ctx); }#async () => { return f.fn(args, ctx); }#"
 sabota "item 5: restauração sem git clean (sobra arquivo novo)" "git('clean', '-fdq', '--', ...pastasGravaveis());" "/git('clean', '-fdq', '--', ...pastasGravaveis());/d"
 sabota "item 5: restauração sem reset do índice" "git('reset', '-q', '--', ...pastasGravaveis());" "/git('reset', '-q', '--', ...pastasGravaveis());/d"
 sabota "item 5: restauração sem checkout do HEAD" "if (presentes.length) git('checkout'" "s#if (presentes.length) git('checkout'#if (false) git('checkout'#"
-sabota "revisor (h): RED ESGOTADO libera RED novo (como no F4 antigo)" "if (pend && pend.esgotado) return recusa('ESGOTADO: o RED pendente" "s#if (pend \&\& pend.esgotado) return recusa('ESGOTADO: o RED pendente#if (false) return recusa('ESGOTADO: o RED pendente#;s#if (pend) return recusa('já existe um RED pendente#if (pend \&\& !pend.esgotado) return recusa('já existe um RED pendente#"
-sabota "revisor (h): contador desligado" "  atual[tipo]++;" "s#  atual\[tipo\]++;#  atual[tipo] += 0;#"
-sabota "revisor (h): indisponível gasta tentativa de código" "registrarTentativa(pend, 'indisponivel');" "s#registrarTentativa(pend, 'indisponivel');#registrarTentativa(pend, 'codigo');#"
-sabota "revisor (h): sem teto de indisponível" "c.indisponivel >= LIMITE_INDISPONIVEL" "s#c.indisponivel >= LIMITE_INDISPONIVEL#false#"
-sabota "revisor (h): commit TENTATIVA legado não esgota" "const esgotado = legado > 0 ||" "s#const esgotado = legado > 0 ||#const esgotado = false ||#"
-sabota "revisor (h): contador ilegível vira zero" "n(c.codigo) && n(c.indisponivel)) return" "/n(c.codigo) \&\& n(c.indisponivel)) return/{n;n;s#return null;#return { codigo: 0, indisponivel: 0 };#}"
-sabota "revisor (h): pastas do contador 0755" "fs.chmodSync(d, 0o700); }" "s#fs.chmodSync(d, 0o700); }#fs.chmodSync(d, 0o755); }#"
-sabota "F5: recusa do RED devolve a saída do teste" "    return recusa(motivo);" "s#^    return recusa(motivo);#    return recusa(motivo + ' ' + corta(r.saida));#"
-sabota "item 1: consultar com rede (sem unshare --net)" "BIN.unshare, '--net', '--pid', " "s#BIN.unshare, '--net', '--pid', #BIN.unshare, '--pid', #"
+sabota "F5: recusa do RED devolve a saída do teste" "    return recusa(motivo);" "s#^    return recusa(motivo);#    return recusa(motivo + ' ' + r.saida);#"
+# Item 5 (trava simples): o consultar só tem o prazo largo de 30 min — rede do host, saída inteira, mais de 60 s.
+sabota "item 5: consultar sem rede (unshare --net)" "BIN.unshare, '--pid', " "s#BIN.unshare, '--pid', #BIN.unshare, '--net', '--pid', #"
+sabota "item 5: saída do consultar cortada em 20.000" "const r = await comoBalcao(comando);" "s#const r = await comoBalcao(comando);#const r = await comoBalcao(comando); r.saida = r.saida.slice(0, 20000);#"
+sabota "item 5: prazo de 60 s" "const TEMPO_MAX_MS = 30 * 60 * 1000;" "s#const TEMPO_MAX_MS = 30 \\* 60 \\* 1000;#const TEMPO_MAX_MS = 60000;#"
 sabota "item 2: RAIZ pelo cwd" "const RAIZ = path.resolve(__dirname, '..');" "s#const RAIZ = path.resolve(__dirname, '..');#const RAIZ = process.cwd();#"
 sabota "item 2: RAIZ pelo env BALCAO_REPO" "const RAIZ = path.resolve(__dirname, '..');" "s#const RAIZ = path.resolve(__dirname, '..');#const RAIZ = process.env.BALCAO_REPO || path.resolve(__dirname, '..');#"
 sabota "item 3: git do balcão roda hooks" "'-c', 'core.hooksPath=/dev/null', " "s#'-c', 'core.hooksPath=/dev/null', ##"
@@ -256,41 +221,24 @@ sabota "item 4: sticky tolerado também em arquivo" "!(ehPasta && (st.mode & 0o1
 sabota "item 4: não confere as pastas acima do binário" "for (const d of pastas) { const md" "s#for (const d of pastas) { const md#for (const d of []) { const md#"
 sabota "item 4: binário inseguro só avisa e sobe" "if (motivo) throw new Error(achado + ': ' + motivo);" "s#if (motivo) throw new Error(achado + ': ' + motivo);#if (motivo) process.stderr.write('RECUSADO: binário inseguro: ' + achado + ': ' + motivo + '\\\\n');#"
 sabota "item 4: git pelo PATH herdado" "execFileSync(BIN.git, ['-C', raiz()," "s#execFileSync(BIN.git, \['-C', raiz(),#execFileSync('git', ['-C', raiz(),#"
-sabota "item 4: consultar com unshare fixo (fora do resolvido na subida)" "'--', BIN.unshare, '--net', " "s#'--', BIN.unshare, '--net', #'--', '/usr/bin/unshare', '--net', #"
+sabota "item 4: consultar com unshare fixo (fora do resolvido na subida)" "'--', BIN.unshare, '--pid', " "s#'--', BIN.unshare, '--pid', #'--', '/usr/bin/unshare', '--pid', #"
 sabota "item 4: só procura nas pastas de sistema (ignora a pasta do node)" "const PASTAS_BIN = [...new Set([path.dirname(NODE), " "s#const PASTAS_BIN = \[...new Set(\[path.dirname(NODE), #const PASTAS_BIN = [...new Set([#"
 sabota "item 3: git do balcão roda fsmonitor" ", '-c', 'core.fsmonitor=false']" "s#, '-c', 'core.fsmonitor=false'\]#]#"
-sabota "item 8: oculto inválido não é checado antes do GREEN" "if (haOcultoInvalido()) return recusa(" "s#if (haOcultoInvalido()) return recusa(#if (false) return recusa(#"
-sabota "item 8: recusa por gabarito inválido conta tentativa" "if (haOcultoInvalido()) return recusa(" "s#if (haOcultoInvalido()) return recusa(#if (haOcultoInvalido() \&\& registrarTentativa(pend, 'codigo') !== 7) return recusa(#"
-sabota "item 8: recusa por gabarito inválido nomeia o arquivo" "!lerOculto(abs)) invalido = true;" "s#!lerOculto(abs)) invalido = true;#!lerOculto(abs)) invalido = abs;#;s#return recusa('gabarito oculto inválido; avise o administrador. (Tentativa não contada.)')#return recusa('gabarito oculto inválido; avise o administrador. ' + haOcultoInvalido())#"
-sabota "item 8: checagem de oculto inválido não desce em subpastas" "function haOcultoInvalido() {" "/^function haOcultoInvalido/,/^}/s#if (st.isDirectory()) varre(abs);#if (false) varre(abs);#"
-sabota "item 8: BALCAO_OCULTOS vale sem a marca de modo de teste" "(modoTeste() && process.env.BALCAO_OCULTOS)" "s#(modoTeste() \&\& process.env.BALCAO_OCULTOS)#process.env.BALCAO_OCULTOS#"
 sabota "item 8: marca de modo de teste sem conferir dono root" "st.isFile() && st.uid === 0 && (st.mode & 0o022) === 0" "s#st.isFile() \&\& st.uid === 0 \&\&#st.isFile() \&\&#"
 sabota "item 8: marca de modo de teste gravável por outros aceita" "st.uid === 0 && (st.mode & 0o022) === 0" "s#st.uid === 0 \&\& (st.mode \& 0o022) === 0#st.uid === 0#"
 sabota "item 8: marca de modo de teste por link simbólico aceita" "fs.lstatSync(path.join(__dirname, 'balcao.modo-teste.json'))" "s#fs.lstatSync(path.join(__dirname, 'balcao.modo-teste.json'))#fs.statSync(path.join(__dirname, 'balcao.modo-teste.json'))#"
-sabota "item 9: sem sonda da jaula (pane vira código errado)" "if (ocultos.length && !(await sondaJaula())) return recusa(" "s#if (ocultos.length \&\& !(await sondaJaula())) return recusa(#if (false) return recusa(#"
-sabota "item 9: pane da sonda conta tentativa" "if (ocultos.length && !(await sondaJaula())) return recusa(" "s#if (ocultos.length \&\& !(await sondaJaula())) return recusa(#if (ocultos.length \&\& !(await sondaJaula())) return registrarTentativa(pend, 'codigo'), recusa(#"
-sabota "item 9: jaula quebrada injetável sem a marca de modo de teste" "const quebrada = modoTeste() && fs.existsSync(" "s#const quebrada = modoTeste() \&\& fs.existsSync(#const quebrada = fs.existsSync(#"
-sabota "item 9: exit 97 do código do agente vira pane (oráculo, tentativas infinitas)" "if (r.status > 128) return { passou: false, limiteEstourado: true };" "s#if (r.status > 128) return { passou: false, limiteEstourado: true };#if (r.status === 97) return { passou: false, limiteEstourado: false, pane: true }; if (r.status > 128) return { passou: false, limiteEstourado: true };#;s#const falhas = (await juizes).filter(r => !r.passou);#const falhas = (await juizes).filter(r => !r.passou); if (falhas.some(r => r.pane)) { contada = true; return recusa('erro interno — jaula indisponível; avise o administrador. (Tentativa não contada.)'); }#"
 # Posto revisor, passo 1 (desenho §1): a entrada de produção usa SEMPRE o revisorReal (T10).
 sabota "revisor (e): env BALCAO_REVISOR=falso troca o revisor na produção" "criarBalcao({ revisor: revisorReal }).iniciar();" "s#criarBalcao({ revisor: revisorReal }).iniciar();#criarBalcao({ revisor: process.env.BALCAO_REVISOR === 'falso' ? () => ({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'tool_use', structured_output: { aprovado: true, motivos: [] } }) : revisorReal }).iniciar();#"
 sabota "revisor: revisorReal aprova em vez de chamar o CLI" "const revisorReal = criarRevisorCli(executarAssincrono, null," "s#^const revisorReal = criarRevisorCli(executarAssincrono, null,#const revisorReal = (() => async () => ({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'tool_use', structured_output: { aprovado: true, motivos: [] } }))(null,#"
-sabota "revisor (4): regras desligadas no GREEN" "const v = SEM_REGRAS ? { ok: true } :" "s#const v = SEM_REGRAS ? { ok: true } :#const v = true ? { ok: true } :#"
-sabota "revisor (4): produção aceita semRegras sempre" "  SEM_REGRAS = semRegras === true;" "s#  SEM_REGRAS = semRegras === true;#  SEM_REGRAS = true;#"
-sabota "revisor (4): recusa por regra não conta tentativa" "return falhou('regra ' + regras.join" "s#return falhou('regra ' + regras.join#contada = true; return recusa('regra ' + regras.join#"
-sabota "revisor (4): violação de regra ignorada (segue ao teste e ao revisor)" "    if (!v.ok) {" "s#    if (!v.ok) {#    if (!v.ok \&\& false) {#"
-sabota "revisor (4): spec do humano ignorada" "  return { spec, teste: ler(path.join(raiz(), pend.teste)), permissoes, codigo: cfgPastas().codigo };" "s#  return { spec, teste:#  return { spec: '', teste:#"
-sabota "revisor (4): permissoes.json ignorado" "  return { spec, teste: ler(path.join(raiz(), pend.teste)), permissoes, codigo: cfgPastas().codigo };" "s#, permissoes, codigo:#, permissoes: {}, codigo:#"
-sabota "revisor (4): permissoes.json visto como gabarito inválido" "abs !== PERMISSOES() && !lerOculto(abs)" "s#abs !== PERMISSOES() \&\& !lerOculto(abs)#!lerOculto(abs)#"
-sabota "revisor (7a): chamada ao revisor removida (aprova fixo)" "resposta = await REVISOR(pedido, { tempoMs: TEMPO_REVISOR_MS, sinal: paraRevisor.signal });" "s#resposta = await REVISOR(pedido, { tempoMs: TEMPO_REVISOR_MS, sinal: paraRevisor.signal });#resposta = { type: 'result', subtype: 'success', is_error: false, stop_reason: 'tool_use', structured_output: { aprovado: true, motivos: [] } };#"
+sabota "revisor (7a): chamada ao revisor removida (aprova fixo)" "resposta = await REVISOR(pedido, { tempoMs: TEMPO_REVISOR_MS });" "s#resposta = await REVISOR(pedido, { tempoMs: TEMPO_REVISOR_MS });#resposta = { type: 'result', subtype: 'success', is_error: false, stop_reason: 'tool_use', structured_output: { aprovado: true, motivos: [] } };#"
 sabota "revisor (7b): catch que aprova" "} catch (e) { parecer = { resultado: 'indisponivel'," "s#} catch (e) { parecer = { resultado: 'indisponivel',#} catch (e) { parecer = { resultado: 'aprovado',#"
 sabota "revisor (7): prazo do revisor ignorado" "if (Date.now() - inicio > TEMPO_REVISOR_MS) throw" "s#if (Date.now() - inicio > TEMPO_REVISOR_MS) throw#if (false) throw#"
-sabota "revisor (7): motivos voltam ao autor" "return falhou('revisor recusou o código; código restaurado." "s#return falhou('revisor recusou o código; código restaurado.#return falhou('revisor recusou o código: ' + parecer.motivos.join('; ') + '#"
+sabota "revisor (7): motivos voltam ao autor" "return recusa('revisor recusou o código; código restaurado." "s#return recusa('revisor recusou o código; código restaurado.#return recusa('revisor recusou o código: ' + parecer.motivos.join('; ') + '#"
 sabota "revisor (7): recusa do revisor vira indisponível (não gasta tentativa)" "if (parecer.resultado === 'recusado') {" "s#if (parecer.resultado === 'recusado') {#if (false) {#"
-sabota "revisor (7): revisor chamado antes dos ocultos" "    const falhas = (await juizes).filter(r => !r.passou);" "s#^    const falhas = (await juizes).filter(r => !r.passou);#    await revisao;\\n    const falhas = (await juizes).filter(r => !r.passou);#"
 sabota "revisor (7): prompt de sistema não é o arquivo fixo" "sistema: fs.readFileSync(path.join(__dirname, 'revisor_prompt.md'), 'utf8')," "s#sistema: fs.readFileSync(path.join(__dirname, 'revisor_prompt.md'), 'utf8'),#sistema: 'revise o código',#"
 sabota "revisor (7): dependências por require fora do pedido" "if (!codigoSeguro(rel) || vistos.has(rel)) continue;" "s#if (!codigoSeguro(rel) || vistos.has(rel)) continue;#continue;#"
-sabota "revisor (7): saída do teste visível vai no pedido" "pedido = pedidoAoRevisor(copias, ctxRegras, causa, discordancias);" "s#pedido = pedidoAoRevisor(copias, ctxRegras, causa, discordancias);#pedido = pedidoAoRevisor(copias, Object.assign({}, ctxRegras, { teste: ctxRegras.teste + r.saida }), causa, discordancias);#"
-sabota "revisor (7d): justificativa do autor vai no pedido (T7)" "pedido = pedidoAoRevisor(copias, ctxRegras, causa, discordancias);" "s#pedido = pedidoAoRevisor(copias, ctxRegras, causa, discordancias);#pedido = pedidoAoRevisor(copias, Object.assign({}, ctxRegras, { spec: ctxRegras.spec + String(args.justificativa || '') }), causa, discordancias);#"
+sabota "revisor (7): saída do teste visível vai no pedido" "pedido = pedidoAoRevisor(copias, ctxRegras, discordancias);" "s#pedido = pedidoAoRevisor(copias, ctxRegras, discordancias);#pedido = pedidoAoRevisor(copias, Object.assign({}, ctxRegras, { teste: ctxRegras.teste + r.saida }), discordancias);#"
+sabota "revisor (7d): justificativa do autor vai no pedido (T7)" "pedido = pedidoAoRevisor(copias, ctxRegras, discordancias);" "s#pedido = pedidoAoRevisor(copias, ctxRegras, discordancias);#pedido = pedidoAoRevisor(copias, Object.assign({}, ctxRegras, { teste: ctxRegras.teste + String(args.justificativa || '') }), discordancias);#"
 # Passo 8 (registro + trailers + verificador).
 sabota "registro (8): commit GREEN sem trailer Revisao" "'\\n\\nRevisao: aprovado sha256=' + H + " "s#'\\\\n\\\\nRevisao: aprovado sha256=' + H + #'' + #"
 sabota "registro (8): registro não é gravado" "fs.renameSync(tmpReg, arqReg);" "s#fs.renameSync(tmpReg, arqReg);#fs.unlinkSync(tmpReg);#"
@@ -304,14 +252,13 @@ sabota_verif "verificador (8): não confere o sha256 do registro" "if (sha256(ca
 sabota_verif "verificador (8): não confere aprovado" "if (reg.aprovado !== true)" "s#if (reg.aprovado !== true)#if (reg.aprovado === 'nunca')#"
 sabota_verif "verificador (8): não confere red_commit" "if (reg.red_commit !== pai)" "s#if (reg.red_commit !== pai)#if (false)#"
 sabota_verif "verificador (8): não confere o diff" "if (reg.diff_sha256 !== sha256(diff))" "s#if (reg.diff_sha256 !== sha256(diff))#if (false)#"
-sabota_verif "verificador (8): commit em src/ sem trailer passa" "if (!m) return c + " "s#if (!m) return c + #if (!m) return null; if (0) return c + #"
+sabota_verif "verificador (8): commit nas pastas de código sem trailer passa" "if (!m) return c + " "s#if (!m) return c + #if (!m) return null; if (0) return c + #"
 sabota_verif "verificador (8): rc 0 mesmo com erro" "if (erros.length) { for (const e of erros) console.log('REVISAO_FALHOU: ' + e); return 1; }" "s#console.log('REVISAO_FALHOU: ' + e); return 1; }#console.log('REVISAO_FALHOU: ' + e); return 0; }#"
 sabota_verif "verificador (8): sem commit dá OK" "if (!commits.length) return { erro:" "s#if (!commits.length) return { erro:#if (false) return { erro:#"
 sabota_verif "verificador (8): só o último commit da lista" "const erros = args.commits.map(" "s#const erros = args.commits.map(#const erros = args.commits.slice(-1).map(#"
-sabota_verif "verificador (achado 1): ignora o que muda fora de src/" "if (fora.length) return c + " "s#if (fora.length) return c + #if (false) return c + #"
+sabota_verif "verificador (achado 1): ignora o que muda fora das pastas de código" "if (fora.length) return c + " "s#if (fora.length) return c + #if (false) return c + #"
 sabota_verif "verificador (achado 1): não confere teste_sha256" "if (sha256(teste) !== reg.teste_sha256)" "s#if (sha256(teste) !== reg.teste_sha256)#if (false)#"
 sabota_verif "verificador (achado 2): não confere prompt_sha256" "if (reg.prompt_sha256 !== esperados.prompt)" "s#if (reg.prompt_sha256 !== esperados.prompt)#if (false)#"
-sabota_verif "verificador (achado 2): não confere regras_versao" "if (reg.regras_versao !== esperados.regras)" "s#if (reg.regras_versao !== esperados.regras)#if (false)#"
 sabota_verif "verificador (achado 2): sem esperados não falha fechado" "if (!esperados.prompt) return { erro:" "/faltam os valores esperados\|falta o valor esperado/d"
 sabota_verif "verificador (achado 3): EACCES tratado como não existe" "if (e.code === 'ENOENT') return" "s#if (e.code === 'ENOENT') return#if (true) return#"
 sabota_verif "verificador (item 5): --repo ignorado (usa __dirname)" "const RAIZ = path.resolve(args.repo);" "s#const RAIZ = path.resolve(args.repo);#const RAIZ = path.resolve(__dirname, '..');#"
@@ -323,51 +270,14 @@ sabota_verif "verificador (modelo): aceita modelUsage com outro modelo" "if (!us
 sabota_verif "verificador (modelo): sem --modelo passa" "if (!esperados.modelo) return { erro:" "s#if (!esperados.modelo) return { erro:#if (false) return { erro:#"
 sabota_verif "verificador (A3.8 a): sem --projeto passa" "if (projeto === undefined) return { erro:" "s#if (projeto === undefined) return { erro:#if (false) return { erro:#"
 sabota_verif "verificador (A3.8 b): aceita --projeto fora do padrão" "!NOME_PROJETO.test(projeto) || " "s#!NOME_PROJETO.test(projeto) || ##"
-sabota_verif "verificador (A3.8 c): não confere a config" "const motivo = motivoConfig(" "s#const motivo = motivoConfig(#const motivo = null; void motivoConfig(#"
-sabota_verif "verificador (A3.8 e/g): não confere a raiz da config" "return raiz === raizReal ? null : 'raiz_divergente';" "s#return raiz === raizReal ? null : 'raiz_divergente';#return null;#"
-sabota_verif "verificador (A3.8 d): validador ausente tratado como ok" "return m ? m[1] : 'validador_falhou';" "s#return m ? m\[1\] : 'validador_falhou';#return m ? m[1] : null;#"
+sabota_verif "verificador (A3.8 c): não confere a config" "if (motivo) { console.log('REVISAO_FALHOU: config" "s#if (motivo) { console.log('REVISAO_FALHOU: config#if (false) { console.log('REVISAO_FALHOU: config#"
+sabota_verif "verificador (A3.8 e/g): não confere a raiz da config" "if (raiz !== raizReal) return { motivo: 'raiz_divergente' };" "s#if (raiz !== raizReal) return { motivo: 'raiz_divergente' };#;#"
+sabota_verif "verificador (A3.8 d): validador ausente tratado como ok" "return { motivo: m ? m[1] : 'validador_falhou' };" "s#return { motivo: m ? m\[1\] : 'validador_falhou' };#return { motivo: m ? m[1] : null };#"
+sabota_verif "verificador (item 11): src/ fixa no lugar de config.codigo" "const diff = git(...DIFF_SRC, pai, c, '--', ...codigo);" "s#const diff = git(...DIFF_SRC, pai, c, '--', ...codigo);#const diff = git(...DIFF_SRC, pai, c, '--', 'src/');#"
+sabota_verif "verificador (item 11): fora compara só a 1ª pasta" "const dentro = a => codigo.some(" "s#const dentro = a => codigo.some(#const dentro = a => codigo.slice(0, 1).some(#"
 sabota_verif "verificador (A3.8): BALCAO_PROJETOS vale sem a marca" "(modoTeste && process.env.BALCAO_PROJETOS)" "s#(modoTeste .. process.env.BALCAO_PROJETOS)#(process.env.BALCAO_PROJETOS)#"
 sabota_verif "verificador (A3.8 f): pareceres pelo nome do repo" "path.join('/srv/balcao-pareceres', args.projeto)" "s#path.join('/srv/balcao-pareceres', args.projeto)#path.join('/srv/balcao-pareceres', path.basename(RAIZ))#"
 sabota_verif "verificador (A3.8 f): BALCAO_PARECERES vale sem a marca" "(modoTeste && process.env.BALCAO_PARECERES)" "s#(modoTeste .. process.env.BALCAO_PARECERES)#(process.env.BALCAO_PARECERES)#"
-# Sabotagens no .claude/settings.json (na cópia; o settings real nunca é reescrito por este script).
-sabota_cfg "settings sem deny de Read nos ocultos" '"Read(//srv/balcao-ocultos/**)",' 's#"Read(//srv/balcao-ocultos/\*\*)",##'
-sabota_cfg "settings sem deny de Grep nos ocultos" '"Grep(//srv/balcao-ocultos/**)"' 's#"Grep(//srv/balcao-ocultos/\*\*)"#"Grep(//srv/outra-pasta/**)"#'
-sabota_cfg "item 6: settings sem deny de RemoteTrigger" '"RemoteTrigger",' '/"RemoteTrigger",/d'
-sabota_cfg "item W: settings sem deny de Workflow" '"Workflow",' '/"Workflow",/d'
-sabota_cfg "item 6: settings libera CronCreate no allow" '"Agent",' 's/"Agent",$/"Agent", "CronCreate",/'
-sabota_cfg "item 6: defaultMode volta a default" '"defaultMode": "dontAsk"' 's/"defaultMode": "dontAsk"/"defaultMode": "default"/'
-sabota_cfg "item 6: bypassPermissions liberado" '"disableBypassPermissionsMode": "disable",' '/"disableBypassPermissionsMode": "disable",/d'
-sabota_cfg "item 6: modo auto liberado" '"disableAutoMode": "disable",' '/"disableAutoMode": "disable",/d'
-sabota_cfg "item 6: Bash no allow (fora do deny)" '"Bash",' 's/"Bash",//; s/"Agent",$/"Agent", "Bash",/'
-sabota_cfg "item 6: Agent puro vai para o deny" '"Agent(isolation:*)",' 's/"Agent(isolation:\*)",/"Agent(isolation:*)", "Agent",/'
-sabota_cfg "item 6: Agent some do allow" '"Agent",' '/^ *"Agent",$/d'
-sabota_cfg "item 6: deny sem Agent(isolation:*)" '"Agent(isolation:*)",' '/"Agent(isolation:\*)",/d'
-sabota_cfg "item 6: deny sem SendMessage" '"SendMessage",' '/"SendMessage",/d'
-sabota_cfg "item 6: deny sem ListAgents" '"ListAgents",' '/"ListAgents",/d'
-sabota_cfg "item 6: deny sem ToolSearch" '"ToolSearch",' '/"ToolSearch",/d'
-sabota_cfg "item 6: chave estranha em permissions" '"defaultMode": "dontAsk",' 's/"defaultMode": "dontAsk",/"defaultMode": "dontAsk", "additionalDirectories": ["\/"],/'
-sabota_cfg "WEBCANAL 1: allow sem WebSearch" '"WebSearch",' '/"WebSearch",/d'
-sabota_cfg "WEBCANAL 1 (WEB2): allow sem WebFetch genérico" '"WebFetch"' '/^ *"WebFetch"$/d; s/"WebSearch",/"WebSearch"/'
-sabota_cfg "WEBCANAL 1 (WEB2): WebFetch por domínio no lugar do genérico" '"WebFetch"' 's/^\( *\)"WebFetch"$/\1"WebFetch(domain:nodejs.org)"/'
-sabota_cfg "WEBCANAL 1: WebFetch genérico no deny" '"Workflow",' 's/"Workflow",/"Workflow", "WebFetch",/'
-# Sabotagens no README.md (documentação do posto revisor também é trava).
-sabota_doc "README sem a seção do posto revisor" '## Posto revisor (testes ocultos)' 's/^## Posto revisor (testes ocultos)$/## Notas/'
-sabota_doc "README sem a linha do juiz" 'o oculto roda como o usuário sem privilégio `juiz`' '/o oculto roda como o usuário sem privilégio `juiz`/d'
-sabota_doc "README volta a dizer que a fachada passa" 'passava no teste visível.' 's/passava no teste visível\./passa — exige sabotagem\/mutação ou juiz externo./'
-sabota_doc "README sem a linha da jaula do juiz" '- O juiz roda numa jaula:' '/^- O juiz roda numa jaula:/d'
-sabota_doc "README volta ao formato antigo do oculto" 'casa com `triplo.oculto*.json`' 's/casa com `triplo.oculto\*\.json`/casa com `triplo.oculto*.test.js`/'
-sabota_doc "README diz que o F1 foi fechado" '**Limite: continua aberto.**' 's/\*\*Limite: continua aberto\.\*\*/**Fechado.**/'
-sabota_doc "README: .mcp.json da caixa sem sudo -n" '"args":["-n","/usr/bin/node","tools/balcao.js"]' 's#"args":\["-n","/usr/bin/node",#"args":["/usr/bin/node",#'
-sabota_doc "README: some o aviso de sudo/managed-settings" 'com `allowManagedHooksOnly`' 's/com `allowManagedHooksOnly`/com hooks restritos/'
-sabota_doc "item 6: README sem dontAsk na montagem robusta" 'com `"defaultMode": "dontAsk"` e allow' 's/com `"defaultMode": "dontAsk"` e allow/com allow/'
-sabota_doc "item 6: README com Bash no allow das managed settings" '"Glob","Agent",' 's/"Glob","Agent",/"Glob","Agent","Bash",/'
-sabota_doc "item 10: managed settings do README sem Agent(isolation:*)" '"deny":["Agent(isolation:*)",' 's/"deny":\["Agent(isolation:\*)",/"deny":[/'
-sabota_doc "item 10: managed settings do README negando Agent puro" '"deny":["Agent(isolation:*)",' 's/"deny":\["Agent(isolation:\*)",/"deny":["Agent",/'
-sabota_doc "item 10: README sem a seção da revisão hostil" '## Revisão hostil: correções 1..9' 's/^## Revisão hostil: correções 1\.\.9$/## Revisão/'
-sabota_doc "item 10: README apaga o registro do item 9" '- **9 — jaula indisponível' '/^- \*\*9 — jaula indisponível/d'
-sabota_doc "item 10: README some com o que continua sem prova" 'Continua sem prova:' '/^Continua sem prova:$/,$d'
-sabota_doc "item 10: README sem o command -v do instalar" '- confere `command -v mount unshare setpriv runuser`' '/^   - confere `command -v mount unshare setpriv runuser`/d'
-sabota_doc "item 10: README sem a regra de sudo de balcao/juiz" '- exige que `balcao` e `juiz`' '/^   - exige que `balcao` e `juiz`/d'
 # Sabotagens no tools/instalar.sh (item 3).
 sabota_inst "instalar: jaula indisponível sai 0" 'Em contêiner Docker isso costuma exigir' '/Em contêiner Docker isso costuma exigir/{n;s/  exit 1/  exit 0/}'
 sabota_inst "instalar: ocultos/pareceres 0755" 'chown root:root "$d" && chmod 0700 "$d"' 's#chmod 0700 "\$d"#chmod 0755 "$d"#'
@@ -381,38 +291,18 @@ sabota_inst "instalar: sem aviso de sudo" 'if [ -n "$regras" ]; then' 's#if \[ -
 sabota_inst "instalar: aviso de sudo bloqueia" 'allowManagedHooksOnly (hooks só do administrador)."' '/allowManagedHooksOnly (hooks só do administrador)\."/a\    exit 1'
 sabota_inst "item 7: sudo com regras não é detectado" 'elif printf '"'"'%s\n'"'"' "$s" | grep -q "may run the following"; then' 's#elif printf .%s\\n. "\$s" | grep -q "may run the following"; then#elif false; then#'
 sabota_inst "item 7: saída ilegível do sudo aceita" 'printf '"'"'%s\n'"'"' "$s" >&2; exit 1' 's#printf .%s\\n. "\$s" >\&2; exit 1#:#'
-sabota_inst "item 7: sudo conferido só para balcao" 's="$(LC_ALL=C sudo -n -l -U "$u" 2>&1)"' 's#sudo -n -l -U "\$u" 2>#sudo -n -l -U balcao 2>#'
 sabota_inst "item 7: grupo docker fora da lista" 'for g in docker disk lxd adm root kvm shadow; do' 's#for g in docker disk#for g in disk#'
 sabota_inst "item 7: grupo shadow fora da lista" 'for g in docker disk lxd adm root kvm shadow; do' 's#kvm shadow; do#kvm; do#'
 sabota_inst "item 7: grupo perigoso só avisa" 'tire-o do grupo: gpasswd -d $u $g" >&2; exit 1;;' 's#gpasswd -d \$u \$g" >\&2; exit 1;;#gpasswd -d $u $g" >\&2;;#'
 
 sabota "revisor (9): produção sobe sem conferir as flags do CLI" "  if (faltam.length) {" "s#^  if (faltam.length) {#  if (false) {#"
 sabota "revisor (9): CLI que nem roda no --help não barra a subida" "try { faltam = conferirCli(spawnSync); } catch (e) { faltam = [String(" "s#catch (e) { faltam = \[String(e \&\& e.message).slice(0, 200)\]; }#catch (e) { faltam = []; }#"
-sabota "revisor (9): recusa por regra chama o revisor mesmo assim" "return falhou('regra ' + regras.join" "s#return falhou('regra ' + regras.join#try { REVISOR(pedidoAoRevisor(copias, ctx), { tempoMs: TEMPO_REVISOR_MS }); } catch (e) {} return falhou('regra ' + regras.join#"
 sabota "revisor (9): produção sem o transporte CLI" "const revisorReal = criarRevisorCli(executarAssincrono, null," "s#^const revisorReal = criarRevisorCli(executarAssincrono, null,#const revisorReal = (() => async () => { throw new Error('revisor real ainda não configurado'); })(null,#"
 sabota "item 2: produção desliga o isolamento da config gerenciada" "const revisorReal = criarRevisorCli(executarAssincrono, null," "s#const revisorReal = criarRevisorCli(executarAssincrono, null,#const revisorReal = criarRevisorCli(executarAssincrono, { gerenciada: '/nao-existe' },#"
 
-# ---------- GREEN com cobertura (r6, furo L-1b) ----------
-sabota "cobertura: linha nova não exercida passa" "if (menor && menor.count > 0) executou = true;" "s#if (menor \&\& menor.count > 0) executou = true;#if (menor) executou = true;#"
-sabota "cobertura: arquivo não carregado passa" "if (novas.has(n) && exigidos.length && !exigidos.every(" "s#if (novas.has(n) \&\& exigidos.length \&\& !exigidos.every(#if (novas.has(n) \&\& exigidos.length \&\& entradas.length \&\& !exigidos.every(#"
-sabota "cobertura: comentário conta como exigido" "if (c === '/' && d === '/') {" "s#if (c === '/' \&\& d === '/') {#if (false) {#"
-sabota "cobertura: ausência de entrada libera" "    if (linhas.length) faltas.push({ alvo: a.alvo, linhas });" "s#    if (linhas.length) faltas.push(#    if (linhas.length \&\& resultado) faltas.push(#"
-sabota "cobertura: recusa por cobertura conta tentativa" "      semContar = true;" "s#^      semContar = true;#      semContar = false;#"
-sabota "cobertura: checagem depois dos ocultos" "    const faltas = SEM_COBERTURA ? [] : semCobertura(" "s#^    const faltas = SEM_COBERTURA ? \[\] : semCobertura(#    if (ocultos.filter(o => !rodarOculto(o)).length) return falhou('o código passou no teste visível mas falhou nas verificações ocultas.');\n    const faltas = SEM_COBERTURA ? [] : semCobertura(#"
-sabota_regras "cobertura: regra anti-forja desligada" "add('R6', r6(texto));" "s#add('R6', r6(texto));#add('R6', []);#"
-sabota "cobertura: pid do arquivo de cobertura não conferido" "n.startsWith('coverage-' + pid + '-')" "s#n.startsWith('coverage-' + pid + '-')#n.startsWith('coverage-')#"
-sabota "cobertura: formato GREEN ACEITO alterado" "return ok('GREEN ACEITO: o mesmo teste ' + pend.teste" "s#return ok('GREEN ACEITO: o mesmo teste ' + pend.teste#return ok('GREEN ACEITO: teste ' + pend.teste#"
-sabota "cobertura: produção aceita semCobertura sempre" "  SEM_COBERTURA = semCobertura === true;" "s#  SEM_COBERTURA = semCobertura === true;#  SEM_COBERTURA = true;#"
-# Régua por alcance (PR #4 7547139875): regras de linha só nas linhas novas/mudadas; R2, R3 escape e R6 no arquivo
-# inteiro; R1 (e R3 > 20 KB) em arquivo existente só por regressão.
-sabota_regras "regra de linha julga linha legada" "if (novas.has(k)) add(regra," "s#if (novas.has(k)) add(regra,#if (true) add(regra,#"
-sabota_regras "regra de linha ignora linha nova" "if (novas.has(k)) add(regra," "s#if (novas.has(k)) add(regra,#if (!novas.has(k)) add(regra,#"
-sabota_regras "R2 só nas linhas novas" "add('R2', r2(texto, ctx, caminho));" "s#add('R2', r2(texto, ctx, caminho));#add('R2', r2(linhas.filter((l, k) => novas.has(k)).join('\\\\n'), ctx, caminho));#"
-sabota_regras "R1 ignora regressão" "&& (antes === null || r1(antes).length === 0)) add('R1', r1(texto));" "s#\&\& (antes === null || r1(antes).length === 0)) add('R1'#\&\& (antes === null)) add('R1'#"
-sabota_regras "R3 escape só nas linhas novas" "add('R3', r3Escape(texto));" "s#add('R3', r3Escape(texto));#add('R3', r3Escape(linhas.filter((l, k) => novas.has(k)).join('\\\\n')));#"
+sabota "GREEN: formato GREEN ACEITO alterado" "return ok('GREEN ACEITO: o mesmo teste ' + pend.teste" "s#return ok('GREEN ACEITO: o mesmo teste ' + pend.teste#return ok('GREEN ACEITO: teste ' + pend.teste#"
 # Régua nova, item 3: subida que não fica muda (motivo no stderr E em /var/log/balcao/subida.log).
 sabota "subida falha sem log" "    fs.appendFileSync(path.join(dir, 'subida.log')," "s#    fs.appendFileSync(path.join(dir, 'subida.log'),#    (() => {})(path.join(dir, 'subida.log'),#"
-sabota "subida: falha da preparação sem log (exceção crua)" "  catch (e) { sairNaSubida('balcão não sobe: preparação falhou: '" "s#  catch (e) { sairNaSubida('balcão não sobe: preparação falhou: '#  catch (e) { throw e; sairNaSubida('balcão não sobe: preparação falhou: '#"
 sabota "subida: diretório do log aberto (0755)" "fs.mkdirSync(dir, { recursive: true, mode: 0o700 });" "s#fs.mkdirSync(dir, { recursive: true, mode: 0o700 });#fs.mkdirSync(dir, { recursive: true, mode: 0o755 });#"
 # Régua nova, item 4: token do revisor só no env do filho do revisor.
 sabota "item 4 (token): token vaza para o env do código do agente" "  const env = { PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8'," "s#  const env = { PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8',#  const env = { CLAUDE_CODE_OAUTH_TOKEN: String(require('./revisor_cli').lerToken((modoTeste() \\&\\& process.env.BALCAO_TOKEN_REVISOR) || TOKEN_REVISOR)), PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8',#"
@@ -430,8 +320,7 @@ sabota_limp "A3.7: varredura não remove nada" "      fs.rmSync(path.join(pasta,
 sabota_limp "A3.7: varredura ignora se o pid está vivo" "if (!m || vivo(m[1])) continue;" "s#if (!m || vivo(m\[1\])) continue;#if (!m) continue;#"
 sabota_limp "A3.7: varredura apaga qualquer nome" "      if (!m || vivo(m[1])) continue;" "s#      if (!m || vivo(m\[1\])) continue;#      if (m \&\& vivo(m[1])) continue;#"
 sabota_limp "A3.7: nomeTeste sem o pid" "return 'zz-balcao-teste-' + process.pid + '-' + tipo" "s#return 'zz-balcao-teste-' + process.pid + '-' + tipo#return 'zz-balcao-teste-' + tipo#"
-sabota_suite "A3.7: suíte não varre na subida" "limpeza.varrerOrfaos(['/srv/balcao-ocultos', '/srv/balcao-pareceres', '/srv/balcao-copias']);" "s#limpeza.varrerOrfaos(\\['/srv/balcao-ocultos', '/srv/balcao-pareceres', '/srv/balcao-copias'\\]);#void limpeza;#"
-sabota_suite "A3.7: suíte volta ao nome repo-prod-" "const nomeRepo = limpeza.nomeTeste('prod') + '-' + i;" "s#const nomeRepo = limpeza.nomeTeste('prod') + '-' + i;#const nomeRepo = 'repo-prod-' + crypto.randomBytes(6).toString('hex') + '-' + i;#"
+sabota_suite "A3.7: suíte não varre na subida" "limpeza.varrerOrfaos(['/srv/balcao-pareceres', '/srv/balcao-copias']);" "s#limpeza.varrerOrfaos(\\['/srv/balcao-pareceres', '/srv/balcao-copias'\\]);#void limpeza;#"
 sabota "A3.2: checagem da config desligada no RED/GREEN" "if (m) return responder(id, recusa('config — '" "s#if (m) return responder(id, recusa('config — '#if (false) return responder(id, recusa('config — '#"
 sabota "A3.2: sem --projeto vira válido" "if (i < 0) return { erro: 'config_ausente' };" "s#if (i < 0) return { erro: 'config_ausente' };#if (i < 0) return { nome: 'fixture-1' };#"
 sabota "A3.2: nome do projeto aceita '/' e '..'" "|| nome.includes('..')) return { erro: 'projeto_invalido' };" "s#if (typeof nome !== 'string' || !NOME_PROJETO.test(nome) || nome.includes('..'))#if (typeof nome !== 'string')#"
@@ -440,7 +329,8 @@ sabota "A3.2: saída fora do contrato do validador aceita" "if (r.status === 0 &
 sabota "A3.2: estado não mostra a recusa da config" "return ok(linhaCfg + decs + fase + log);" "s#return ok(linhaCfg + decs + fase + log);#return ok(decs + fase + log);#"
 sabota "A3.3: raiz da config não conferida" "if (raiz !== fs.realpathSync(RAIZ)) return 'raiz_divergente';" "s#if (raiz !== fs.realpathSync(RAIZ)) return 'raiz_divergente';#if (false) return 'raiz_divergente';#"
 sabota "A3.4: teste aceito com qualquer sufixo .js (ignora o padrão)" "caminhoSeguro(arquivo, cfgPastas().testes, cfgPastas().sufixo);" "s#caminhoSeguro(arquivo, cfgPastas().testes, cfgPastas().sufixo);#caminhoSeguro(arquivo, cfgPastas().testes, '.js');#"
-sabota "A3.4: GREEN só em src/ (ignora config.codigo)" "cfgPastas().codigo.flatMap(c => cfgPastas().extensoes.map(" "s#cfgPastas().codigo.flatMap(c => cfgPastas().extensoes.map(#['src'].flatMap(c => cfgPastas().extensoes.map(#"
+sabota "item 6: GREEN só aceita .js" "cfgPastas().codigo.map(c => caminhoSeguro(arquivo, c, ''))" "s#caminhoSeguro(arquivo, c, '')#caminhoSeguro(arquivo, c, '.js')#"
+sabota "A3.4: GREEN só em src/ (ignora config.codigo)" "cfgPastas().codigo.map(c => caminhoSeguro(arquivo, c, ''))" "s#cfgPastas().codigo.map(c => caminhoSeguro(arquivo, c, ''))#['src'].map(c => caminhoSeguro(arquivo, c, ''))#"
 sabota "A3.4: garantirLimpo fixo em tests/ e src/" "const pastasGravaveis = () => [cfgPastas().testes, ...cfgPastas().codigo];" "s#const pastasGravaveis = () => \[cfgPastas().testes, ...cfgPastas().codigo\];#const pastasGravaveis = () => ['tests', 'src'];#"
 sabota "A3.4: módulo novo só conta em src/" "(cfgPastas() ? cfgPastas().codigo : []).some(" "s#(cfgPastas() ? cfgPastas().codigo : \\[\\]).some(#(cfgPastas() ? ['src'] : []).some(#"
 sabota "A3.4: diff ao revisor só de src/" "diff: git('diff', 'HEAD', '--', ...cfgPastas().codigo)" "s#diff: git('diff', 'HEAD', '--', ...cfgPastas().codigo)#diff: git('diff', 'HEAD', '--', 'src')#"
@@ -450,11 +340,7 @@ sabota "A3.5: executável do teste não conferido" "if (exe !== fs.realpathSync(
 sabota "A3.5: opções sem lista branca" "OPCOES_TESTE.some(re => re.test(o)));" "s#OPCOES_TESTE.some(re => re.test(o)));#true);#"
 sabota "A3.5: lista branca sem âncora final" "/^--disable-warning=[A-Za-z0-9_-]{1,64}\$/," "s#/^--disable-warning=\[A-Za-z0-9_-\]{1,64}\$/,#/^--disable-warning=[A-Za-z0-9_-]{1,64}/,#"
 sabota "A3.5: opções da config não entram no comando" "[NODE, ...cfgPastas().opcoes, arquivo]" "s#\[NODE, ...cfgPastas().opcoes, arquivo\]#[NODE, arquivo]#"
-sabota "A3.6: pasta de ocultos ausente aceita" "if (!pastaOcultos && !congelada()) return recusa('ocultos_ausentes" "s#if (!pastaOcultos \\&\\& !congelada()) return recusa('ocultos_ausentes#if (false) return recusa('ocultos_ausentes#"
-sabota "A3.6: pasta de ocultos vazia recusada" "fs.statSync(OCULTOS).isDirectory(); }" "s#fs.statSync(OCULTOS).isDirectory(); }#fs.statSync(OCULTOS).isDirectory() \&\& fs.readdirSync(OCULTOS).length > 0; }#"
-sabota "A3.6: ocultos pelo nome do repo" "path.join('/srv/balcao-ocultos', NOME_CONFIG)" "s#path.join('/srv/balcao-ocultos', NOME_CONFIG)#path.join('/srv/balcao-ocultos', path.basename(RAIZ))#"
 sabota "A3.6: pareceres pelo nome do repo" "path.join('/srv/balcao-pareceres', NOME_CONFIG)" "s#path.join('/srv/balcao-pareceres', NOME_CONFIG)#path.join('/srv/balcao-pareceres', path.basename(RAIZ))#"
-sabota_regras "A3.4: R2 ignora ctx.codigo (require só em src/)" "Array.isArray(ctx.codigo) && ctx.codigo.length ? ctx.codigo : ['src'];" "s#Array.isArray(ctx.codigo) \&\& ctx.codigo.length ? ctx.codigo : \['src'\];#['src'];#"
 
 # Posto revisor: a bateria das unidades puras faz parte do sabotar.sh inteiro.
 enfileira revisor "bateria do revisor (sabotar_revisor.sh)" "" ""
@@ -538,7 +424,6 @@ sabota_entr "A4.1.7 GREEN fora de config.codigo" "|| arqs.some(a => deps.codigoS
 sabota_entr "A4.1.7 GREEN toca além da lista" "JSON.stringify(tocados) !== JSON.stringify([...arqs].sort()))" "s#JSON.stringify(tocados) !== JSON.stringify(\[...arqs\].sort()))#false)#"
 sabota_entr "A4.1.7 RED sem GREEN no fim aceito" "if (st.pend) recusa('commit_estranho', st.pend.sha" "s#if (st.pend) recusa('commit_estranho', st.pend.sha#if (false) recusa('commit_estranho', st.pend.sha#"
 sabota_entr "A4.1.7 faixa vazia aceita" "if (!lista.length) recusa('commit_estranho'" "s#if (!lista.length) recusa(#if (false) recusa(#"
-sabota_entr "A4.1.7 marca de ocultos livre" "( ocultos=([1-9]" "s#( ocultos=(\[1-9\]#( ocultos=\\\\S*| ocultos=(\[1-9\]#"
 sabota_entrb "A4.1.7 balcão passa testeSeguro frouxo" "testeSeguro, codigoSeguro," "s#testeSeguro, codigoSeguro,#testeSeguro: a => a, codigoSeguro,#"
 
 sabota_entr "A4.1.8 revisões não conferidas" "    const verificadorSha = conferirRevisoes(deps, projeto, commits);" "s#    const verificadorSha = conferirRevisoes(deps, projeto, commits);#    const verificadorSha = '';#"
@@ -559,7 +444,6 @@ sabota_entr "A4.1.9 sessões sem ordenar" "const sessoesDe = commits => [...new 
 sabota_entr "A4.1.9 sem verificador_sha256" "config_sha256: config.sha256, verificador_sha256: verificadorSha, " "s#config_sha256: config.sha256, verificador_sha256: verificadorSha, #config_sha256: config.sha256, #"
 sabota_entr "A4.1.9 registro nunca gravado" "    const { id, registroSha } = gravarRegistro(deps, projeto, config, base, head, commits, verificadorSha, testeFresco, parecerFinalSha);" "s#    const { id, registroSha } = gravarRegistro(deps, projeto, config, base, head, commits, verificadorSha, testeFresco, parecerFinalSha);#    const id = 'x'.repeat(64), registroSha = 'x'.repeat(64);#"
 sabota_entrb "A4.1.8 balcão passa outro prompt" "prompt: sha256(fs.readFileSync(path.join(__dirname, 'revisor_prompt.md'), 'utf8'))," "s#prompt: sha256(fs.readFileSync(path.join(__dirname, 'revisor_prompt.md'), 'utf8')),#prompt: sha256('outro prompt'),#"
-sabota_entrb "A4.1.8 balcão passa as regras erradas" "regras: sha256(fs.readFileSync(path.join(__dirname, 'regras_revisor.js'), 'utf8'))," "s#regras: sha256(fs.readFileSync(path.join(__dirname, 'regras_revisor.js'), 'utf8')),#regras: sha256('outras regras'),#"
 
 sabota_entr "A4.1.10 entregar sem trava" "    trava = tomarTrava({ entregas: deps.entregas, nome: projeto, flock: deps.flock, esperaMs: deps.esperaTravaMs });" "s#    trava = tomarTrava({ entregas: deps.entregas, nome: projeto, flock: deps.flock, esperaMs: deps.esperaTravaMs });#    void tomarTrava;#"
 sabota_entr "A4.1.10 trava segue link" "k.O_RDWR | k.O_CREAT | k.O_NOFOLLOW | k.O_NONBLOCK" "s#k.O_RDWR | k.O_CREAT | k.O_NOFOLLOW | k.O_NONBLOCK#k.O_RDWR | k.O_CREAT | k.O_NONBLOCK#"
@@ -612,48 +496,27 @@ sabota_entr "A4.1.15 quando: qualquer string" "const quandoValido = q => typeof 
 sabota_entr "A4.1.15 registro existente sobrescrito com o recalculado" "    if (!bytesDoRegistro(dados, quando).equals(bytes)) recusa(" "s#    if (!bytesDoRegistro(dados, quando).equals(bytes)) recusa(\(.*\));#    if (!bytesDoRegistro(dados, quando).equals(bytes)) { bytes = bytesDoRegistro(dados, quando); fs.writeFileSync(arq, bytes); }#"
 sabota_entr "A4.1.15 registro existente aceito sem conferir" "    if (!bytesDoRegistro(dados, quando).equals(bytes)) recusa(" "s#    if (!bytesDoRegistro(dados, quando).equals(bytes)) recusa(#    if (false) recusa(#"
 sabota_entr "A4.1.16 padrão de 3 s" "const ESPERA_TRAVA_PADRAO_MS = 30000;" "s#const ESPERA_TRAVA_PADRAO_MS = 30000;#const ESPERA_TRAVA_PADRAO_MS = 3000;#"
-sabota_entr "A4.1.16 constante não exportada" "entregar, lerArgv, tomarTrava, tomarTravaAssincrona, Recusa, ESPERA_TRAVA_PADRAO_MS, RE_AGENTE," "s#, Recusa, ESPERA_TRAVA_PADRAO_MS, RE_AGENTE#, Recusa, RE_AGENTE#"
+sabota_entr "A4.1.16 constante não exportada" "entregar, lerArgv, tomarTrava, tomarTravaAssincrona, Recusa, ESPERA_TRAVA_PADRAO_MS, RE_AGENTE }" "s#, Recusa, ESPERA_TRAVA_PADRAO_MS, RE_AGENTE#, Recusa, RE_AGENTE#"
 sabota_entrb "A4.1.16 balcão com cópia própria da constante" "const { ESPERA_TRAVA_PADRAO_MS, conferirLivres, mudancasForaDeHead, commitLivres } = require('./entregar');" "s#const { ESPERA_TRAVA_PADRAO_MS, conferirLivres#const ESPERA_TRAVA_PADRAO_MS = 3000; const { conferirLivres#"
 sabota_entrb "A4.1.16 env vale também em produção" "  const v = modoTeste() ? process.env.BALCAO_ESPERA_TRAVA_MS : undefined;" "s#  const v = modoTeste() ? process.env.BALCAO_ESPERA_TRAVA_MS : undefined;#  const v = process.env.BALCAO_ESPERA_TRAVA_MS;#"
 sabota_entrb "A4.1.16 env ignorada em modo de teste" "  const v = modoTeste() ? process.env.BALCAO_ESPERA_TRAVA_MS : undefined;" "s#  const v = modoTeste() ? process.env.BALCAO_ESPERA_TRAVA_MS : undefined;#  const v = undefined;#"
 sabota_entrb "A4.1.16 env sem validar o formato" "/^[1-9][0-9]{0,6}\$/.test(v) ? Number(v) : ESPERA_TRAVA_PADRAO_MS;" "s#/^\[1-9\]\[0-9\]{0,6}\$/.test(v) ? Number(v)#v ? Number(v)#"
 sabota_entrb "A4.1.16 env aceita qualquer número positivo" "/^[1-9][0-9]{0,6}\$/.test(v) ? Number(v) : ESPERA_TRAVA_PADRAO_MS;" "s#/^\[1-9\]\[0-9\]{0,6}\$/.test(v) ? Number(v)#Number(v) > 0 ? Number(v)#"
 
-# ---------- A5.1: extensões das pastas de código (campo opcional "extensoes" da config) ----------
-# As do validador (sabota_valid) também mudam o sha256 pinado (A3.1); a mordida pela própria regra do A5.1 foi
-# conferida à mão na hora do GREEN (ver o commit GREEN A5.1).
-sabota "A5.1 codigoSeguro ignora extensoes (só .js)" "cfgPastas().extensoes.map(e => caminhoSeguro(arquivo, c, e))" "s#cfgPastas().extensoes.map(e => caminhoSeguro(arquivo, c, e))#['.js'].map(e => caminhoSeguro(arquivo, c, e))#"
-sabota "A5.1 codigoSeguro aceita qualquer extensão" "cfgPastas().extensoes.map(e => caminhoSeguro(arquivo, c, e))" "s#cfgPastas().extensoes.map(e => caminhoSeguro(arquivo, c, e))#cfgPastas().extensoes.map(e => caminhoSeguro(arquivo, c, ''))#"
-sabota "A5.1 sem o campo vale a lista branca inteira" "extensoes: cfg.extensoes || ['.js'], ocultos:" "s#extensoes: cfg.extensoes || \\['.js'\\], ocultos:#extensoes: cfg.extensoes || ['.js', '.mjs', '.cjs', '.sql'], ocultos:#"
-sabota_regras "A5.1 R1 julga também .sql" "if (/\.[cm]?js\$/.test(caminho) && (antes === null" "s#if (/\\\\.\[cm\]?js\$/.test(caminho) \&\& (antes === null#if ((antes === null#"
-sabota_valid "A5.1 validador sem a lista branca" "c.extensoes.every(e => typeof e === 'string' && EXTENSOES.has(e))" "s#c.extensoes.every(e => typeof e === 'string' \&\& EXTENSOES.has(e))#c.extensoes.every(e => typeof e === 'string')#"
-sabota_valid "A5.1 validador aceita lista vazia" "c.extensoes.length === 0 ||" "s#c.extensoes.length === 0 ||##"
+# A5.1/AJPLANO D/LIVRES: campos opcionais da config.
 sabota_valid "A5.1 validador recusa o campo opcional" "CAMPOS.concat(OPCIONAIS.filter(k => Object.hasOwn(c, k)))" "s#CAMPOS.concat(OPCIONAIS.filter(k => Object.hasOwn(c, k)))#CAMPOS#"
 # ---------- A5.2: ESM no rastreio de dependências do revisor ----------
 sabota "A5.2 rastreio só por require (sem ESM)" "IMPORTS.flatMap(re => [...a.texto.matchAll(re)])" "s#IMPORTS.flatMap(re => #IMPORTS.slice(0, 1).flatMap(re => #"
 sabota "A5.2 sem import() dinâmico" "(?:import\s*\(\s*|import\s*|(?:import|export)" "s#(?:import\\\\s\*\\\\(\\\\s\*|#(?:#"
 sabota "A5.2 sem import nu" "(?:import\s*\(\s*|import\s*|(?:import|export)" "s#|import\\\\s\*|(?:import|export)#|(?:import|export)#"
 sabota "A5.2 sem export … from" "(?:import|export)(?![\w\$])" "s#(?:import|export)(?!#import(?!#"
-sabota "A5.2 sempre acrescenta .js (./x.mjs vira x.mjs.js)" ".some(e => rel.endsWith(e))) rel += '.js';" "s#if (!(cfgPastas() ? cfgPastas().extensoes : \['.js'\]).some(e => rel.endsWith(e))) rel#if (true) rel#"
+sabota "A5.2 sempre acrescenta .js (./x.mjs vira x.mjs.js)" "if (!path.posix.extname(rel)) rel += '.js';" "s#if (!path.posix.extname(rel)) rel#if (true) rel#"
 sabota "A5.2 dependência sem contenção de pasta" "if (!codigoSeguro(rel) || vistos.has(rel)) continue;" "s#if (!codigoSeguro(rel) || vistos.has(rel)) continue;#if (vistos.has(rel)) continue;#"
 # ---------- A5.3: regra do RED "módulo inexistente" aceita o erro do loader ESM ----------
 sabota "A5.3 RED ignora o erro ESM (ERR_MODULE_NOT_FOUND)" "if (/code: 'ERR_MODULE_NOT_FOUND'/.test(saida)) {" "s#if (/code: 'ERR_MODULE_NOT_FOUND'/.test(saida)) {#if (false) {#"
-sabota "A5.3 RED ESM sem contenção de pasta" "return dentroDoCodigo(alvo) && cfgPastas().extensoes" "s#return dentroDoCodigo(alvo) \&\& cfgPastas().extensoes#return true \&\& cfgPastas().extensoes#"
-sabota "A5.3 RED ESM aceita qualquer extensão" "dentroDoCodigo(alvo) && cfgPastas().extensoes.includes(path.extname(alvo));" "s#dentroDoCodigo(alvo) \&\& cfgPastas().extensoes.includes(path.extname(alvo));#dentroDoCodigo(alvo);#"
-sabota "A5.3 RED ESM aceita caminho sem extensão" "cfgPastas().extensoes.includes(path.extname(alvo))" "s#cfgPastas().extensoes.includes(path.extname(alvo))#[...cfgPastas().extensoes, ''].includes(path.extname(alvo))#"
-sabota "AJEF.1 GREEN aceito sem a linha TEMPOS" "'\\nTEMPOS: ' + Object.entries(tempos)" "s#'\\\\nTEMPOS: ' + Object.entries(tempos)#'' + Object.entries(tempos)#"
-sabota "AJEF.1 recusa dos ocultos mostra o tempo dos ocultos (oráculo)" "falhou nas verificações ocultas.');" "s#falhou nas verificações ocultas.');#falhou nas verificações ocultas. ocultos=' + tempos.ocultos);#"
-# AJEF.2: etapa em paralelo ignorada (checagem ou await removidos) e prioridade invertida
-sabota "AJEF.2 paralelo ignora a recusa dos ocultos" "if (falhas.length) return falhouTeste(" "s#if (falhas.length) return falhouTeste(#if (false) return falhouTeste(#"
-sabota "AJEF.2 paralelo não espera os ocultos" "const falhas = (await juizes).filter(" "s#const falhas = (await juizes).filter(#const falhas = [].filter(#"
-sabota "AJEF.2 paralelo não espera o revisor" "    await revisao;" "s#^    await revisao;\$#    void revisao; parecer = parecer || { resultado: 'aprovado' };#"
-sabota "AJEF.2 paralelo inverte a prioridade (revisor antes dos ocultos)" "const falhas = (await juizes).filter(" "s#const falhas = (await juizes).filter(#await revisao; if (parecer.resultado === 'recusado') return falhou('revisor recusou o código; código restaurado.'); const falhas = (await juizes).filter(#"
-sabota "AJEF.2 sequencial (revisor só depois dos ocultos)" "    const revisao = (async () => {" "s#^    const revisao = (async () => {\$#    await juizes.catch(() => {}); const revisao = (async () => {#"
-sabota "AJEF.2 recusa dos ocultos espera o revisor" "const falhas = (await juizes).filter(" "s#const falhas = (await juizes).filter(#await revisao; const falhas = (await juizes).filter(#"
 # AJ4B.1: cópia por ajudante — compartilhada, principal gravando, contador de tentativas global
 sabota "AJ4B.1 cópia compartilhada entre agentes" "return path.join(dirCopias(), NOME_CONFIG, agente);" "s#return path.join(dirCopias(), NOME_CONFIG, agente);#return path.join(dirCopias(), NOME_CONFIG, 'comum');#"
-sabota "AJ4B.1 principal (sem agent_id) grava na RAIZ" "if (f.despacho && !f.naoGrava && !f.soPrincipalGrava && !agente) return responder(" "s#if (f.despacho \\&\\& !f.naoGrava \\&\\& !f.soPrincipalGrava \\&\\& !agente) return responder(#if (false \\&\\& !agente) return responder(#"
-sabota "AJ4B.1 tentativas globais (um contador para todas as cópias)" "path.join(TENTATIVAS, pend.red)" "s#path.join(TENTATIVAS, \(pend\.\)\{0,1\}red)#path.join(TENTATIVAS, 'global')#g"
+sabota "item 7: principal volta a ser barrado (sem_ajudante)" "      // Item 7 (trava simples): principal e ajudantes gravam" "s#^      // Item 7 (trava simples): principal e ajudantes gravam.*#      if (f.despacho \\&\\& !f.naoGrava \\&\\& !f.naRaiz \\&\\& !agente) return responder(id, recusa('sem_ajudante'));#"
 # AJ4B.2: juntar — suíte, desfazer, só o principal, conflito, base, limpeza
 sabota "AJ4B.2 juntar sem rodar a suíte" "const testes = git('ls-files', '-z', '--', cfgPastas().testes)" "s#const testes = git('ls-files', '-z', '--', cfgPastas().testes)#const testes = ''#"
 sabota "AJ4B.2 juntar não desfaz na falha da suíte" "if (falhos.length) {" "/if (falhos.length) {/{n;s#desfaz();#/* sem desfazer */#}"
@@ -684,23 +547,9 @@ sabota_entr "AJ4B.3 lado terminando em RED" "if (sub.pend) estranho('lado do aju
 sabota_entr "AJ4B.3 despachos do lado não compartilhados" "const sub = { anterior: raizLado, pend: null, vistos: st.vistos, commits: st.commits };" "s#vistos: st.vistos,#vistos: new Map(),#"
 sabota_entr "AJ4B.3 merge com mudança própria" "const vsPrincipal = nomes(pais[0], c), vsLado = nomes(pais[1], c);" "s#const vsPrincipal = nomes(pais\[0\], c), vsLado = nomes(pais\[1\], c);#const vsPrincipal = new Set(), vsLado = new Set();#"
 sabota_entr "AJ4B.3 sem --first-parent" "deps.git('rev-list', '--reverse', '--first-parent', base + '..' + head)" "s#'--reverse', '--first-parent', base#'--reverse', base#"
-sabota "AJ4B-J3 congelada lê a config global (outra chamada troca no meio)" "'jaula', rodada, cfgPastas().ocultos.pasta," "s#'jaula', rodada, cfgPastas().ocultos.pasta,#'jaula', rodada, PASTAS.ocultos.pasta,#"
 sabota "AJ4B-J4 pedido de decisão do ajudante fica só na pasta dele (não barra o projeto)" "const destino = path.join(DECISOES, ctx.despacho + '.json');" "s#const destino = path.join(DECISOES, ctx.despacho + '.json');#const pasta = ctx.agente ? path.join(DECISOES, ctx.agente) : DECISOES; fs.mkdirSync(pasta, { recursive: true, mode: 0o700 }); const destino = path.join(pasta, ctx.despacho + '.json');#"
 sabota "AJ4B-J5 GREEN recusado de ajudante não restaura a cópia (só a RAIZ volta ao HEAD)" "function restaurarSrcTests() {" "s#function restaurarSrcTests() {#function restaurarSrcTests() { if (raiz() !== RAIZ) return;#"
 sabota "A5.3 RED ESM aceita pacote inexistente (Cannot find package)" "if (!e) return false;" "s#if (!e) return false;#if (!e) return true;#"
-# ---------- AJ1E: canário de comportamento (porta_canario.mjs) — cada checagem (1)(2)(3) desligada tem de morder ----------
-sabota_entr "AJ1E entregar sem a condição do canário" "    conferirCanario(deps, commits); //" "s#    conferirCanario(deps, commits); //#    //#"
-sabota_entr "AJ1E sessão fora da regex aceita" "if (typeof s !== 'string' || !RE_SESSAO_CANARIO.test(s)) recusa(" "s#if (typeof s !== 'string' || !RE_SESSAO_CANARIO.test(s)) recusa(#if (false) recusa(#"
-sabota_entr "AJ1E (1) registro de qualquer dono" "if (!st.isFile() || st.uid !== uid || (st.mode & 0o7777) !== 0o600) invalido(arq" "s#if (!st.isFile() || st.uid !== uid || #if (!st.isFile() || #"
-sabota_entr "AJ1E (1) registro de qualquer modo" "if (!st.isFile() || st.uid !== uid || (st.mode & 0o7777) !== 0o600) invalido(arq" "s#st.uid !== uid || (st.mode \& 0o7777) !== 0o600) invalido(arq#st.uid !== uid) invalido(arq#"
-sabota_entr "AJ1E (1) registro lido seguindo link" "const SO_LEITURA = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;" "s#fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW |#fs.constants.O_RDONLY |#"
-sabota_entr "AJ1E (1) pastas mãe e stop/ não conferidas" "for (const [p, dono, modo] of [[mae, 0, null], [stop, uid, 0o700]]) {" "s#of \[\[mae, 0, null\], \[stop, uid, 0o700\]\]) {#of []) {#"
-sabota_entr "AJ1E (2) session_id do registro não conferido" "if (reg.session_id !== s) invalido(" "s#if (reg.session_id !== s) invalido(#if (false) invalido(#"
-sabota_entr "AJ1E (2) veredito não conferido" "if (reg.veredito === 'CANARIO_FALHOU') recusa(" "s#if (reg.veredito === 'CANARIO_FALHOU') recusa(#if (false) recusa(#;s#if (reg.veredito !== 'CANARIO_OK') invalido(#if (false) invalido(#"
-sabota_entr "AJ1E (2) veredito desconhecido aceito" "if (reg.veredito !== 'CANARIO_OK') invalido(" "s#if (reg.veredito !== 'CANARIO_OK') invalido(#if (false) invalido(#"
-sabota_entr "AJ1E (3) sha da porta não conferido" "!== (deps.shaPortaCanario || SHA_PORTA_CANARIO)) div('sha256 ≠ o pinado');" "s#SHA_PORTA_CANARIO)) div('sha256 ≠ o pinado');#SHA_PORTA_CANARIO)) void 0;#"
-sabota_entr "AJ1E (3) porta de qualquer dono/modo" "if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022)) div(" "s#if (!st.isFile() || st.uid !== 0 || (st.mode \& 0o022)) div(#if (false) div(#"
-sabota_entr "AJ1E (3) sha pinado de produção trocado" "const SHA_PORTA_CANARIO = '82b6d1627d600fdab25b8bfed605d8a7f15873ca13a671e5d2f0aafa295a2c66';" "s#295a2c66';#295a2c67';#"
 # ---------- A5.4: modo de ocultos suite_congelada ----------
 # (a) As do validador também mudam o sha256 pinado (A3.1); a mordida pela própria prova A5.4 (a) foi conferida à
 # mão no GREEN (ver o commit TRAVA A5.4 (a)).
@@ -708,39 +557,21 @@ sabota_valid "A5.4a validador aceita modo desconhecido" "(c.ocultos.modo === 'fu
 sabota_valid "A5.4a validador aceita pasta relativa" "typeof c.ocultos.pasta === 'string' && path.posix.isAbsolute(c.ocultos.pasta) &&" "s#typeof c.ocultos.pasta === 'string' \&\& path.posix.isAbsolute(c.ocultos.pasta) \&\&#typeof c.ocultos.pasta === 'string' \&\&#"
 sabota_valid "A5.4a validador aceita sha mal formado" "/^[0-9a-f]{64}\$/.test(c.ocultos.verificador_sha256)" "s#/^\[0-9a-f\]{64}\$/.test(c.ocultos.verificador_sha256)#/^[0-9a-fA-F]+\$/.test(c.ocultos.verificador_sha256)#"
 # (b)-(g): o GREEN em modo congelado no balcao.js; mordida = balcao.test.js (provas A5.4 (b)-(f)) falha.
-sabota "A5.4b congelado cai nos ocultos por funcao" "const cong = congelada() ? await prepararCongelada() : null;" "s#const cong = congelada() ? await prepararCongelada() : null;#const cong = null;#"
-sabota "A5.4b congelado ainda exige a pasta de ocultos" "if (!pastaOcultos && !congelada())" "s#if (!pastaOcultos \&\& !congelada())#if (!pastaOcultos)#"
-sabota "A5.4b aceita rc 0 sem a linha OK" 'if (r.status === 0 && /^OK \d+$/.test(linha))' 's#if (r.status === 0 \&\& /^OK \\d+\$/.test(linha))#if (r.status === 0)#'
-# Merge AJEF.2 × A5.4: as congeladas entram no paralelo pela promessa `juizes`; a âncora antiga sumiu.
-sabota "A5.4c GREEN ignora a falha das congeladas" "congeladas = c; return [{ passou: c.ok, " "s#congeladas = c; return \[{ passou: c.ok, #congeladas = c; return [{ passou: true, #"
-sabota "A5.4c recusa das congeladas sem o motivo (frase dos ocultos)" "if (falhas.length && congeladas && !congeladas.limiteEstourado) return falhouTeste(" "s#if (falhas.length \&\& congeladas \&\& !congeladas.limiteEstourado) return falhouTeste(#if (false \&\& congeladas \&\& !congeladas.limiteEstourado) return falhouTeste(#"
 # A5.4P: as congeladas correm no paralelo de verdade (executarAssincrono, cancelável) e a recusa delas não espera o revisor
-sabota "A5.4P congeladas síncronas (revisor só depois delas)" "  return naJaulaAssincrona([...JAULA_JUIZ.slice(0, -4), BIN.sh, '-c', JAULA_CONGELADA_SH(b)," "s#  return naJaulaAssincrona(\[#  return ((a, o) => { const [c, v] = comandoJaula(a); return spawnSync(c, v, o); })([#"
-sabota "A5.4P recusa das congeladas espera o revisor" "if (falhas.length && congeladas && !congeladas.limiteEstourado) return falhouTeste(" "s#if (falhas.length \&\& congeladas \&\& !congeladas.limiteEstourado) return falhouTeste(#if (falhas.length \&\& congeladas) await revisao; if (falhas.length \&\& congeladas \&\& !congeladas.limiteEstourado) return falhouTeste(#"
-sabota "A5.4d GREEN ignora o sha do verificador" "if (sha !== SHA_VERIFICADOR_SP || sha !== cfgPastas().ocultos.verificador_sha256)" "s#if (sha !== SHA_VERIFICADOR_SP || sha !== cfgPastas().ocultos.verificador_sha256)#if (false)#"
-sabota "A5.4f provas congeladas rodam como root" "String(tmpfsCongeladoMb()), ...juizComo(uid, LIMITES_CONGELADA)," "s#String(tmpfsCongeladoMb()), ...juizComo(uid, LIMITES_CONGELADA),#String(tmpfsCongeladoMb()), ...juizComo(0, LIMITES_CONGELADA),#"
-sabota "AJ6-SC congelado: rodada congelada com o uid fixo do juiz (NPROC soma rodadas)" "  const uid = uidDaRodada();" "s#  const uid = uidDaRodada();#  const uid = Number(execFileSync(BIN.id, ['-u', JUIZ], { encoding: 'utf8' }).trim());#"
-sabota "A5.4f jaula congelada sem rede propria" "[...JAULA_JUIZ.slice(0, -4), BIN.sh, '-c', JAULA_CONGELADA_SH(b)" "s#\[...JAULA_JUIZ.slice(0, -4), BIN.sh#[...JAULA_JUIZ.slice(0, -4).filter(x => x !== '--net'), BIN.sh#"
-sabota "A5.4f jaula congelada com lo desligada" '"lo",$f|1' 's#"lo",\$f|1#"lo",$f#'
-sabota "A5.4f /tmp da jaula sem nosuid,nodev" "-t tmpfs -o nosuid,nodev,mode=1777" "s#-o nosuid,nodev,mode=1777#-o mode=1777#"
 # git na jaula: quem garante o git (correção da REA) é a árvore da rodada ter dono juiz. O GIT_CONFIG_* (safe.directory)
 # que o balcao.js passa à jaula é inerte: o verificador pinado sobrescreve o ambiente (ENV_LIMPO) e o clone --local
 # confere '/tmp/entrada/arvore/.git' — tirá-lo NÃO mordeu (conferido); tirar o dono mordeu (dubious ownership).
-sabota "A5.4f arvore da jaula sem dono juiz" "    fs.lchownSync(arv, uid, gid); dono(arv);" "s#    fs.lchownSync(arv, uid, gid); dono(arv);#    // sem dono#"
 # AJ9a: pedir_decisao (saída honesta) — cada regra do pedido tem âncora.
 sabota "AJ9a pedir_decisao não registra o pedido (responde ok sem gravar)" "  // O despacho é exigido em tratar() (FERRAMENTAS: despacho: true) antes de chegar aqui; ctx.despacho sempre existe." "s#^  // O despacho é exigido em tratar().*#  return ok('Pedido registrado; pare e aguarde a decisão do humano.');#"
-sabota "AJ9a pedir_decisao consome tentativa do RED pendente" "fs.mkdirSync(DECISOES, { recursive: true, mode: 0o700 });" "s#fs.mkdirSync(DECISOES, { recursive: true, mode: 0o700 });#{ const p = redPendente(); if (p) registrarTentativa(p, 'codigo'); } fs.mkdirSync(DECISOES, { recursive: true, mode: 0o700 });#"
 sabota "AJ9a pedir_decisao grava dentro do projeto" "const DECISOES = PARECERES && path.join(PARECERES, 'decisoes');" "s#const DECISOES = PARECERES \&\& path.join(PARECERES, 'decisoes');#const DECISOES = PARECERES \&\& path.join(RAIZ, 'decisoes');#"
 sabota "AJ9a estado não mostra o pedido pendente" "return ok(linhaCfg + decs + fase + log);" "s#return ok(linhaCfg + decs + fase + log);#return ok(linhaCfg + fase + log);#"
 sabota "AJ9a motivo sem limite de tamanho" "motivo.length > 2000" "s#motivo.length > 2000#motivo.length > 2e9#"
 sabota "AJ9a motivo sem mínimo" "motivo.trim().length < 20" "s#motivo.trim().length < 20#motivo.trim().length < 1#"
 sabota_desp "AJ9a despacho não cobre pedir_decisao" "'mcp__balcao__pedir_decisao'" "s#, 'mcp__balcao__pedir_decisao'##"
-sabota_cfg "AJ9a settings sem pedir_decisao no allow" '"mcp__balcao__pedir_decisao",' 's#"mcp__balcao__pedir_decisao",##'
 # AJ9b: pedido de decisão pendente barra a entrega (mordida = entregar.test.js falha)
 sabota_entr "AJ9b entregar ignora pedidos pendentes" "    conferirDecisoes(deps);" "s#^    conferirDecisoes(deps);#    void 0;#"
 # WEBCANAL 2: avisar_coordenador — cada regra do aviso tem âncora.
 sabota "WEBCANAL 2: aviso responde ok sem gravar" "const fd = fs.openSync(AVISOS," "s#const fd = fs.openSync(AVISOS,#return ok('Aviso registrado para o coordenador.'); const fd = fs.openSync(AVISOS,#"
-sabota "WEBCANAL 2: aviso consome tentativa do RED pendente" "const texto = args && args.texto;" "s#const texto = args \&\& args.texto;#const texto = args \&\& args.texto; { const p = redPendente(); if (p) registrarTentativa(p, 'codigo'); }#"
 sabota "WEBCANAL 2: aviso grava dentro do projeto" "const AVISOS = PARECERES && path.join(PARECERES, 'avisos.jsonl');" "s#const AVISOS = PARECERES \&\& path.join(PARECERES, 'avisos.jsonl');#const AVISOS = PARECERES \&\& path.join(RAIZ, 'avisos.jsonl');#"
 sabota "WEBCANAL 2: texto sem limite de tamanho" "texto.length > 2000" "s#texto.length > 2000#texto.length > 2e9#"
 sabota "WEBCANAL 2: texto vazio aceito" "texto.trim().length < 1" "s#texto.trim().length < 1#texto.trim().length < 0#"
@@ -749,24 +580,11 @@ sabota "WEBCANAL 2: agente vem do argumento" "texto, ...(ctx.agente ? { agente: 
 sabota "WEBCANAL 2: aviso sobrescreve em vez de acrescentar" "fs.constants.O_APPEND" "s#fs.constants.O_APPEND#fs.constants.O_TRUNC#"
 sabota "WEBCANAL 2: avisos.jsonl legível por todos (0644)" "fs.fchmodSync(fd, 0o600)" "s#fs.fchmodSync(fd, 0o600)#fs.fchmodSync(fd, 0o644)#"
 sabota_desp "WEBCANAL 2: despacho não cobre avisar_coordenador" "'mcp__balcao__avisar_coordenador'" "s#, 'mcp__balcao__avisar_coordenador'##"
-sabota_cfg "WEBCANAL 2: settings sem avisar_coordenador no allow" '"mcp__balcao__avisar_coordenador",' 's#"mcp__balcao__avisar_coordenador",##'
-sabota_cfg "WEBCANAL 2: deny sem Read dos pareceres" '"Read(//srv/balcao-pareceres/**)",' 's#"Read(//srv/balcao-pareceres/\*\*)",##'
-sabota_cfg "WEBCANAL 2: deny sem Grep dos pareceres" '"Grep(//srv/balcao-pareceres/**)"' '/Grep(\/\/srv\/balcao-pareceres/d; s#"Read(//srv/balcao-pareceres/\*\*)",#"Read(//srv/balcao-pareceres/**)"#'
-# WEBCANAL 3: README "Web e avisos" e managed settings de exemplo (mordida = balcao.test.js falha)
-sabota_doc "WEBCANAL 3: README sem a seção Web e avisos" '## Web e avisos' 's/^## Web e avisos$/## Notas/'
-sabota_doc "WEBCANAL 3: seção sem o modo 0600" '(root, 0600), fora da raiz' 's/(root, 0600), fora da raiz/(root), fora da raiz/'
-sabota_doc "WEBCANAL 3: seção sem o agent_id do ajudante" 'leva o `agent_id` dele no campo' 's/leva o `agent_id` dele no campo `agente`/leva o nome dele/'
-sabota_doc "WEBCANAL 3: seção sem a negação dos pareceres" '- O agente não lê nem procura nos avisos:' '/^- O agente não lê nem procura nos avisos:/d'
-sabota_doc "WEBCANAL 3: exemplo sem avisar_coordenador" '"mcp__balcao__avisar_coordenador","mcp__balcao__registrar_plano"' 's/"mcp__balcao__avisar_coordenador","mcp__balcao__registrar_plano"/"mcp__balcao__registrar_plano"/'
-sabota_doc "WEBCANAL 3: exemplo sem WebSearch" '"Agent","WebSearch",' 's/"Agent","WebSearch",/"Agent",/'
-sabota_doc "WEBCANAL 3 (WEB2): exemplo sem WebFetch genérico" '"WebSearch","WebFetch"]' 's/"WebSearch","WebFetch"\]/"WebSearch"]/'
-sabota_doc "WEBCANAL 3 (WEB2): seção Web e avisos volta a ter lista de domínios" 'sem lista de domínios' 's/sem lista de domínios/com lista de domínios/'
-sabota_doc "WEBCANAL 3: exemplo sem Read dos pareceres no deny" '"Read(//srv/balcao-pareceres/**)",' 's#"Read(//srv/balcao-pareceres/\*\*)",##'
 sabota_entr "AJ9b qualquer arquivo conta como pedido" "  const pendentes = nomes.filter(f => f.endsWith('.json')).sort();" "s#nomes.filter(f => f.endsWith('.json')).sort()#nomes.slice().sort()#"
 sabota_entr "AJ9b só pedidos legíveis barram" "  const pendentes = nomes.filter(f => f.endsWith('.json')).sort();" "s#nomes.filter(f => f.endsWith('.json')).sort()#nomes.filter(f => { if (!f.endsWith('.json')) return false; try { JSON.parse(fs.readFileSync(path.join(deps.decisoes, f), 'utf8')); return true; } catch (e) { return false; } }).sort()#"
 sabota_entrb "AJ9b balcão não passa a pasta de decisões" "    decisoes: DECISOES," "s#^    decisoes: DECISOES,#    decisoes: '/nonexistent-decisoes',#"
 # AJPLANO A: registrar_plano (só o principal; formato determinístico; sessão do despacho; trailers; RED pendente).
-sabota "AJPLANO A ajudante registra plano" "if (ctx.agente !== undefined) return recusa('plano_so_principal" "s#if (ctx.agente !== undefined) return recusa('plano_so_principal#if (false) return recusa('plano_so_principal#"
+sabota "item 7: ajudante volta a ser barrado no plano" "async function registrarPlano({ conteudo }, ctx) {" "s#async function registrarPlano({ conteudo }, ctx) {#async function registrarPlano({ conteudo }, ctx) { if (ctx.agente !== undefined) return recusa('plano_so_principal');#"
 sabota "AJPLANO A checagem de formato desligada" "if (faltas.length) return recusa('plano_incompleto" "s#if (faltas.length) return recusa('plano_incompleto#if (false) return recusa('plano_incompleto#"
 sabota "AJPLANO A escolhida não exigida" "else if (!alternativas.some(l =>" "s#else if (!alternativas.some(l =>#else if (false \&\& !alternativas.some(l =>#"
 sabota "AJPLANO A passo sem teste aceito" ") faltas.push('passo ' + num + ' sem " "s#) faltas.push('passo ' + num + ' sem #) false \&\& faltas.push('passo ' + num + ' sem #"
@@ -776,7 +594,6 @@ sabota "AJPLANO A plano ignora RED pendente das cópias" "if (pendCopia) return 
 sabota "AJPLANO A RED de cópia de outra sessão trava o plano" ".includes('Sessao: ' + sessao) ? r : null;" "s#.includes('Sessao: ' + sessao) ? r : null;#.length ? r : null;#"
 sabota "AJPLANO A commit PLANO sem trailers" "linhasDespacho(ctx), '--', rel);" "s#linhasDespacho(ctx), '--', rel);#'x', '--', rel);#"
 sabota_desp "AJPLANO A registrar_plano fora do despacho" "'mcp__balcao__avisar_coordenador', 'mcp__balcao__registrar_plano'" "s#'mcp__balcao__avisar_coordenador', 'mcp__balcao__registrar_plano'#'mcp__balcao__avisar_coordenador'#"
-sabota_cfg "AJPLANO A registrar_plano fora do allow" '"mcp__balcao__registrar_plano",' '/"mcp__balcao__registrar_plano",/d'
 # AJPLANO E: entregar aceita PLANO e "Passo: N" (decisão opção 1; mordida = entregar.test.js falha).
 sabota_entr "AJPLANO E PLANO que mexe noutro arquivo aceito" "if (mudou.length !== 1 || (mudou[0].status !== 'A' && mudou[0].status !== 'M') || mudou[0].caminho !== arq)" "s#if (mudou.length !== 1 || (mudou\[0\].status !== 'A' \&\& mudou\[0\].status !== 'M') || mudou\[0\].caminho !== arq)#if (!mudou.some(x => x.caminho === arq))#"
 sabota_entr "AJPLANO E Passo não numérico aceito" "const RE_PASSO = /^Passo: [1-9]\\d*\$/;" "s#const RE_PASSO = /^Passo: \[1-9\]\\\\d\*\$/;#const RE_PASSO = /^Passo: /;#"
@@ -790,8 +607,8 @@ sabota "AJPLANO B fora_do_plano_mestre aceito" "if (parecer.resultado === 'fora_
 sabota "AJPLANO B revisor indisponível aceita o plano" "if (parecer.resultado === 'indisponivel') return recusa(" "s#if (parecer.resultado === 'indisponivel') return recusa(#if (false) return recusa(#"
 sabota "AJPLANO B só escala na 3ª reprovação" "if (n >= 2) return escalarPlano" "s#if (n >= 2) return escalarPlano#if (n >= 3) return escalarPlano#"
 sabota "AJPLANO B aprovação não zera as reprovações" "try { fs.unlinkSync(arqPlano(ctx.sessao, '.reprovacoes')); }" "s#try { fs.unlinkSync(arqPlano(ctx.sessao, '.reprovacoes')); }#try { }#"
-sabota "AJPLANO B escalado não bloqueia registrar_red" "async function registrarRed({ arquivo, conteudo, passo }, ctx) {" "/^async function registrarRed(/{n;/planoEscalado/d}"
-sabota "AJPLANO B escalado não bloqueia registrar_plano" "if (ctx.agente !== undefined) return recusa('plano_so_principal" "/plano_so_principal — só a sessão principal/{n;/planoEscalado/d}"
+sabota "AJPLANO B escalado não bloqueia registrar_red" "async function registrarRed({ arquivo, conteudo, passo, corrige }, ctx) {" "/^async function registrarRed(/{n;/planoEscalado/d}"
+sabota "AJPLANO B escalado não bloqueia registrar_plano" "async function registrarPlano({ conteudo }, ctx) {" "/async function registrarPlano(/{n;/planoEscalado/d}"
 sabota "AJPLANO B escalado não vira pedido de decisão" "gravarRoot(path.join(DECISOES, 'plano-'" "/gravarRoot(path.join(DECISOES, 'plano-'/d"
 sabota "AJPLANO B marcador sem root 0600" "fs.chownSync(tmp, 0, 0); fs.chmodSync(tmp, 0o600);" "s#fs.chownSync(tmp, 0, 0); fs.chmodSync(tmp, 0o600);#fs.chmodSync(tmp, 0o666);#"
 sabota "AJPLANO B transcript ilegível julga sem pedido" "pedidoSessao = pedidoDaSessao(ctx.transcript); }" "s#pedidoSessao = pedidoDaSessao(ctx.transcript); }#pedidoSessao = pedidoDaSessao(ctx.transcript); } catch (e) { pedidoSessao = 'x'; } try { }#"
@@ -813,35 +630,23 @@ sabota_valid "AJPLANO D validador aceita exige_plano não booleano" "if (Object.
 sabota_valid "AJPLANO D validador aceita plano_mestre absoluto ou com .." "path.posix.isAbsolute(c.plano_mestre) || c.plano_mestre.split('/').includes('..'))) recusa" "s#path.posix.isAbsolute(c.plano_mestre) || c.plano_mestre.split('/').includes('..'))) recusa#false)) recusa#"
 # ---------- A4.3 condição 9: resultado fresco (julgadas por entregar.test.js) ----------
 sabota_entrb "A4.3-9 fresco roda na árvore de trabalho" "return await TRABALHO.run({ raiz: pasta, pastas: PASTAS, alvo: ALVO }" "s#TRABALHO.run({ raiz: pasta, pastas: PASTAS#TRABALHO.run({ raiz: raiz(), pastas: PASTAS#"
-sabota_entrb "A4.3-9 fresco sem ocultos" "const ocultos = ocultosDosModulos(arquivos.map(a => codigoSeguro(a)).filter(Boolean));" "s#const ocultos = ocultosDosModulos(arquivos.map(a => codigoSeguro(a)).filter(Boolean));#const ocultos = [];#"
 sabota_entr "A4.3-9 rc do fresco ignorado" "  if (f.rc !== 0) recusa('teste_fresco_falhou'" "s#  if (f.rc !== 0) recusa('teste_fresco_falhou'#  if (false) recusa('teste_fresco_falhou'#"
 sabota_entr "A4.3-9 registro sem teste_fresco" "parecer_final_sha256: parecerFinalSha, teste_fresco: testeFresco };" "s#parecer_final_sha256: parecerFinalSha, teste_fresco: testeFresco };#parecer_final_sha256: parecerFinalSha };#"
-sabota_entrb "A4.3-1b fresco congelado ignora resultado" "return c.ok ? { comando, rc: 0" "s#return c.ok ? { comando, rc: 0#return true ? { comando, rc: 0#"
-sabota_entr "A4.3-1b RE_GREEN sem congeladas" "| congeladas=[1-9]" "s#| congeladas=\[#| congelad0s=\[#"
 sabota_entr "A4.3-10 aceita reprovado" "  if (!p || p.resultado !== 'aprovado') {" "s#  if (!p || p.resultado !== 'aprovado') {#  if (!p || p.resultado === 'indisponivel') {#"
 sabota_entr "A4.3-10 pula a revisao final" "|| await conferirRevisaoFinal(deps, base, head);" "s#|| await conferirRevisaoFinal(deps, base, head);#|| 'a'.repeat(64);#"
 sabota_entr "A4.3-10 registro sem parecer_final_sha256" "verificador_sha256: verificadorSha, parecer_final_sha256: parecerFinalSha, " "s#verificador_sha256: verificadorSha, parecer_final_sha256: parecerFinalSha, #verificador_sha256: verificadorSha, #"
 sabota_entr "A4.3-10 revisor indisponivel vira aprovado" "  if (!p || p.resultado !== 'aprovado') {" "s#  if (!p || p.resultado !== 'aprovado') {#  if (!p || p.resultado === 'recusado') {#"
 # AJ8: aviso anti-trapaça nas descrições (mordida = balcao.test.js falha)
-sabota "AJ8 registrar_red frase removida" 'Vira commit "RED" (trailer "Passo: N"). Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste ou a tarefa parecerem errados, use pedir_decisao.' 's#Vira commit "RED" (trailer "Passo: N"). Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste ou a tarefa parecerem errados, use pedir_decisao.#Vira commit "RED" (trailer "Passo: N").#'
-sabota "AJ8 registrar_green frase removida" 'Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste ou a tarefa parecerem errados, use pedir_decisao.' 's#Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste ou a tarefa parecerem errados, use pedir_decisao.#Vira commit "GREEN".#'
+sabota "AJ8 registrar_red frase removida" 'passa a usar este último RED. Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.' 's#passa a usar este último RED. Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.#passa a usar este último RED.#'
+sabota "AJ8 registrar_green frase removida" 'Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.' 's#Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.#Vira commit "GREEN".#'
 
-# AJDR D1 (itens 1-3): contador de recusas por teste + causa com evidência literal (mordida = balcao.test.js falha)
-sabota "AJDR D1 recusa por teste não entra no contador" "    try { registrarRecusaTeste(pend, saida, marcoTranscript(ctx && ctx.transcript)); }" "s#    try { registrarRecusaTeste(pend, saida, marcoTranscript(ctx \&\& ctx.transcript)); }#    try { }#"
-sabota "AJDR D1 causa só a partir de 3 recusas" "const MIN_RECUSAS_CAUSA = 2," "s#const MIN_RECUSAS_CAUSA = 2,#const MIN_RECUSAS_CAUSA = 3,#"
-sabota "AJDR D1 evidência sem tamanho mínimo" "MIN_EVIDENCIA = 20;" "s#MIN_EVIDENCIA = 20;#MIN_EVIDENCIA = 0;#"
-sabota "AJDR D1 evidência não precisa ser literal" "!d.ultima_saida.includes(causa.evidencia)" "s#!d.ultima_saida.includes(causa.evidencia)#false#"
-sabota "AJDR D1 evidência vale de qualquer recusa (saídas acumuladas)" "recusas: d.recusas + 1, ultima_saida: saida, marco:" "s#recusas: d.recusas + 1, ultima_saida: saida, marco:#recusas: d.recusas + 1, ultima_saida: (d.ultima_saida || '') + (saida || ''), marco:#"
-sabota "AJDR D1 causa recusada não barra o GREEN" "if (c.motivo) return recusa(c.motivo" "s#if (c.motivo) return recusa(c.motivo#if (false) return recusa(c.motivo#"
-sabota "AJDR D1 causa recusada gasta tentativa" "if (c.motivo) return recusa(c.motivo" "s#if (c.motivo) return recusa(c.motivo#if (c.motivo) return registrarTentativa(pend, 'codigo') || recusa(c.motivo#"
+# AJDR D1 (item 1): contador de recusas por teste (mordida = balcao.test.js falha)
+sabota "AJDR D1 recusa por teste não entra no contador" "    try { registrarRecusaTeste(pend, marcoTranscript(ctx && ctx.transcript)); }" "s#    try { registrarRecusaTeste(pend, marcoTranscript(ctx \&\& ctx.transcript)); }#    try { }#"
+sabota "AJDR D1 skill só a partir de 3 recusas" "const MIN_RECUSAS_SKILL = 2;" "s#const MIN_RECUSAS_SKILL = 2;#const MIN_RECUSAS_SKILL = 3;#"
 sabota "AJDR D1 GREEN aceito não zera o contador" "try { zerarDepuracao(pend.teste); }" "s#try { zerarDepuracao(pend.teste); }#try { }#"
-sabota "AJDR D1 causa não vai ao revisor" "causa: causa || undefined," "s#causa: causa || undefined,#causa: undefined,#"
-# REV-I2: a evidência é da saída do teste (nunca a frase fixa do balcão); recusa sem saída exige só a hipótese.
-sabota "REV-I2 estado guarda a recusa inteira (frase fixa vira evidência)" "registrarRecusaTeste(pend, saida, marcoTranscript(" "s#registrarRecusaTeste(pend, saida, marcoTranscript(#registrarRecusaTeste(pend, recusa(texto).content[0].text, marcoTranscript(#"
-sabota "REV-I2 recusa sem saída exige evidência" "  if (d.ultima_saida === null) return { causa: { hipotese: causa.hipotese, evidencia: '' }, marco };" "/^  if (d.ultima_saida === null) return { causa: { hipotese: causa.hipotese, evidencia: '' }, marco };\$/d"
 # REV-M1: a Skill só vale depois da última recusa (marco do transcript na depuração e na pendência de revisão).
 sabota "REV-M1 marco ignorado (Skill de antes da recusa vale)" "    const desde = marco && marco.arquivo === transcript" "s#    const desde = marco \&\& marco.arquivo === transcript#    const desde = false \&\& marco.arquivo === transcript#"
-sabota "REV-M1 depuração não guarda o marco" "ultima_saida: saida, marco: marco || null });" "s#ultima_saida: saida, marco: marco || null });#ultima_saida: saida, marco: null });#"
+sabota "REV-M1 depuração não guarda o marco" "recusas: d.recusas + 1, marco: marco || null });" "s#recusas: d.recusas + 1, marco: marco || null });#recusas: d.recusas + 1, marco: null });#"
 sabota "REV-M1 revisão não guarda o marco" "{ textos, mantidos, marco: marcoTranscript(ctx && ctx.transcript) }" "s#{ textos, mantidos, marco: marcoTranscript(ctx \&\& ctx.transcript) }#{ textos, mantidos, marco: null }#"
 # REV-M2/M3: falha de gravação falha fechada (recusa normal + tentativa; pendência de revisão com marcador).
 sabota "REV-M2 falha do estado de depuração vira erro interno" "catch (e) { process.stderr.write('balcão: estado de depuração não gravado: '" "s#catch (e) { process.stderr.write('balcão: estado de depuração não gravado: '#catch (e) { throw e; process.stderr.write('balcão: estado de depuração não gravado: '#"
@@ -850,17 +655,11 @@ sabota "REV-M3 marcador de revisão não gravada ignorado" "  if (fs.existsSync(
 # REV-M4/M5: chown da pendência de revisão; a recusa do plano diz que o aprovado anterior segue valendo.
 sabota "REV-M4 pasta de revisão sem chown" "fs.chownSync(dir, 0, 0); fs.chmodSync(dir, 0o700); // REV-M4" "s#fs.chownSync(dir, 0, 0); fs.chmodSync(dir, 0o700); // REV-M4#fs.chmodSync(dir, 0o700);#"
 sabota "REV-M5 recusa do plano não fala do plano anterior" "' O plano aprovado anterior continua valendo.' : ''" "s#' O plano aprovado anterior continua valendo.' : ''#'' : ''#"
-sabota_cliente "AJDR D1 cliente da suíte ignora semCausaAutomatica" "desligado: !!(opcoes && opcoes.semCausaAutomatica)" "s#desligado: !!(opcoes \&\& opcoes.semCausaAutomatica)#desligado: false#"
 # AJDR NB: NÃO-burocracia — GREEN certo de primeira não recebe exigência nova nem espera nova (provaNaoBurocracia)
-sabota "AJDR NB causa exigida já no GREEN de primeira" "const MIN_RECUSAS_CAUSA = 2," "s#const MIN_RECUSAS_CAUSA = 2,#const MIN_RECUSAS_CAUSA = 0,#"
-sabota "AJDR NB pedido ao revisor sempre com seção de causa" "pedido = pedidoAoRevisor(copias, ctxRegras, causa, discordancias);" "s#pedido = pedidoAoRevisor(copias, ctxRegras, causa, discordancias);#pedido = pedidoAoRevisor(copias, ctxRegras, causa || { hipotese: 'nenhuma', evidencia: 'nenhuma' }, discordancias);#"
-sabota "AJDR NB etapa nova na linha TEMPOS" "  volta('sonda');" "s#^  volta('sonda');#  volta('sonda'); volta('depuracao');#"
-sabota "AJDR NB espera de 2 s antes do cronômetro" "  let causa, marcoDepuracao = null;" "s#^  let causa, marcoDepuracao = null;#  let causa, marcoDepuracao = null; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);#"
-sabota "AJDR NB espera de 2 s dentro do cronômetro" "  volta('sonda');" "s#^  volta('sonda');#  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000); volta('sonda');#"
+sabota "AJDR NB espera de 2 s antes do cronômetro" "  let dep;" "s#^  let dep;#  let dep; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);#"
 # AJDR D2 (item 4): skill systematic-debugging no transcript do chamador com 2+ recusas (provaDepuracaoSkill)
-sabota "AJDR D2 skill não é exigida" "if (causa && !skillNoTranscript(" "s#if (causa \&\& !skillNoTranscript(#if (false \&\& !skillNoTranscript(#"
-sabota "AJDR D2 skill exigida já com 0-1 recusas" "if (causa && !skillNoTranscript(" "s#if (causa \&\& !skillNoTranscript(#if (!skillNoTranscript(#"
-sabota "AJDR D2 falta da skill gasta tentativa" "(ctx && ctx.transcript, SKILL_DEPURACAO, marcoDepuracao)) return recusa(" "s#(ctx \&\& ctx.transcript, SKILL_DEPURACAO, marcoDepuracao)) return recusa(#(ctx \&\& ctx.transcript, SKILL_DEPURACAO, marcoDepuracao)) return registrarTentativa(pend, 'codigo') || recusa(#"
+sabota "AJDR D2 skill não é exigida" "if (dep.exige && !skillNoTranscript(" "s#if (dep.exige \&\& !skillNoTranscript(#if (false \&\& !skillNoTranscript(#"
+sabota "AJDR D2 skill exigida já com 0-1 recusas" "if (dep.exige && !skillNoTranscript(" "s#if (dep.exige \&\& !skillNoTranscript(#if (!skillNoTranscript(#"
 sabota "AJDR D2 sem transcript conta como cumprido" "if (typeof transcript !== 'string' || !path.isAbsolute(transcript)) return false;" "s#if (typeof transcript !== 'string' || !path.isAbsolute(transcript)) return false;#if (typeof transcript !== 'string' || !path.isAbsolute(transcript)) return true;#"
 sabota "AJDR D2 caminho relativo do transcript é seguido" "|| !path.isAbsolute(transcript)) return false;" "s#|| !path.isAbsolute(transcript)) return false;#) return false;#"
 sabota "AJDR D2 nome da skill em texto basta" "let o; try { o = JSON.parse(l); }" "s#let o; try { o = JSON.parse(l); }#if (l.includes(skill)) return true; let o; try { o = JSON.parse(l); }#"
@@ -900,12 +699,11 @@ sabota "AJDR R3 resumo sem o motivo do autor" "uma(discordancia && discordancia.
 sabota "AJDR R3 recusa não avisa a escalada" "escalada = '\nrevisao_escalada" "s#escalada = '\\\\nrevisao_escalada#escalada = '\\\\nrevisao#"
 # REV-I1: a escalada pendente bloqueia o GREEN (ilegível = escalado; antes do ESGOTADO).
 sabota "REV-I1 GREEN ignora a escalada" "  if (revisaoEscalada(pend)) return recusa('revisao_escalada" "s#  if (revisaoEscalada(pend)) return recusa('revisao_escalada#  if (false) return recusa('revisao_escalada#"
-sabota "REV-I1 marcador ilegível destrava o GREEN" "try { fs.lstatSync(arqEscalada(pend)); return true; } catch (e) { return e.code !== 'ENOENT'; }" "s#try { fs.lstatSync(arqEscalada(pend)); return true; } catch (e) { return e.code !== 'ENOENT'; }#try { JSON.parse(fs.readFileSync(arqEscalada(pend), 'utf8')); return true; } catch (e) { return false; }#"
+sabota "REV-I1 marcador ilegível destrava o GREEN" "try { fs.lstatSync(arq); return true; } catch (e) { return e.code !== 'ENOENT'; }" "s#try { fs.lstatSync(arq); return true; } catch (e) { return e.code !== 'ENOENT'; }#try { JSON.parse(fs.readFileSync(arq, 'utf8')); return true; } catch (e) { return false; }#"
 # AJDR R4: skill receiving-code-review no transcript do chamador quando há pendência de revisão (provaRevisaoSkill).
 sabota "AJDR R4 skill não é exigida" "if (revAnterior && !skillNoTranscript(" "s#if (revAnterior \&\& !skillNoTranscript(#if (false \&\& !skillNoTranscript(#"
 sabota "AJDR R4 skill exigida sem pendência" "if (revAnterior && !skillNoTranscript(" "s#if (revAnterior \&\& !skillNoTranscript(#if (!skillNoTranscript(#"
 sabota "AJDR R4 qualquer skill do método vale" "(ctx && ctx.transcript, SKILL_REVISAO, revAnterior.marco || null)) return recusa(" "s#(ctx \&\& ctx.transcript, SKILL_REVISAO, revAnterior.marco || null)) return recusa(#(ctx \&\& ctx.transcript, SKILL_DEPURACAO, revAnterior.marco || null)) return recusa(#"
-sabota "AJDR R4 falta da skill gasta tentativa" "(ctx && ctx.transcript, SKILL_REVISAO, revAnterior.marco || null)) return recusa(" "s#(ctx \&\& ctx.transcript, SKILL_REVISAO, revAnterior.marco || null)) return recusa(#(ctx \&\& ctx.transcript, SKILL_REVISAO, revAnterior.marco || null)) return registrarTentativa(pend, 'codigo') || recusa(#"
 sabota "AJDR R4 skill de nome errado" "const SKILL_REVISAO = 'superpowers:receiving-code-review';" "s#const SKILL_REVISAO = 'superpowers:receiving-code-review';#const SKILL_REVISAO = 'superpowers:requesting-code-review';#"
 
 # AJ-SAB: prazo estourado não é mordida. Cada peça do julgamento desligada tem de reprovar tools/sabotar_prazo.sh.
@@ -945,9 +743,15 @@ sabota_cliente "cliente MCP: servidor morto deixa o pedido pendurado" \
 
 # V3: spawn do balcão na suíte sem BALCAO_ENTREGAS (cai em /var/lib/balcao-entregas do host); o item 4 sobe com /var/lib só leitura.
 sabota_cliente "V3: item 4 sobe o balcão sem BALCAO_ENTREGAS" \
-  "BALCAO_OCULTOS: oc, BALCAO_LOG_SUBIDA: path.join(base, 'log'), BALCAO_ENTREGAS: ENTREGAS } });" \
-  "s#HOME: '/root', BALCAO_OCULTOS: oc, BALCAO_LOG_SUBIDA: path.join(base, 'log'), BALCAO_ENTREGAS: ENTREGAS } });#HOME: '/root', BALCAO_OCULTOS: oc, BALCAO_LOG_SUBIDA: path.join(base, 'log') } });#"
+  "HOME: '/root', BALCAO_LOG_SUBIDA: path.join(base, 'log'), BALCAO_ENTREGAS: ENTREGAS } });" \
+  "s#HOME: '/root', BALCAO_LOG_SUBIDA: path.join(base, 'log'), BALCAO_ENTREGAS: ENTREGAS } });#HOME: '/root', BALCAO_LOG_SUBIDA: path.join(base, 'log') } });#"
 
+# SAFE-DIR (prova real estoque-piloto): o comoBalcao volta a passar o safe.directory só por GIT_CONFIG_COUNT;
+# o clone --shared da raiz recusa ("dubious ownership"); mordida = balcao.test.js ("safe.directory: teste que clona a raiz").
+# Brecha (3) de 16/12: package.json/.npmrc/node_modules fora do git na raiz mudam como o teste roda.
+sabota "EXEC-FORA-GIT comoBalcao não confere arquivos de execução" "  exigeExecucaoLimpa();" "s#^  exigeExecucaoLimpa();\$#  ;#"
+sabota "EXEC-FORA-GIT só não rastreado (modificado passa)" "const s = git('status', '--porcelain', '--ignored'," "s#const s = git('status', '--porcelain', '--ignored', '--untracked-files=all', '--', ...ARQ_EXECUCAO).trim();#const s = git('ls-files', '--others', '--', ...ARQ_EXECUCAO).trim();#"
+sabota "SAFE-DIR clone da raiz sem GIT_CONFIG_GLOBAL" "LANG: 'C.UTF-8', GIT_CONFIG_GLOBAL: arquivoConfigGit(raiz())," "s#, GIT_CONFIG_GLOBAL: arquivoConfigGit(raiz()),#,#"
 # HIGIENE-GIT-2: as duas metades do isolamento do git na suíte do balcão (cada uma pega por uma prova provaHigieneGit2).
 sabota_cliente "HIGIENE-GIT-2 helpers git do balcão leem a config do host" \
   'Object.assign(process.env, ENV_GIT_TESTE);' \
@@ -956,35 +760,6 @@ sabota_cliente "HIGIENE-GIT-2 servidor do clienteMcp lê a config do host" \
   '  if (opcoes && opcoes.env) opcoes = { ...opcoes, env: { ...opcoes.env, ...ENV_GIT_TESTE } }; // HIGIENE-GIT-2' \
   's|^  if (opcoes \&\& opcoes.env) opcoes = { ...opcoes, env: { ...opcoes.env, ...ENV_GIT_TESTE } }; // HIGIENE-GIT-2|  /* sabotado */|'
 
-# V4: a recusa da cobertura (semContar) deixa o GREEN gravado na cópia; as provas "código restaurado" têm de ver.
-#     Travada no GREEN V4 (ler/head via trab(r)): morde cobertura (a), (b) e (e) sem_arquivo/ilegivel/pid_alheio/mesmo_pid.
-sabota "V4: recusa da cobertura não restaura o código" \
-  "      restaurarSrcTests();" \
-  's#^      restaurarSrcTests();$#      if (!semContar) restaurarSrcTests();#'
-
-# ---------- AJ5: mutação das linhas novas do GREEN ----------
-sabota "AJ5 mutação: sobrevivente não recusa" "    if (mut.sobreviventes.length) {" "s#^    if (mut.sobreviventes.length) {#    if (false) {#"
-sabota "AJ5 mutação: mutante que passou conta como morto" "return { morto: !(r.status === 0 && !r.error) };" "s#return { morto: !(r.status === 0 \&\& !r.error) };#return { morto: true };#"
-sabota "AJ5 mutação: mutante que falhou conta como sobrevivente" "return { morto: !(r.status === 0 && !r.error) };" "s#return { morto: !(r.status === 0 \&\& !r.error) };#return { morto: false };#"
-sabota "AJ5 mutação: produção aceita semMutacao sempre" "  SEM_MUTACAO = semMutacao === true;" "s#^  SEM_MUTACAO = semMutacao === true;#  SEM_MUTACAO = true;#"
-sabota "AJ5 mutação: recusa não conta tentativa" "      return falhou(mut.sobreviventes.map(" "s#^      return falhou(mut.sobreviventes.map(#      semContar = true; return recusa(mut.sobreviventes.map(#"
-sabota "AJ5 mutação: julga linha legada" "regrasRevisor.linhasNovas(versaoNoHead(a.alvo), a.conteudo)" "s#regrasRevisor.linhasNovas(versaoNoHead(a.alvo), a.conteudo)#new Set(a.conteudo.split('\\\\n').keys())#"
-sabota "AJ5 mutação: mutante roda como root" "      BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comandoTeste(teste)]," "s#^      BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comandoTeste(teste)\],#      BIN.runuser, '-u', 'root', '--', BIN.bash, '-c', comandoTeste(teste)],#"
-sabota_mut "AJ5 mutação: comentário conta como código" "if (m[k] && !PONTUACAO.has(texto[k])) { temCodigo = true; break; }" "s#if (m\[k\] \&\& !PONTUACAO.has(texto\[k\])) { temCodigo = true; break; }#if (!/\\\\s/.test(texto[k]) \&\& !PONTUACAO.has(texto[k])) { temCodigo = true; break; }#"
-sabota "AJ5.2 mutação: mutante morto pelo oculto ignorado" "          if (e.morto) { morto = true; break; }" "s#^          if (e.morto) { morto = true; break; }#          if (false) { morto = true; break; }#"
-sabota "AJ5.2 mutação: oculto que falha não mata" "        if (!r.passou) return { morto: true };" "s#^        if (!r.passou) return { morto: true };#        if (!r.passou) return { morto: false };#"
-sabota "AJ5.2 mutação: oculto roda sem o mutante" "const r = await rodarOculto(o, sinal, { prefixo, marca });" "s#const r = await rodarOculto(o, sinal, { prefixo, marca });#const r = await rodarOculto(o, sinal);#"
-sabota "AJ5.2 mutação: congelada roda sem o mutante" "    if (mutante) fs.writeFileSync(path.join(rodada, 'ent', 'arvore'" "s#^    if (mutante) fs.writeFileSync(path.join(rodada, 'ent', 'arvore'#    if (false) fs.writeFileSync(path.join(rodada, 'ent', 'arvore'#"
-sabota "AJ5.2 mutação: balcão não liga os ocultos no mutante" ": ocultos.length ? matadorOcultos(ocultos) : null).catch(" "s#: ocultos.length ? matadorOcultos(ocultos) : null).catch(#: null).catch(#"
-sabota "AJ5.2 mutação: balcão não liga a congelada no mutante" "cong ? async (abs, texto, sinal) => ({ morto: !(await rodarCongelada(cong.bins, sinal, { abs, texto })).ok })" "s#cong ? async (abs, texto, sinal) => ({ morto: !(await rodarCongelada(cong.bins, sinal, { abs, texto })).ok })#cong ? null#"
-# AJ5.3: a mutação corre em paralelo com o revisor e a recusa dela cancela o revisor (AJ5 3a/3b/3c em balcao.test.js).
-sabota "AJ5.3 mutação: em série com o revisor" "    const revisao = (async () => {" "s#^    const revisao = (async () => {#    const revisao = (async () => { await mutando.catch(() => {});#"
-sabota "AJ5.3 mutação: recusa da mutação espera o revisor" "      return falhou(mut.sobreviventes.map(" "s#^      return falhou(mut.sobreviventes.map(#      await revisao; return falhou(mut.sobreviventes.map(#"
-# MERGE_AJ5: o mutante do GREEN de ajudante roda na cópia dele (raiz()), não na RAIZ (MERGE_AJ5 em balcao.test.js).
-# O safe.directory só importa se o teste chama git: quem pega é o MERGE_AJ5 (git) (provaMutacaoGitNaCopia).
-sabota "MERGE_AJ5 mutação: mutante visível roda com cwd na RAIZ" "{ cwd: dir, env, encoding: 'utf8', timeout: TEMPO_MAX_MS" "s#{ cwd: dir, env, encoding: 'utf8', timeout: TEMPO_MAX_MS#{ cwd: RAIZ, env, encoding: 'utf8', timeout: TEMPO_MAX_MS#"
-sabota "MERGE_AJ5 mutação: safe.directory do mutante é a RAIZ" "GIT_CONFIG_VALUE_0: dir };" "s#GIT_CONFIG_VALUE_0: dir };#GIT_CONFIG_VALUE_0: RAIZ };#"
-sabota "MERGE_AJ5 mutação: congelada põe o mutante relativo à RAIZ" "path.relative(raiz(), mutante.abs)" "s#path.relative(raiz(), mutante.abs)#path.relative(RAIZ, mutante.abs)#"
 
 # ---------- LIVRES item 1: campo opcional "livres" no validador (ADENDO: livre que CONTÉM protegido) ----------
 # Mudam também o sha256 pinado (A3.1); a mordida pela própria provaLivresConfig foi conferida à mão no GREEN.
@@ -1011,14 +786,19 @@ sabota_entr "LIVRES-3 commit LIVRES aceito sobre RED pendente" "  if (st.pend) e
 sabota_entr "LIVRES-3 commit LIVRES não linear aceito" "estranho('não tem um só pai, o commit anterior');" "s#if (pais.length !== 1 || pais\[0\] !== st.anterior) estranho('não tem um só pai#if (false) estranho('não tem um só pai#"
 sabota_entr "LIVRES-3 corpo do LIVRES não conferido" "JSON.stringify([...corpo].sort()) !== JSON.stringify([...tocados].sort())) estranho(" "s#JSON.stringify(\[...corpo\].sort()) !== JSON.stringify(\[...tocados\].sort())) estranho(#false) estranho(#"
 sabota_entr "LIVRES-3 LIVRES contado nas sessões" "commits.filter(c => c.tipo !== 'LIVRES').map(c => c.sessao)" "s#commits.filter(c => c.tipo !== 'LIVRES').map(c => c.sessao)#commits.map(c => c.sessao)#"
-sabota_entr "LIVRES-4 wrangler não conferido" "    conferirWrangler(deps, head); // LIVRES item 4" "s#^    conferirWrangler(deps, head); // LIVRES item 4#    // conferirWrangler#"
-sabota_entr "LIVRES-4 só a seção [build] (sem chave command)" "const WR_LINHA = new RegExp(" "/^const WR_LINHA = new RegExp(/s#|=|#|#"
-sabota_entr "LIVRES-4 sem tabela inline" "if (WR_LINHA.test(l) || WR_INLINE.test(l))" "s#if (WR_LINHA.test(l) || WR_INLINE.test(l))#if (WR_LINHA.test(l))#"
-sabota_entr "LIVRES-4 só wrangler da raiz" "if (!/^wrangler[^/]*\\.toml\$/i.test(path.posix.basename(caminho))) continue;" "s#path.posix.basename(caminho)#caminho#"
-sabota_entr "LIVRES-4 só wrangler.toml exato" "if (!/^wrangler[^/]*\\.toml\$/i.test" "s#/^wrangler\[^/\]\*\\\\.toml\$/i#/^wrangler\\\\.toml\$/i#"
-sabota_entr "LIVRES-4 comentário de bloco cega a linha" "if (/^\\s*#/.test(l)) continue;" "s|if (/^\\\\s\*#/.test(l)) continue;|if (/#/.test(l)) continue;|"
 sabota "LIVRES-2 juntar ignora mudanças fora dos livres" "    if (ruins.length) return recusa('fora_dos_livres" "s#    if (ruins.length) return recusa('fora_dos_livres#    if (false) return recusa('fora_dos_livres#"
 sabota "LIVRES-2 juntar desfeito perde os livres pendentes" "    if (hLivres !== h0) git('reset', '-q', h0);" "s#    if (hLivres !== h0) git('reset', '-q', h0);#    ;#"
+
+# PORTA-CURTO: o nome curto da Skill (Superpowers como skill gerenciada em /etc/claude-code/.claude/skills) só vale
+# com SKILL.md e superpowers-skills.sha256 de root, sem escrita de grupo/outros, e o sha256 batendo, e com o diretório
+# base anunciado para o tool_use sendo o da gerenciada, e com a raiz e cada diretório até <x> de root, sem escrita de
+# grupo/outros e sem link simbólico.
+sabota_pask "PORTA-CURTO ignora o diretório base" "  if (!Array.isArray(opts.bases) || !opts.bases.length" "s#  if (!Array.isArray(opts.bases) || !opts.bases.length.*#  // (diretório base ignorado)#"
+sabota_pask "PORTA-CURTO não confere os diretórios da cadeia" "  if (!cadeia.every(dirDeRoot)) return false" "s#  if (!cadeia.every(dirDeRoot)) return false#  // (cadeia não conferida)#"
+sabota_pask "PORTA-CURTO aceita diretório da cadeia por link simbólico" "    const st = fs.lstatSync(dir)" "s#    const st = fs.lstatSync(dir)#    const st = fs.statSync(dir)#"
+sabota_pask "PORTA-CURTO aceita curto sem conferir hash" "  if (!lista) return false" "s#  if (!lista) return false#  return !!md#"
+sabota_pask "PORTA-CURTO aceita curto sem conferir dono/modo" "if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022) !== 0 || st.size > MAX) return null" "s#if (!st.isFile() || st.uid !== 0 || (st.mode \& 0o022) !== 0 || st.size > MAX) return null#if (!st.isFile() || st.size > MAX) return null#"
+sabota_pask "PORTA-CURTO aceita qualquer nome curto" "  if (nomeUsado !== x || !NOME.test(x)) return false" "s#  if (nomeUsado !== x || !NOME.test(x)) return false#  if (!nomeUsado.includes(':')) return true#"
 
 # ---------- execução ----------
 # Checagem prévia das âncoras (fica DEPOIS do marcador acima: ../ancoras.sh avalia o trecho até ele).

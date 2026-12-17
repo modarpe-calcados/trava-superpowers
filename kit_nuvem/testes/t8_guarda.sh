@@ -57,8 +57,8 @@ nega_guardadas() { # → "sim" se todas as GUARDADAS são negadas com a mensagem
 # --- aberta_no_default: Default não tem trava ⇒ sem marcador e sem managed-settings ---
 nova_raiz
 r=$(nega_guardadas); dr=""; for f in $LIVRES; do d=$(decisao "$f"); [ "$d" = permite ] || dr="$dr $f:$d"; done
-ok=não; [ "$r" = sim ] && [ -z "$dr" ] && [ -s "$RAIZ/var/log/balcao/guarda.log" ] && ok=sim
-caso aberta_no_default $ok "guardadas negadas: $r; livres não permitidas:${dr:- nenhuma}; log da guarda: $( [ -s "$RAIZ/var/log/balcao/guarda.log" ] && echo existe || echo ausente)"
+ok=não; [ "$r" = sim ] && [ -z "$dr" ] && [ ! -e "$RAIZ/var/log/balcao/guarda.log" ] && ok=sim
+caso aberta_no_default $ok "guardadas negadas: $r; livres não permitidas:${dr:- nenhuma}; guarda.log (não deve existir): $( [ -e "$RAIZ/var/log/balcao/guarda.log" ] && echo existe || echo ausente)"
 rm -rf "$RAIZ"
 
 # --- marcador_ausente: resume num contêiner recriado sem setup (managed existe, marcador não) ---
@@ -74,7 +74,7 @@ caso marcador_divergente "$r" "$r"
 rm -rf "$RAIZ"
 
 # --- marcador_sem_chave: instalacao.ok sem managed_sha256 ⇒ inválido ---
-nova_raiz; managed; marcador "TEMPOS=12"
+nova_raiz; managed; marcador "projeto=fx"
 r=$(nega_guardadas)
 caso marcador_sem_chave "$r" "$r"
 rm -rf "$RAIZ"
@@ -93,11 +93,11 @@ caso entrada_invalida $ok "$d"
 rm -rf "$RAIZ"
 
 # --- trava_ativa: marcador válido ⇒ a guarda permite (parte local) ---
-nova_raiz; managed; marcador "managed_sha256=$(sha_managed)" "TEMPOS=12"
+nova_raiz; managed; marcador "managed_sha256=$(sha_managed)" "projeto=fx"
 ok=sim; det=""
 for f in $GUARDADAS $LIVRES; do d=$(decisao "$f"); [ "$d" = permite ] || { ok=não; det="$det $f:$d"; }; done
 caso trava_ativa $ok "marcador válido e ainda assim:$det"
-echo "SÓ NA NUVEM (Tarefa 9) trava_ativa: com allowManagedHooksOnly o hook nem é chamado — prova = guarda.log ausente após Edit/Bash numa sessão real"
+echo "SÓ NA NUVEM (Tarefa 9) trava_ativa: com allowManagedHooksOnly o hook nem é chamado (a sessão real da prova de pronto mostra Edit/Bash livres fora das pastas do balcão)"
 rm -rf "$RAIZ"
 
 # --- exemplo_settings: o exemplo registra a guarda em todas as GUARDADAS e em nenhuma das LIVRES ---
