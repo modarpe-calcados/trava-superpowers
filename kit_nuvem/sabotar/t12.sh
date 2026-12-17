@@ -24,6 +24,7 @@ done
 # sabota <nome> <teste> <arquivo relativo a kit_nuvem> <âncora> <substituto> [<âncora> <substituto> ...]
 sabota() {
   local nome="$1" teste="$2" alvo="$3"; shift 3
+  [ -n "${SABOTAR_SO:-}" ] && ! printf '%s' "$nome" | grep -qE -- "$SABOTAR_SO" && return 0  # SABOTAR_SO=regex: só as que casam
   copia
   node -e '
     const fs = require("fs"); const [f, ...p] = process.argv.slice(1);
@@ -150,6 +151,11 @@ sabota "tar: sem a checagem de tipo (FIFO/dispositivo passam)" t2_fixacao.sh boo
 sabota "tar: extrai com o dono do tar (sem --no-same-owner)" t2_fixacao.sh bootstrap_ambiente.sh ' --no-same-owner' ''
 sabota "kit_sha: liga do t1 sem o commit" t1_bloqueio.sh bootstrap_ambiente.sh \
   'env KIT_SHA="$S" bash' 'bash'
+
+sabota "semproj: rc 4 tratado como erro (sessão sem projeto fica bloqueada)" t1_bloqueio.sh bootstrap_ambiente.sh \
+  'if [ "$c" -eq 4 ]; then' 'if false; then'
+sabota "semproj: qualquer rc ≠ 0 libera (ambíguo vira sessão livre)" t1_bloqueio.sh bootstrap_ambiente.sh \
+  'if [ "$c" -eq 4 ]; then' 'if [ "$c" -ne 0 ]; then'
 
 echo "$mordidas mordidas, $falhas falhas (kit_nuvem/sabotar/t12.sh)"
 [ "$falhas" -eq 0 ]

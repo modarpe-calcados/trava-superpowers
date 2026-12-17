@@ -27,6 +27,7 @@ controle
 # muta <caso esperado> <descrição> <antigo> <novo> [<antigo> <novo> ...]
 muta() {
   local caso="$1" desc="$2"; shift 2
+  [ -n "${SABOTAR_SO:-}" ] && ! printf '%s' "$desc" | grep -qE -- "$SABOTAR_SO" && return 0  # SABOTAR_SO=regex: só as que casam
   total=$((total + 1))
   local COPIA; nova_copia
   if ! python3 - "$COPIA/kit_nuvem/${MUTA_ARQ:-instalar_nuvem.sh}" "$@" <<'PY'
@@ -200,6 +201,12 @@ muta trava_fechados "config ./pasta vira caminho que o sandbox não casa" \
   'const n = require("path").posix.normalize(p).replace' 'const n = p.replace'
 muta trava_config_ruim "nome com glob na config passa" \
   '!/^[A-Za-z0-9._\/-]+$/.test(p) ||' ''
+
+muta sem_nome_sem_projeto "semproj: nenhum repo com config volta a ser rc 3 (bloqueio fica)" \
+  '    else for url in "${semconfig[@]}"; do echo "projeto sem config: $url" >&2; done; fi
+    return 4' \
+  '    else for url in "${semconfig[@]}"; do echo "projeto sem config: $url" >&2; done; fi
+    return 3'
 
 echo "sabotagens t3_instalar: $mordidas/$total mordidas"
 [ "$problemas" = 0 ]

@@ -124,13 +124,16 @@ elif ! printf '%s\n' "$SAIDA" | grep -q '^INSTALADO'; then falhou sem_nome "rc 0
 elif [ ! -f "$R/etc/claude-code/trava.json" ] || [ ! -f "$R/etc/balcao/projetos/fixture-balcao.json" ]; then falhou sem_nome "trava.json ou config do projeto ausente"
 else ok sem_nome; fi
 rm -rf "$R"
-# sem_nome_sem_projeto: sem argumento e o único repo não tem config ⇒ rc 3 com a mensagem de detectar_projeto
+# sem_nome_sem_projeto: sem argumento e o único repo não tem config ⇒ rc 4 ("nenhum": sessão sem trava, o
+# bootstrap libera), com a mensagem de detectar_projeto. rc 3 (ambíguo/recusa) deixaria o bloqueio.
 nova_raiz; repo_falso outro "https://github.com/fulano/outro.git"
 instalar
-if [ "$RC" != 3 ]; then falhou sem_nome_sem_projeto "rc=$RC (esperado 3)"
+if [ "$RC" != 4 ]; then falhou sem_nome_sem_projeto "rc=$RC (esperado 4: nenhum repositório com config)"
 elif ! printf '%s\n' "$SAIDA" | grep -qF "projeto sem config: https://github.com/fulano/outro.git"; then falhou sem_nome_sem_projeto "mensagem de detectar_projeto ausente"
 elif [ -e "$R/opt" ] || [ -e "$R/etc" ] || [ -e "$R/srv" ]; then falhou sem_nome_sem_projeto "instalou algo apesar da recusa"
 else ok sem_nome_sem_projeto; fi
+SAIDA=$(TRAVA_RAIZ_TESTE="$R" bash -c '. "$1"; detectar_projeto' x "$INST" 2>&1); RC=$?
+if [ "$RC" != 4 ]; then falhou nenhum_detectar "detectar_projeto rc=$RC (esperado 4: nenhum ≠ ambíguo)"; else ok nenhum_detectar; fi
 rm -rf "$R"
 # sem_nome_dois: sem argumento e dois clones com config ⇒ rc 3 "ambíguo" (a trava não escolhe)
 nova_raiz; repo_falso fixture-balcao "$URL_FIXTURE"; repo_falso copia-fixture "git@github.com:modarpe-calcados/fixture-balcao.git"

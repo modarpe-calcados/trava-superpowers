@@ -2662,6 +2662,152 @@ async function provaJuntar() {
     fs.rmSync(base, { recursive: true, force: true });
   }
 }
+
+// RAMO-ENVIO: ramo (criar/trocar o ramo de trabalho) e enviar (push do ramo atual) — livres para o principal, porque
+// não burlam o método: o código continua entrando só por registrar_*. Prepara um projeto, servidor e cliente MCP.
+async function montarProjetoGit(prefixo) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), prefixo));
+  fs.chmodSync(base, 0o755);
+  const r = path.join(base, 'proj'); fs.mkdirSync(r, { mode: 0o755 });
+  fs.mkdirSync(path.join(r, 'src')); fs.mkdirSync(path.join(r, 'tests'));
+  fs.writeFileSync(path.join(r, 'src/dobro.js'), 'module.exports = function dobro(n) { return null; };\n'); fs.writeFileSync(path.join(r, 'tests/.gitkeep'), '');
+  const g = (dir, ...a) => execFileSync('git', ['-C', dir, '-c', 'safe.directory=*', '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+  g(r, 'init', '-q', '-b', 'main'); g(r, 'add', '-A'); g(r, 'commit', '-qm', 'base');
+  const falso = instalarServidor(r);
+  projetoDe(falso);
+  return { base, r, g, falso };
+}
+async function abrirCliente(falso, r, extraEnv) {
+  const env = { PATH: process.env.PATH, HOME: '/root', BALCAO_PARECERES: novaPastaPareceres(), BALCAO_DESPACHOS: DESPACHOS, BALCAO_PINO_CLAUDE: PINO,
+    BALCAO_COPIAS: path.join(path.dirname(r), 'copias'), ...(extraEnv || {}) };
+  const cli = clienteMcp(process.execPath, [falso], { cwd: r, env });
+  await cli.chamar('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'teste', version: '1' } });
+  const chamar = async (name, args, agente, semDespacho) => {
+    if (name === 'registrar_red' && args && !Object.prototype.hasOwnProperty.call(args, 'passo')) args = { ...args, passo: 1 };
+    const id = semDespacho ? null : despachar(name, args, env, agente === undefined ? {} : { agent_id: agente }).id;
+    const x = await cli.chamar('tools/call', { name, arguments: args, ...(id ? { _meta: { 'claudecode/toolUseId': id } } : {}) });
+    return { erro: !!(x.result && x.result.isError) || !!x.error, texto: (x.result && x.result.content || []).map(c => c.text).join('\n') };
+  };
+  return { cli, chamar };
+}
+
+async function provaRamo() {
+  let cli = null, base = null;
+  try {
+    const p = await montarProjetoGit('balcao-ramo-'); base = p.base;
+    const { r, g } = p;
+    const c = await abrirCliente(p.falso, r); cli = c.cli; const chamar = c.chamar;
+    const head = () => g(r, 'rev-parse', 'HEAD').trim();
+    const ramoAtual = () => g(r, 'symbolic-ref', '-q', '--short', 'HEAD').trim();
+    const existe = n => { try { g(r, 'rev-parse', '-q', '--verify', 'refs/heads/' + n); return true; } catch (e) { return false; } };
+    const ramos = () => g(r, 'for-each-ref', '--format=%(refname)', 'refs/heads').trim();
+    const h0 = head(), rs0 = ramos();
+    const intacto = () => head() === h0 && ramoAtual() === 'main' && ramos() === rs0;
+
+    let x = await chamar('ramo', { nome: 'trabalho/a' }, 'agente-' + crypto.randomBytes(4).toString('hex'));
+    confere('RAMO: ajudante (agent_id) recusado', x.erro && /^RECUSADO: so_principal/.test(x.texto) && intacto(), x.texto);
+    x = await chamar('ramo', { nome: 'trabalho/a' }, undefined, true);
+    confere('RAMO: sem despacho recusado', x.erro && /^RECUSADO: sem_despacho/.test(x.texto) && intacto(), x.texto);
+    for (const nome of ['', 'a..b', '-x', 'com espaço', 'fim.lock', 'HEAD', 42, undefined]) {
+      x = await chamar('ramo', nome === undefined ? {} : { nome });
+      confere('RAMO: nome inválido recusado (' + JSON.stringify(nome) + ')', x.erro && /^RECUSADO: nome_invalido/.test(x.texto) && intacto(), x.texto);
+    }
+
+    // Cria a partir do HEAD e faz checkout.
+    x = await chamar('ramo', { nome: 'trabalho/a' });
+    confere('RAMO: ramo novo criado a partir do HEAD e ativo', !x.erro && ramoAtual() === 'trabalho/a' && head() === h0 && existe('trabalho/a'), x.texto);
+    // Um commit do balcão no ramo novo (o plano) e volta ao main: existe → só checkout, não recria.
+    const xp = await chamar('registrar_plano', { conteudo: PLANO_COMUM });
+    if (xp.erro) throw new Error('plano: ' + xp.texto);
+    const hPlano = head();
+    x = await chamar('ramo', { nome: 'main' });
+    confere('RAMO: ramo existente → checkout', !x.erro && ramoAtual() === 'main' && head() === h0, x.texto);
+    x = await chamar('ramo', { nome: 'trabalho/a' });
+    confere('RAMO: volta ao ramo existente sem recriá-lo', !x.erro && ramoAtual() === 'trabalho/a' && head() === hPlano, x.texto);
+
+    // Mudança não commitada nas pastas da config: recusa SEM mexer (a mudança continua lá).
+    const rs1 = ramos();
+    fs.writeFileSync(path.join(r, 'src/dobro.js'), '// mexido por fora\n');
+    x = await chamar('ramo', { nome: 'outro' });
+    confere('RAMO: mudança não commitada em src recusada sem mexer', x.erro && /^RECUSADO: mudancas_nao_commitadas/.test(x.texto) &&
+      ramoAtual() === 'trabalho/a' && ramos() === rs1 && fs.readFileSync(path.join(r, 'src/dobro.js'), 'utf8') === '// mexido por fora\n', x.texto);
+    g(r, 'checkout', '-q', '--', 'src/dobro.js');
+    fs.writeFileSync(path.join(r, 'tests/solto.test.js'), '// novo, não rastreado\n');
+    x = await chamar('ramo', { nome: 'outro' });
+    confere('RAMO: arquivo não rastreado em tests recusado sem mexer', x.erro && /^RECUSADO: mudancas_nao_commitadas/.test(x.texto) &&
+      ramoAtual() === 'trabalho/a' && ramos() === rs1 && fs.existsSync(path.join(r, 'tests/solto.test.js')), x.texto);
+    fs.rmSync(path.join(r, 'tests/solto.test.js'));
+
+    // RED pendente: recusa (o GREEN tem de vir no mesmo ramo do RED).
+    const red = await chamar('registrar_red', { arquivo: 'tests/dobro.test.js', conteudo: "const assert = require('node:assert');\nassert.strictEqual(require('../src/dobro')(2), 4);\n" });
+    if (!/RED ACEITO/.test(red.texto)) throw new Error('RED: ' + red.texto);
+    const hRed = head();
+    x = await chamar('ramo', { nome: 'outro' });
+    confere('RAMO: RED pendente recusado', x.erro && /^RECUSADO: red_pendente/.test(x.texto) && ramoAtual() === 'trabalho/a' && head() === hRed && !existe('outro'), x.texto);
+  } catch (e) {
+    falhas++; console.log('FALHA- provaRamo: ' + e.message);
+  } finally {
+    if (cli) cli.proc.kill();
+    if (base) fs.rmSync(base, { recursive: true, force: true });
+  }
+}
+
+async function provaEnviar() {
+  let cli = null, base = null, proxy = null;
+  try {
+    const p = await montarProjetoGit('balcao-enviar-'); base = p.base;
+    const { r, g } = p;
+    const remoto = path.join(base, 'remoto.git');
+    execFileSync('git', ['init', '-q', '--bare', remoto]);
+    g(r, 'remote', 'add', 'origin', remoto);
+    // Proxy falso: anota o CONNECT e recusa. Prova que o HTTPS_PROXY do ambiente chega ao git do balcão.
+    const conexoes = [];
+    proxy = require('http').createServer((q, s) => { conexoes.push(q.method + ' ' + q.url); s.writeHead(403); s.end(); });
+    proxy.on('connect', (q, sock) => { conexoes.push('CONNECT ' + q.url); sock.end('HTTP/1.1 403 Forbidden\r\n\r\n'); });
+    await new Promise(ok => proxy.listen(0, '127.0.0.1', ok));
+    const urlProxy = 'http://127.0.0.1:' + proxy.address().port;
+    const c = await abrirCliente(p.falso, r, { HTTPS_PROXY: urlProxy, https_proxy: urlProxy }); cli = c.cli; const chamar = c.chamar;
+    const refsRemoto = () => execFileSync('git', ['-C', remoto, 'for-each-ref', '--format=%(refname) %(objectname)'], { encoding: 'utf8' }).trim();
+    const head = () => g(r, 'rev-parse', 'HEAD').trim();
+
+    let x = await chamar('enviar', {}, 'agente-' + crypto.randomBytes(4).toString('hex'));
+    confere('ENVIAR: ajudante (agent_id) recusado', x.erro && /^RECUSADO: so_principal/.test(x.texto) && refsRemoto() === '', x.texto);
+    x = await chamar('enviar', {}, undefined, true);
+    confere('ENVIAR: sem despacho recusado', x.erro && /^RECUSADO: sem_despacho/.test(x.texto) && refsRemoto() === '', x.texto);
+    g(r, 'checkout', '-q', '--detach');
+    x = await chamar('enviar', {});
+    confere('ENVIAR: HEAD destacado recusado', x.erro && /^RECUSADO: head_destacado/.test(x.texto) && refsRemoto() === '', x.texto);
+
+    // Sucesso: só o ramo atual, com upstream; nem main, nem tags.
+    g(r, 'checkout', '-q', '-b', 'trabalho/x');
+    const xp = await chamar('registrar_plano', { conteudo: PLANO_COMUM });
+    if (xp.erro) throw new Error('plano: ' + xp.texto);
+    g(r, 'tag', 'v-local');
+    x = await chamar('enviar', {});
+    let up = ''; try { up = g(r, 'rev-parse', '--abbrev-ref', 'trabalho/x@{upstream}').trim(); } catch (e) { /* sem upstream */ }
+    confere('ENVIAR: push do ramo atual com upstream (sem main, sem tags)', !x.erro && refsRemoto() === 'refs/heads/trabalho/x ' + head() && up === 'origin/trabalho/x', x.texto + ' | ' + refsRemoto() + ' | ' + up);
+
+    // Nunca --force: remoto divergiu → o push é rejeitado e o remoto fica como estava.
+    const outro = execFileSync('git', ['-C', remoto, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit-tree', head() + '^{tree}', '-p', head(), '-m', 'de outra máquina'], { encoding: 'utf8' }).trim();
+    execFileSync('git', ['-C', remoto, 'update-ref', 'refs/heads/trabalho/x', outro]);
+    g(r, 'commit', '-q', '--allow-empty', '-m', 'local');
+    const antes = refsRemoto();
+    x = await chamar('enviar', {});
+    confere('ENVIAR: remoto divergente → rejeitado, sem forçar', x.erro && /^RECUSADO: push_falhou/.test(x.texto) && refsRemoto() === antes, x.texto);
+
+    // Proxy do ambiente chega ao git, e a credencial da URL não volta ao agente.
+    g(r, 'remote', 'set-url', 'origin', 'https://usuario:SEGREDO9f3a@github.invalid/dono/repo.git');
+    x = await chamar('enviar', {});
+    confere('ENVIAR: usa o HTTPS_PROXY do ambiente', conexoes.some(l => /^CONNECT github\.invalid:443$/.test(l)), JSON.stringify(conexoes) + ' | ' + x.texto);
+    confere('ENVIAR: saída sem a credencial da URL', x.erro && !x.texto.includes('SEGREDO9f3a'), x.texto);
+  } catch (e) {
+    falhas++; console.log('FALHA- provaEnviar: ' + e.message);
+  } finally {
+    if (cli) cli.proc.kill();
+    if (proxy) proxy.close();
+    if (base) fs.rmSync(base, { recursive: true, force: true });
+  }
+}
 // AJ4B.4: concorrência com relógio por ORDEM DE EVENTOS. Os testes visíveis escrevem "ini <tag>"/"fim <tag>" num log
 // comum; quem tem a ficha espera-<tag> (de uso único) espera até o log mostrar "ini <outro>" (ou 6 s) antes do "fim".
 // Sobreposição = "ini <outro>" antes de "fim <tag>". Série = "fim <tag>" antes de "ini <outro>".
@@ -4158,7 +4304,7 @@ async function provaPlanoD() {
 
     const lista = await chamar('tools/list', {});
     const nomes = (lista.result && lista.result.tools || []).map(t => t.name).sort();
-    confere('expõe só as 8 ferramentas do método', JSON.stringify(nomes) === JSON.stringify(['avisar_coordenador', 'consultar', 'estado', 'juntar', 'pedir_decisao', 'registrar_green', 'registrar_plano', 'registrar_red']), nomes);
+    confere('expõe só as 10 ferramentas do método', JSON.stringify(nomes) === JSON.stringify(['avisar_coordenador', 'consultar', 'enviar', 'estado', 'juntar', 'pedir_decisao', 'ramo', 'registrar_green', 'registrar_plano', 'registrar_red']), nomes);
     // AJ8: aviso anti-trapaça nas descrições que o agente lê (via tools/list).
     // CORRIGE-RED: teste errado se corrige pelo registrar_red (corrige:"<motivo>"); pedir_decisao fica para a tarefa.
     const AVISO_AJ8 = 'Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.';
@@ -4426,6 +4572,8 @@ async function provaPlanoD() {
     await provaCopiaAjudante();
     await provaJuntar();
     await provaLivresJuntar();
+    await provaRamo();
+    await provaEnviar();
     await provaConcorrencia();
     await provaPlanoFormato();
     await provaPlanoRevisor();

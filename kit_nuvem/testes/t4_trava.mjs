@@ -113,14 +113,34 @@ test('web_livre', () => {
   }
   const net = m.sandbox.network || {}
   assert.notEqual(net.strictAllowlist, true, 'strictAllowlist ligado')
-  assert.ok(!(net.deniedDomains || []).length, 'deniedDomains não vazio')
-  for (const h of ['github.com', 'raw.githubusercontent.com', 'registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org',
+  // só o GitHub fica negado (ver github_so_pelo_balcao); qualquer outra entrada em deniedDomains fere a rede livre
+  assert.ok((net.deniedDomains || []).every((d) => GITHUB_NEGADO.includes(d)), 'deniedDomains nega host fora do GitHub')
+  for (const h of ['registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org',
     'api.anthropic.com', 'example.com', 'crates.io', 'deno.land', 'pkg.go.dev', 'loja.com.br', 'archive.ubuntu.com',
     // rede livre: nada de lista de domínios de topo (TLD fora da lista antiga, IP, porta)
     'www.kernel.org', 'site.museum', 'qualquer.xyz.abc', 'servidor.interno', '10.0.0.5', 'api.exemplo.dev']) {
     assert.ok(hostLiberado(m, h), `rede do Bash nega ${h} (sandbox.network.allowedDomains)`)
   }
   assert.deepEqual(net.allowedDomains, ['*'], 'allowedDomains não é só ["*"] (rede livre, sem lista de domínios)')
+})
+
+// O GitHub só pelo balcão: o Bash do sandbox não alcança o GitHub (git push, gh, curl na API), então branch e push
+// passam pelas ferramentas ramo/enviar do balcão. deniedDomains vence o allowedDomains ["*"]; entrada sem curinga
+// casa só o host exato (code.claude.com/docs/en/settings-reference.md). O MCP local roda FORA do sandbox
+// (sandbox-reference.md): o balcão segue alcançando o GitHub. Sem allowUnsandboxedCommands=false, o Bash pediria
+// para sair do sandbox e furaria o bloqueio.
+const GITHUB_NEGADO = ['github.com', '*.github.com', 'codeload.github.com', '*.githubusercontent.com']
+test('github_so_pelo_balcao', () => {
+  const m = carregar()
+  assert.equal(m.sandbox?.enabled, true, 'sandbox.enabled')
+  assert.equal(m.sandbox.allowUnsandboxedCommands, false, 'sandbox.allowUnsandboxedCommands (Bash sairia do sandbox)')
+  const negados = (m.sandbox.network || {}).deniedDomains
+  assert.ok(Array.isArray(negados), 'sandbox.network.deniedDomains ausente')
+  assert.deepEqual([...negados].sort(), [...GITHUB_NEGADO].sort(), 'deniedDomains não é exatamente o GitHub')
+  for (const h of ['github.com', 'api.github.com', 'codeload.github.com', 'uploads.github.com',
+    'raw.githubusercontent.com', 'objects.githubusercontent.com']) {
+    assert.ok(!hostLiberado(m, h), `rede do Bash alcança ${h} (GitHub fora do balcão)`)
+  }
 })
 
 // sessões da nuvem conversam pelo servidor MCP claude-code-remote (injetado pela plataforma); com

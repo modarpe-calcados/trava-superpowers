@@ -58,4 +58,8 @@ I="$(cd "$D" && find kit_nuvem tools \( -type f -o -type l \) -print0 | LC_ALL=C
   else printf '%s %s %s\n' "$(( 0$(stat -c %a "$f") & 0100 ? 100755 : 100644 ))" "$(sha256sum < "$f" | cut -c1-64)" "$f"; fi
 done | sha256sum | cut -c1-64)"
 [ "$I" = "$KIT_SHA256" ] || erro "kit: conteúdo diferente do fixado (obtido $I)"
-env KIT_SHA="$S" bash "$D/kit_nuvem/instalar_nuvem.sh" || erro "instalar: instalar_nuvem.sh falhou (rc=$?)"
+c=0; env KIT_SHA="$S" bash "$D/kit_nuvem/instalar_nuvem.sh" || c=$?
+# rc 4 = nenhum clone anexado tem config: sessão sem projeto com trava, tira o bloqueio; outro rc ≠ 0: bloqueio fica
+if [ "$c" -eq 4 ]; then rm -rf -- "$D" "$P"; rm -f "$M/managed-settings.json" || erro "liberar: rm falhou"
+  echo "sem projeto com trava: sessão livre" >> "$E/bootstrap.log"; exit 0; fi
+[ "$c" -eq 0 ] || erro "instalar: instalar_nuvem.sh falhou (rc=$c)"

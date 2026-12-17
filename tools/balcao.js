@@ -64,6 +64,8 @@ const revisorReal = criarRevisorCli(executarAssincrono, null, (modoTeste() && pr
 const USUARIO = 'balcao';
 // Item 5 (trava simples): único limite do consultar (e dos testes do RED/GREEN) é um prazo largo.
 const TEMPO_MAX_MS = 30 * 60 * 1000;
+// RAMO-ENVIO: teto do git push do enviar (rede lenta/proxy); SIGKILL no fim.
+const TEMPO_ENVIAR_MS = 5 * 60 * 1000;
 // Item 2: a raiz do projeto é a pasta acima de tools/ — onde este arquivo está. Ignora cwd e env (BALCAO_REPO):
 // quem sobe o servidor (ou um .mcp.json de outro repo) não escolhe em qual projeto o balcão grava.
 const RAIZ = path.resolve(__dirname, '..');
@@ -1283,6 +1285,52 @@ async function fresco(head) {
   }
 }
 
+// RAMO-ENVIO: criar/trocar o ramo de trabalho e enviar (push) os commits que o balcão já fez. Não burlam o método
+// (o código continua entrando só por registrar_*), então são livres para o principal. Na RAIZ, sob a trava do projeto.
+// ramo: roda SEM o garantirLimpo antes (semLimpar), para recusar mudança suja nas pastas da config sem apagá-la.
+function ramo(args) {
+  const nome = args && args.nome;
+  if (typeof nome !== 'string' || nome === '' || nome.length > 200) return recusa('nome_invalido — "nome" tem de ser o nome de um ramo (texto de 1 a 200 caracteres).');
+  const fmt = spawnSync(BIN.git, ['check-ref-format', '--branch', nome], { encoding: 'utf8', env: { PATH: PATH_LIMPO, LANG: 'C.UTF-8' }, timeout: 10000 });
+  if (fmt.status !== 0 || fmt.stdout.trim() !== nome) return recusa('nome_invalido — ' + JSON.stringify(nome) + ' não é nome de ramo válido para o git (git check-ref-format --branch).');
+  if (!temHead()) return recusa('sem_head — o projeto ainda não tem commit.');
+  const pend = redPendente();
+  if (pend) return recusa('red_pendente — há RED pendente (' + pend.teste + '); faça o GREEN neste ramo antes de trocar.');
+  const sujas = git('status', '--porcelain', '--untracked-files=all', '--', ...pastasGravaveis());
+  if (sujas !== '') return recusa('mudancas_nao_commitadas — as pastas da config (' + pastasGravaveis().join(', ') + ') têm mudanças fora do HEAD:\n' +
+    sujas.slice(0, 1500) + 'Nada foi mexido; o código só entra por registrar_red/registrar_green.');
+  let existe = true;
+  try { git('rev-parse', '-q', '--verify', 'refs/heads/' + nome); } catch (e) { existe = false; }
+  try {
+    if (existe) git('switch', '-q', '--no-guess', nome);
+    else git('switch', '-q', '-c', nome);
+  } catch (e) {
+    return recusa('git_falhou — git switch ' + (existe ? '' : '-c ') + nome + ': ' + String(e.stderr || e.message).trim().slice(0, 500));
+  }
+  return ok((existe ? 'RAMO: checkout de ' : 'RAMO: criado a partir do HEAD e ativo: ') + nome + ' (HEAD ' + git('rev-parse', '--short', 'HEAD').trim() + ').');
+}
+
+// enviar: git push -u origin <ramo atual> — nunca --force, nunca outro ramo, nunca tags (refspec explícito
+// refs/heads/X:refs/heads/X). O git herda o ambiente do balcão (HTTPS_PROXY, HOME com a credencial). A saída volta
+// sem segredo: credencial em URL e valores de variáveis *TOKEN*/*SECRET*/*PASSWORD* do ambiente viram [segredo].
+function semSegredo(texto) {
+  let t = String(texto).replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[segredo]@');
+  for (const [k, v] of Object.entries(process.env)) {
+    if (/TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL/i.test(k) && typeof v === 'string' && v.length >= 8) t = t.split(v).join('[segredo]');
+  }
+  return t;
+}
+function enviar() {
+  let atual;
+  try { atual = git('symbolic-ref', '-q', '--short', 'HEAD').trim(); } catch (e) { atual = ''; }
+  if (!atual) return recusa('head_destacado — o HEAD não está num ramo; use mcp__balcao__ramo antes de enviar.');
+  const r = spawnSync(BIN.git, ['-C', raiz(), ...GIT_SEGURO, 'push', '--porcelain', '--no-follow-tags', '-u', 'origin', 'refs/heads/' + atual + ':refs/heads/' + atual],
+    { encoding: 'utf8', timeout: TEMPO_ENVIAR_MS, maxBuffer: 1024 * 1024, killSignal: 'SIGKILL' });
+  const saida = semSegredo(((r.stdout || '') + (r.stderr || '')).trim()).slice(-3000);
+  if (r.error || r.status !== 0) return recusa('push_falhou — git push -u origin ' + atual + (r.error ? ' (' + semSegredo(r.error.message).slice(0, 200) + ')' : ' (código ' + r.status + ')') + ':\n' + saida);
+  return ok('ENVIADO: ' + atual + ' → origin/' + atual + '\n' + saida);
+}
+
 const FERRAMENTAS = [
   { name: 'consultar', description: 'Roda um comando de consulta no projeto (git log, cat, ls, grep, node para inspecionar...). Roda por um usuário sem permissão de escrita: nada no projeto é alterado.', inputSchema: { type: 'object', properties: { comando: { type: 'string' } }, required: ['comando'] }, fn: consultar },
   { name: 'registrar_red', description: 'Fase RED do TDD: grava um teste NOVO na pasta de testes da config, com o padrão dela (ex.: tests/*.test.js; node:assert), roda e só aceita se falhar por asserção. Exige plano aprovado da sessão (registrar_plano) e "passo" = número de um passo dele. Vira commit "RED" (trailer "Passo: N"). Com um RED pendente, só aceita outro RED para corrigir o teste dele: mesmo arquivo e corrige:"<motivo>"; o teste novo tem de falhar com o código atual, e o GREEN passa a usar este último RED. Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, passo: { type: 'integer', description: 'número do passo do plano aprovado que este teste prova' }, corrige: { type: 'string', description: 'só para corrigir o teste do RED pendente (mesmo arquivo): o motivo da correção' } }, required: ['arquivo', 'conteudo', 'passo'] }, fn: registrarRed, despacho: true },
@@ -1294,6 +1342,10 @@ const FERRAMENTAS = [
   { name: 'juntar', description: 'Só o agente principal (ajudantes são recusados). Junta no ramo ativo do projeto o trabalho dos ajudantes, na ordem dada: um merge "JUNTAR <id>" por ajudante. Depois roda a suíte de testes inteira; se ela falhar ou houver conflito, nenhum merge fica. Com sucesso, as cópias dos ajudantes juntados são removidas.',
     inputSchema: { type: 'object', properties: { agentes: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: MAX_JUNTAR, description: 'agent_id dos ajudantes a juntar, na ordem.' } }, required: ['agentes'] },
     fn: juntar, principal: true },
+  { name: 'ramo', description: 'Só o agente principal. Cria o ramo de trabalho a partir do HEAD e faz checkout; se ele já existe, só faz checkout. Recusa sem mexer em nada se houver RED pendente, mudança não commitada nas pastas da config ou nome inválido para o git. Não grava código.',
+    inputSchema: { type: 'object', properties: { nome: { type: 'string', description: 'nome do ramo (ex.: trabalho/minha-tarefa)' } }, required: ['nome'] }, fn: ramo, principal: true, semLimpar: true },
+  { name: 'enviar', description: 'Só o agente principal. Envia ao GitHub os commits do ramo atual: git push -u origin <ramo atual> (nunca --force, nem outro ramo, nem tags). Recusa com HEAD destacado. Devolve a saída do git. Use no fim, depois de verificar.',
+    inputSchema: { type: 'object', properties: {} }, fn: enviar, principal: true },
 ];
 
 // ---------- protocolo MCP (JSON-RPC por linha, stdio) ----------
@@ -1382,7 +1434,7 @@ async function tratar(msg) {
         if (agente && !f.naRaiz) trabalho = copiaExistente(agente) || RAIZ;
         travas.push(await travar(trabalho === RAIZ ? undefined : agente));
       }
-      return responder(id, await TRABALHO.run({ raiz: trabalho, ...cfgCtx }, async () => { garantirLimpo(); return f.fn(args, ctx); }));
+      return responder(id, await TRABALHO.run({ raiz: trabalho, ...cfgCtx }, async () => { if (!f.semLimpar) garantirLimpo(); return f.fn(args, ctx); }));
     }
     catch (e) { return responder(id, recusa(e instanceof Recusa ? e.token + ' — ' + e.detalhe : 'erro interno do balcão: ' + e.message)); }
     finally { soltar(); }
