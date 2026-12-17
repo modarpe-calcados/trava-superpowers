@@ -385,7 +385,8 @@ function garantirLimpo() {
 }
 
 // Régua nova, item 6: a causa do "revisor indisponível" não fica muda. Vai para <PARECERES>/indisponivel.log
-// (root 0600, na pasta 0700, uma linha JSON por evento: data ISO, red_commit, causa), sem o token (semToken ANTES
+// (root 0600, na pasta 0700, uma linha JSON por evento: data ISO, etapa, causa; no GREEN etapa "green" + red_commit,
+// no PLANO etapa "plano" + sessao), sem o token (semToken ANTES
 // do corte em 200, para não sobrar pedaço dele). O agente continua só com a frase fixa; o contador não muda de
 // formato. Falha ao ler o token ou ao gravar o log não muda o veredito.
 // AJDR D1 (item 1): recusas por TESTE (o teste visível do RED) contadas por projeto + arquivo
@@ -459,11 +460,11 @@ function skillNoTranscript(transcript, skill, marco) {
 }
 function zerarDepuracao(teste) { gravarDepuracao({ arquivo: teste, recusas: 0 }); }
 
-function registrarIndisponivel(pend, causa) {
+function registrarIndisponivel(campos, causa) {
   try {
     let token = null;
     try { token = lerToken((modoTeste() && process.env.BALCAO_TOKEN_REVISOR) || TOKEN_REVISOR); } catch (e) { token = null; }
-    const linha = { data: new Date().toISOString(), red_commit: pend.red, causa: semToken(String(causa), token).slice(0, 200) };
+    const linha = { data: new Date().toISOString(), ...campos, causa: semToken(String(causa), token).slice(0, 200) };
     garantirPareceres();
     const arq = path.join(PARECERES, 'indisponivel.log');
     fs.appendFileSync(arq, JSON.stringify(linha) + '\n', { mode: 0o600 });
@@ -799,6 +800,7 @@ async function revisarPlano(conteudo, ctx) {
     parecer = interpretarRespostaPlano(resposta);
     parecer.prompt_sha256 = pedido.prompt_sha256;
   } catch (e) { parecer = { resultado: 'indisponivel', causa: String(e && e.message) }; }
+  if (parecer.resultado === 'indisponivel') registrarIndisponivel({ etapa: 'plano', sessao: ctx.sessao }, parecer.causa);
   if (parecer.resultado === 'indisponivel') return recusa('revisor indisponível — o plano não foi julgado, nada gravado; tente de novo mais tarde.');
   const motivos = parecer.motivos;
   if (parecer.resultado === 'fora_do_plano_mestre') return escalarPlano(ctx, 'fora_do_plano_mestre', motivos);
@@ -1013,7 +1015,7 @@ async function registrarGreen(args, ctx) {
         const bloq = bloqueantes.map((p) => p.n + '. ' + p.texto.replace(/\s+/g, ' ').trim());
         return recusa('revisor recusou o código; código restaurado.\nPontos bloqueantes do revisor:\n' + bloq.join('\n') + escalada);
       }
-      registrarIndisponivel(pend, parecer.causa);
+      registrarIndisponivel({ etapa: 'green', red_commit: pend.red }, parecer.causa);
       return recusa('revisor indisponível; código restaurado.');
     }
     git('add', '--', ...copias.map(a => a.alvo));

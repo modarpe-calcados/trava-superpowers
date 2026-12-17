@@ -54,6 +54,7 @@ const REVISOR_FALSO = "'use strict';\n" +
   "const MODOS_PLANO = {\n" +
   "  aprova: () => PLANO('aprova'), reprova: () => PLANO('reprova'), fora: () => PLANO('fora_do_plano_mestre'),\n" +
   "  indisponivel: () => { throw new Error('revisor falso indisponível'); },\n" +
+  "  ecoa_token: () => { throw new Error('plano: rede caiu; token=' + tok() + ' ' + 'y'.repeat(300)); },\n" +
   "  schema_do_green: () => APROVA,\n" +
   "  veredito_estranho: () => SO({ veredito: 'talvez', motivos: [] }),\n" +
   "  campo_extra: () => SO({ veredito: 'aprova', motivos: [], aprovado: true }),\n" +
@@ -382,8 +383,8 @@ async function provaRevisorLigado() {
       const linhas = bruto.split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch (e) { return { invalida: l }; } });
       confere('item 6: um evento por indisponível do T5 em indisponivel.log', linhas.length === T5.length, linhas.length);
       const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
-      confere('item 6: cada linha é {data ISO, red_commit, causa} e nada mais', linhas.length > 0 && linhas.every(l =>
-        Object.keys(l).sort().join(',') === 'causa,data,red_commit' && ISO.test(l.data) && /^[0-9a-f]{40}$/.test(l.red_commit) &&
+      confere('item 6: cada linha é {data ISO, etapa "green", red_commit, causa} e nada mais', linhas.length > 0 && linhas.every(l =>
+        Object.keys(l).sort().join(',') === 'causa,data,etapa,red_commit' && l.etapa === 'green' && ISO.test(l.data) && /^[0-9a-f]{40}$/.test(l.red_commit) &&
         typeof l.causa === 'string' && l.causa !== '' && l.causa.length <= 200), bruto.slice(0, 300));
       const ln = (i) => linhas[i] || {};
       confere('item 6: a causa da exceção é a mensagem do revisor, no RED certo',
@@ -1864,7 +1865,7 @@ function clienteMcp(comando, args, opcoes) {
 const PLANO_OK = '# Plano\n\n## Objetivo\nImplementar dobro(n) = 2n.\n\n## Alternativas\n- Multiplicar por 2 (escolhida)\n- Somar n + n\n\n' +
   '## Passos\n1. dobro de inteiros — teste: tests/dobro.test.js\n2. dobro de negativos — teste: tests/dobro_neg.test.js\n';
 // Repositório próprio + balcão (revisor falso) para as provas do plano. `crua` chama sem o despacho automático.
-async function projetoPlano(prefixo) {
+async function projetoPlano(prefixo, envExtra) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), prefixo));
   fs.chmodSync(base, 0o755);
   const r = path.join(base, 'proj'); fs.mkdirSync(r, { mode: 0o755 });
@@ -1876,7 +1877,7 @@ async function projetoPlano(prefixo) {
   // AJ4B × AJPLANO: o RED/GREEN do ajudante (AGENTE) grava na cópia dele, aqui dentro de `base` (não em /srv).
   const copias = path.join(base, 'copias');
   const env = { PATH: process.env.PATH, HOME: '/root', BALCAO_PARECERES: novaPastaPareceres(),
-    BALCAO_DESPACHOS: DESPACHOS, BALCAO_PINO_CLAUDE: PINO, BALCAO_COPIAS: copias };
+    BALCAO_DESPACHOS: DESPACHOS, BALCAO_PINO_CLAUDE: PINO, BALCAO_COPIAS: copias, ...(envExtra || {}) };
   const cli = clienteMcp(process.execPath, [falso], { cwd: r, env });
   await cli.chamar('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'teste', version: '1' } });
   // Chamada com despacho explícito (extra: campos a mais na entrada do hook, ex. agent_id).
@@ -1892,6 +1893,44 @@ async function projetoPlano(prefixo) {
   const gc = (...a) => execFileSync('git', ['-C', copia(), '-c', 'safe.directory=*', '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
   const fim = () => { try { cli.proc.kill(); } catch (e) {} fs.rmSync(base, { recursive: true, force: true }); };
   return { base, r, g, env, cli, falso, com, head, copia, gc, fim };
+}
+
+// PLCAUSA (item 6 no PLANO): o "revisor indisponível" do registrar_plano grava a causa em <PARECERES>/indisponivel.log,
+// uma linha JSON por evento {data, etapa:"plano", sessao, causa}, sem o token, arquivo 0600. A mensagem ao agente não muda.
+async function provaPlanoCausaIndisponivel() {
+  let p;
+  try {
+    const TOK = 'tok-plc-' + crypto.randomBytes(12).toString('hex');
+    const dirTok = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-plc-tok-'));
+    const arqTok = path.join(dirTok, 'token'); fs.writeFileSync(arqTok, TOK + '\n', { mode: 0o600 });
+    p = await projetoPlano('balcao-plc-', { BALCAO_TOKEN_REVISOR: arqTok });
+    const modo = m => fs.writeFileSync(path.join(path.dirname(p.falso), 'balcao.falso.plano.modo'), m);
+    const arqLog = path.join(p.env.BALCAO_PARECERES, 'indisponivel.log');
+    const lerLog = () => fs.existsSync(arqLog) ? fs.readFileSync(arqLog, 'utf8') : '';
+    const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+    const eventos = [['ecoa_token', /^plano: rede caiu; token=/], ['schema_do_green', /^campos fora do schema/], ['veredito_estranho', /^veredito fora da lista/]];
+    for (const [m] of eventos) {
+      modo(m);
+      const x = await p.com('registrar_plano', { conteudo: PLANO_OK });
+      confere('PLCAUSA: revisor ' + m + ' → a mensagem ao agente segue a frase fixa',
+        x.erro && /revisor indisponível — o plano não foi julgado, nada gravado; tente de novo mais tarde\./.test(x.texto) && !x.texto.includes(TOK), x.texto);
+    }
+    const bruto = lerLog();
+    const linhas = bruto.split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch (e) { return null; } });
+    confere('PLCAUSA: uma linha JSON por evento do plano em indisponivel.log', linhas.length === eventos.length && linhas.every(Boolean), bruto.slice(0, 400));
+    confere('PLCAUSA: cada linha é {data ISO, etapa "plano", sessao, causa} e nada mais', linhas.length === eventos.length && linhas.every(l => l &&
+      Object.keys(l).sort().join(',') === 'causa,data,etapa,sessao' && ISO.test(l.data) && l.etapa === 'plano' && l.sessao === SESSAO_TESTE &&
+      typeof l.causa === 'string' && l.causa.length <= 200), bruto.slice(0, 400));
+    confere('PLCAUSA: a causa de cada evento é a do revisor (exceção / fora do schema / veredito)',
+      linhas.length === eventos.length && eventos.every(([, re], i) => linhas[i] && re.test(linhas[i].causa)), bruto.slice(0, 400));
+    confere('PLCAUSA: o token nunca aparece no log (tirado antes do corte de 200)',
+      bruto !== '' && !bruto.includes(TOK) && !bruto.includes(TOK.slice(0, 12)) && linhas[0] && linhas[0].causa.includes('[token]'), bruto.slice(0, 300));
+    let st = null; try { st = fs.statSync(arqLog); } catch (e) {}
+    confere('PLCAUSA: indisponivel.log é 0600', !!st && (st.mode & 0o777) === 0o600, st && (st.mode & 0o777).toString(8));
+    fs.rmSync(dirTok, { recursive: true, force: true });
+  } catch (e) {
+    confere('PLCAUSA: prova rodou sem exceção', false, String(e && e.stack || e).slice(0, 400));
+  } finally { if (p) p.fim(); }
 }
 
 // Item 7 (trava simples): o principal também faz RED/GREEN (na RAIZ, sem ajudante) e o ajudante também registra plano.
@@ -4577,6 +4616,7 @@ async function provaPlanoD() {
     await provaConcorrencia();
     await provaPlanoFormato();
     await provaPlanoRevisor();
+    await provaPlanoCausaIndisponivel();
     await provaPortaRed();
     await provaPlanoD();
     await provaGreenSemOcultos();
