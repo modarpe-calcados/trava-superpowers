@@ -129,6 +129,19 @@ sabota bash_nao_le_casa '"denyRead": [' '"denyRead": ["/home/user", "~", '
 sabota bash_nao_le_etc '"denyRead": ["/etc/balcao"]' '"denyRead": ["/etc"]'
 sabota bash_nao_le_srv '"denyRead": ["/etc/balcao"]' '"denyRead": ["/srv", "/etc/balcao"]'
 sabota allowread_reabre '"denyRead": [' '"allowRead": ["/srv"], "denyRead": ['
+# ferramenta nova liberada (PreToolUse "*" com allow fixo, como o item 11 do kit_pc)
+LIB='{ "type": "command", "command": "printf %s '"'"'{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\"}}'"'"'", "timeout": 10 }'
+POR_AGENT='porta_agent.mjs || exit 2", "timeout": 30, "onFailure": "block" }'
+sabota libera_sem_allow '\"permissionDecision\":\"allow\"' '\"permissionDecision\":\"ask\"'
+sabota libera_removido "$(printf '      },\n      {\n        "matcher": "*",\n        "hooks": [\n          %s\n        ]\n      }\n    ],' "$LIB")" '      }
+    ],'
+sabota libera_matcher_x '"matcher": "*",' '"matcher": "x",'
+sabota libera_juntado_na_porta "$POR_AGENT" "$POR_AGENT, $LIB" '"matcher": "*",' '"matcher": "x",'
+sabota libera_duplicado "$LIB" "$LIB, $LIB"
+sabota libera_primeiro '"PreToolUse": [' "\"PreToolUse\": [ { \"matcher\": \"*\", \"hooks\": [ $LIB ] },"
+sabota libera_tira_exit2_porta "$POR_AGENT" 'porta_agent.mjs", "timeout": 30, "onFailure": "block" }'
+sabota libera_tira_deny_agent '"Agent(isolation:*)",' ''
+sabota libera_desliga_regras_managed '"allowManagedPermissionRulesOnly": true' '"allowManagedPermissionRulesOnly": false'
 
 echo "mordidas=$mordidas falhas=$falhas"
 [ "$falhas" -eq 0 ] && { echo SABOTAGENS_OK; exit 0; }

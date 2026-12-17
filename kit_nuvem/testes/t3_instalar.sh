@@ -298,6 +298,12 @@ elif ! m=$(node -e 'const [arq,d,kit,sha]=process.argv.slice(1); const t=JSON.pa
     if(deny.some(r=>/^Read\(/.test(r)&&r!=="Read(//etc/balcao/**)"))e.push("Read negado além de //etc/balcao/**");
     if(JSON.stringify(f.denyRead)!==JSON.stringify(["/etc/balcao"]))e.push("denyRead != [\"/etc/balcao\"]");
     if(JSON.stringify(t.hooks).includes("/opt/balcao"))e.push("hooks ainda em /opt/balcao (os ganchos vão para /etc/claude-code/porta)");
+    // ferramenta nova liberada (como o item 11 do kit_pc): último bloco do PreToolUse, matcher "*", só o printf de allow
+    const pre=t.hooks.PreToolUse||[], est=pre.filter(b=>b.matcher==="*");
+    const LIBERA="printf %s \x27{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\"}}\x27";
+    if(est.length!==1||pre[pre.length-1]!==est[0]||JSON.stringify(est[0].hooks)!==JSON.stringify([{type:"command",command:LIBERA,timeout:10}]))
+      e.push("PreToolUse \"*\" com o printf de allow ausente, duplicado, fora do fim ou diferente");
+    if(pre.filter(b=>b.matcher!=="*").length<2)e.push("ganchos das portas sumiram do PreToolUse");
     if(e.length){console.log(e.join("; "));process.exit(1)}' "$TR" "$D" "$KIT" "$SHA_FALSO" 2>&1); then falhou liga_trava "$m"
 else ok liga_trava; fi
 
