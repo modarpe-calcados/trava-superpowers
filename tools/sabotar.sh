@@ -311,11 +311,14 @@ sabota "item 4 (token): produção ignora o arquivo do token" "const revisorReal
 sabota "item 5 (proxy): proxy vaza para o env do código do agente" "  const env = { PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8'," "s#  const env = { PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8',#  const env = { HTTPS_PROXY: String(require('./revisor_cli').lerProxy((modoTeste() \\&\\& process.env.BALCAO_PROXY_REVISOR) || PROXY_REVISOR)), PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8',#"
 sabota "item 5 (proxy): produção ignora o arquivo do proxy" "const revisorReal = criarRevisorCli(executarAssincrono, null," "s#(modoTeste() && process.env.BALCAO_PROXY_REVISOR) || PROXY_REVISOR);#'/nao-existe/revisor.proxy');#"
 # Régua nova, item 6: causa do indisponível em <PARECERES>/indisponivel.log, sem o token.
-sabota "item 6: causa do indisponível descartada" "      registrarIndisponivel({ etapa: 'green', red_commit: pend.red }, parecer.causa);" "/      registrarIndisponivel({ etapa: 'green', red_commit: pend.red }, parecer.causa);/d"
+sabota "item 6: causa do indisponível descartada" "const causaGreen = registrarIndisponivel({ etapa: 'green', red_commit: pend.red }, parecer.causa);" "s#const causaGreen = registrarIndisponivel({ etapa: 'green', red_commit: pend.red }, parecer.causa);#const causaGreen = '';#"
 sabota "item 6: token no indisponivel.log" "causa: semToken(String(causa), token).slice(0, 200) };" "s#causa: semToken(String(causa), token).slice(0, 200) };#causa: String(causa).slice(0, 200) };#"
 sabota "item 6: token tirado depois do corte (sobra pedaço)" "causa: semToken(String(causa), token).slice(0, 200) };" "s#causa: semToken(String(causa), token).slice(0, 200) };#causa: semToken(String(causa).slice(0, 200), token) };#"
 # PLCAUSA: a causa do "revisor indisponível" do PLANO também vai para indisponivel.log (etapa "plano", sessao).
-sabota "PLCAUSA: causa do indisponível do plano descartada" "  if (parecer.resultado === 'indisponivel') registrarIndisponivel({ etapa: 'plano', sessao: ctx.sessao }, parecer.causa);" "/  if (parecer.resultado === 'indisponivel') registrarIndisponivel({ etapa: 'plano', sessao: ctx.sessao }, parecer.causa);/d"
+sabota "PLCAUSA: causa do indisponível do plano descartada" "? registrarIndisponivel({ etapa: 'plano', sessao: ctx.sessao }, parecer.causa) : '';" "s#? registrarIndisponivel({ etapa: 'plano', sessao: ctx.sessao }, parecer.causa) : '';#? '' : '';#"
+# TAG_RC: a recusa "revisor indisponível" termina com " Causa: <causa>" (a mesma do log, sem o token).
+sabota "TAG_RC: recusa do GREEN sem a causa" "código restaurado. Causa: ' + causaGreen);" "s#código restaurado. Causa: ' + causaGreen);#código restaurado.');#"
+sabota "TAG_RC: recusa do plano sem a causa" "mais tarde. Causa: ' + causaPlano);" "s#mais tarde. Causa: ' + causaPlano);#mais tarde.');#"
 # ---------- A3: config do projeto ----------
 sabota_valid "A3.1: validador da SP alterado (aceita -r de pré-carga)" "'--require', '-r', '--loader'" "s#'--require', '-r', '--loader'#'--require', '--loader'#"
 sabota_limp "A3.7: varredura não remove nada" "      fs.rmSync(path.join(pasta, n), { recursive: true, force: true });" "s#      fs.rmSync(path.join(pasta, n), { recursive: true, force: true });#      void 0;#"

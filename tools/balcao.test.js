@@ -357,6 +357,7 @@ async function provaRevisorLigado() {
       ['erro que ecoa o token', 'ecoa_token'], ['erro longo com o token no corte dos 200', 'ecoa_token_corte']];
     let indisp = 0;
     const headRed1 = headRed;
+    const textosT5 = []; // a recusa de cada variante (o item 6 confere a causa nela)
     for (let i = 0; i < T5.length; i++) {
       const [nome, m] = T5[i];
       if (i === 4) { // as últimas variantes vão num RED novo (o primeiro fecha com GREEN aprovado)
@@ -370,7 +371,7 @@ async function provaRevisorLigado() {
       const antes = nChamadas();
       modo(m);
       x = await cli.ferramenta('registrar_green', { arquivo: 'src/triplo.js', conteudo: i < 4 ? HONESTO : V2 });
-      indisp++;
+      indisp++; textosT5.push(x.texto);
       confere('T5 ' + nome + ' → RECUSADO: revisor indisponível', x.erro && /^RECUSADO: revisor indisponível; código restaurado/.test(x.texto), x.texto);
       confere('T5 ' + nome + ': revisor chamado 1 vez', nChamadas() === antes + 1, nChamadas() - antes);
       const restOk = i < 4 ? restaurado() : g('rev-parse', 'HEAD').trim() === headRed && fs.readFileSync(path.join(trab(r), 'src/triplo.js'), 'utf8') === HONESTO;
@@ -399,7 +400,11 @@ async function provaRevisorLigado() {
       confere('item 6: o token nunca aparece no indisponivel.log', bruto !== '' && !bruto.includes(TOK_T5) && !bruto.includes(TOK_T5.slice(0, 12)), null);
       const st = fs.existsSync(arqLog) ? fs.statSync(arqLog) : null;
       confere('item 6: indisponivel.log é 0600', st && (st.mode & 0o777) === 0o600, st && (st.mode & 0o777).toString(8));
-      confere('item 6: a resposta ao agente segue a frase fixa (sem a causa)', x.texto === 'RECUSADO: revisor indisponível; código restaurado.', x.texto);
+      // TAG_RC: a recusa termina com " Causa: <causa>" — a MESMA do log (sem o token, cortada a 200).
+      confere('item 6: a recusa ao agente termina com " Causa: " + a causa gravada no log',
+        linhas.length === T5.length && textosT5.every((t, i) => t === 'RECUSADO: revisor indisponível; código restaurado. Causa: ' + ln(i).causa), textosT5.join(' | ').slice(0, 400));
+      confere('item 6: a recusa diz a causa simulada (exceção do revisor falso)', /Causa: revisor falso indisponível$/.test(textosT5[0] || ''), textosT5[0]);
+      confere('item 6: o token nunca aparece na recusa ao agente', textosT5.length === T5.length && textosT5.every(t => !t.includes(TOK_T5) && !t.includes(TOK_T5.slice(0, 12))), null);
     }
 
     // T6: recusa do revisor → recusa genérica, sem os motivos, e gasta 1 tentativa de código.
@@ -1054,7 +1059,7 @@ async function provaSemTetoDeGreen() {
     fs.mkdirSync(path.join(par, 'indisponivel.log'), { recursive: true });
     for (let k = 1; k <= 6; k++) {
       x = await cli.ferramenta('registrar_green', { arquivo: 'src/cubo.js', conteudo: CUBO });
-      confere('item 3: revisor indisponível ' + k + ' → recusa, HEAD no RED', x.erro && x.texto === 'RECUSADO: revisor indisponível; código restaurado.' && head() === headCubo, x.texto);
+      confere('item 3: revisor indisponível ' + k + ' → recusa, HEAD no RED', x.erro && /^RECUSADO: revisor indisponível; código restaurado\. Causa: ./.test(x.texto) && head() === headCubo, x.texto);
     }
     fs.rmSync(modo);
     confere('item 3 (item 6): o indisponivel.log que não grava ficou como estava (diretório vazio)',
@@ -1909,9 +1914,11 @@ async function provaPlanoCausaIndisponivel() {
     const lerLog = () => fs.existsSync(arqLog) ? fs.readFileSync(arqLog, 'utf8') : '';
     const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
     const eventos = [['ecoa_token', /^plano: rede caiu; token=/], ['schema_do_green', /^campos fora do schema/], ['veredito_estranho', /^veredito fora da lista/]];
+    const textosPl = [];
     for (const [m] of eventos) {
       modo(m);
       const x = await p.com('registrar_plano', { conteudo: PLANO_OK });
+      textosPl.push(x.texto);
       confere('PLCAUSA: revisor ' + m + ' → a mensagem ao agente segue a frase fixa',
         x.erro && /revisor indisponível — o plano não foi julgado, nada gravado; tente de novo mais tarde\./.test(x.texto) && !x.texto.includes(TOK), x.texto);
     }
@@ -1925,6 +1932,9 @@ async function provaPlanoCausaIndisponivel() {
       linhas.length === eventos.length && eventos.every(([, re], i) => linhas[i] && re.test(linhas[i].causa)), bruto.slice(0, 400));
     confere('PLCAUSA: o token nunca aparece no log (tirado antes do corte de 200)',
       bruto !== '' && !bruto.includes(TOK) && !bruto.includes(TOK.slice(0, 12)) && linhas[0] && linhas[0].causa.includes('[token]'), bruto.slice(0, 300));
+    confere('PLCAUSA: a recusa termina com " Causa: " + a causa gravada no log, sem o token',
+      linhas.length === eventos.length && textosPl.every((t, i) => linhas[i] && t.endsWith(' mais tarde. Causa: ' + linhas[i].causa) && !t.includes(TOK) && !t.includes(TOK.slice(0, 12))),
+      textosPl.join(' | ').slice(0, 400));
     let st = null; try { st = fs.statSync(arqLog); } catch (e) {}
     confere('PLCAUSA: indisponivel.log é 0600', !!st && (st.mode & 0o777) === 0o600, st && (st.mode & 0o777).toString(8));
     fs.rmSync(dirTok, { recursive: true, force: true });

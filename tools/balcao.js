@@ -387,8 +387,8 @@ function garantirLimpo() {
 // Régua nova, item 6: a causa do "revisor indisponível" não fica muda. Vai para <PARECERES>/indisponivel.log
 // (root 0600, na pasta 0700, uma linha JSON por evento: data ISO, etapa, causa; no GREEN etapa "green" + red_commit,
 // no PLANO etapa "plano" + sessao), sem o token (semToken ANTES
-// do corte em 200, para não sobrar pedaço dele). O agente continua só com a frase fixa; o contador não muda de
-// formato. Falha ao ler o token ou ao gravar o log não muda o veredito.
+// do corte em 200, para não sobrar pedaço dele). A recusa ao agente termina com " Causa: <a mesma causa>" (TAG_RC); o contador
+// não muda de formato. Falha ao ler o token ou ao gravar o log não muda o veredito.
 // AJDR D1 (item 1): recusas por TESTE (o teste visível do RED) contadas por projeto + arquivo
 // do RED desde o último GREEN aceito, em <pareceres>/depuracao (root, 0700; o agente não alcança). Não zera por RED
 // novo. Com 2+ recusas o GREEN exige a skill systematic-debugging (AJDR D2); não há formato de causa.
@@ -460,16 +460,20 @@ function skillNoTranscript(transcript, skill, marco) {
 }
 function zerarDepuracao(teste) { gravarDepuracao({ arquivo: teste, recusas: 0 }); }
 
+// Devolve a causa como gravada (sem o token, 200 chars): a recusa ao agente termina com ela (TAG_RC).
 function registrarIndisponivel(campos, causa) {
+  let dita = 'não registrada';
   try {
     let token = null;
     try { token = lerToken((modoTeste() && process.env.BALCAO_TOKEN_REVISOR) || TOKEN_REVISOR); } catch (e) { token = null; }
     const linha = { data: new Date().toISOString(), ...campos, causa: semToken(String(causa), token).slice(0, 200) };
+    dita = linha.causa;
     garantirPareceres();
     const arq = path.join(PARECERES, 'indisponivel.log');
     fs.appendFileSync(arq, JSON.stringify(linha) + '\n', { mode: 0o600 });
     fs.chmodSync(arq, 0o600);
   } catch (e) { process.stderr.write('balcão: indisponivel.log não gravado: ' + String(e && e.code) + '\n'); }
+  return dita;
 }
 
 // R1 (AJDR): o que o autor não vê da recusa do revisor (motivos completos e nits) vai para o humano em
@@ -800,8 +804,8 @@ async function revisarPlano(conteudo, ctx) {
     parecer = interpretarRespostaPlano(resposta);
     parecer.prompt_sha256 = pedido.prompt_sha256;
   } catch (e) { parecer = { resultado: 'indisponivel', causa: String(e && e.message) }; }
-  if (parecer.resultado === 'indisponivel') registrarIndisponivel({ etapa: 'plano', sessao: ctx.sessao }, parecer.causa);
-  if (parecer.resultado === 'indisponivel') return recusa('revisor indisponível — o plano não foi julgado, nada gravado; tente de novo mais tarde.');
+  const causaPlano = parecer.resultado === 'indisponivel' ? registrarIndisponivel({ etapa: 'plano', sessao: ctx.sessao }, parecer.causa) : '';
+  if (parecer.resultado === 'indisponivel') return recusa('revisor indisponível — o plano não foi julgado, nada gravado; tente de novo mais tarde. Causa: ' + causaPlano);
   const motivos = parecer.motivos;
   if (parecer.resultado === 'fora_do_plano_mestre') return escalarPlano(ctx, 'fora_do_plano_mestre', motivos);
   if (parecer.resultado === 'reprova') {
@@ -1015,8 +1019,8 @@ async function registrarGreen(args, ctx) {
         const bloq = bloqueantes.map((p) => p.n + '. ' + p.texto.replace(/\s+/g, ' ').trim());
         return recusa('revisor recusou o código; código restaurado.\nPontos bloqueantes do revisor:\n' + bloq.join('\n') + escalada);
       }
-      registrarIndisponivel({ etapa: 'green', red_commit: pend.red }, parecer.causa);
-      return recusa('revisor indisponível; código restaurado.');
+      const causaGreen = registrarIndisponivel({ etapa: 'green', red_commit: pend.red }, parecer.causa);
+      return recusa('revisor indisponível; código restaurado. Causa: ' + causaGreen);
     }
     git('add', '--', ...copias.map(a => a.alvo));
     // Passo 8 (desenho §4): parecer em <PARECERES>/<H>.json (root, 0600, fora do git), H = sha256(JSON canônico).

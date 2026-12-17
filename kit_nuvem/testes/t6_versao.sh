@@ -295,6 +295,12 @@ FAKE_SEM_PLUGIN=1 HOME=$VAZIO PATH=$T/soclaude:/usr/bin:/bin "$CC" -p oi > "$T/o
 if [ "$RC" = 3 ] && grep -q "RECUSADO: Superpowers não instalado" "$T/out" && ! grep -q pxpipe "$FAKE_LOG"; then ok comprimido_sem_plugin
 else falha comprimido_sem_plugin "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
 
+# --- comprimido_certificado: o lançador gravado é o do ambiente Default — fixa o HOME e exporta o certificado da
+# rede (quem chama com ambiente enxuto, o revisor da trava, não o traz; sem ele o Pxpipe falha e o revisor fica indisponível)
+if grep -qxF ': "${HOME:=/root}"; export HOME' "$CC" \
+   && grep -qxF '[ -n "${NODE_EXTRA_CA_CERTS:-}" ] || { [ -r /root/.ccr/ca-bundle.crt ] && export NODE_EXTRA_CA_CERTS=/root/.ccr/ca-bundle.crt; }' "$CC"; then ok comprimido_certificado
+else falha comprimido_certificado "lançador sem a linha do HOME ou do NODE_EXTRA_CA_CERTS: $CC"; fi
+
 # --- canario_executavel: o canário padrão do kit (verificar_instalacao.sh) é executável como sai do git, senão
 # conferir_claude_versao o dá por "ausente" e toda versão nova do Claude bloqueia (achado no ensaio real, 13/12)
 CAN_PADRAO=$(dirname "$INSTALAR_VERSAO")/verificar_instalacao.sh
