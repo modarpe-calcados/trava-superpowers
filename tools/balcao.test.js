@@ -38,8 +38,8 @@ const REVISOR_FALSO = "'use strict';\n" +
   "  mantem_a: () => SO({ aprovado: false, motivos: ['m'], pontos: [{ tipo: 'bloqueante', texto: 'PONTO_MA: o 7 continua especial', mantem: 1 }, { tipo: 'bloqueante', texto: 'PONTO_NA: novo ponto', mantem: 3 }] }),\n" +
   "  mantem_b: () => SO({ aprovado: false, motivos: ['m'], pontos: [{ tipo: 'bloqueante', texto: 'PONTO_MB: o 7 segue especial', mantem: 1 }, { tipo: 'bloqueante', texto: 'PONTO_NB: o novo segue', mantem: 2 }] }),\n" +
   "  indisponivel: () => { throw new Error('revisor falso indisponível'); },\n" +
-  "  ecoa_token: () => { throw new Error('rede caiu; token=' + tok() + ' ' + 'y'.repeat(300)); },\n" +
-  "  ecoa_token_corte: () => { throw new Error('x'.repeat(195) + tok()); },\n" +
+  "  ecoa_token: () => { throw new Error('rede caiu; token=' + tok() + ' ' + 'y'.repeat(1000)); },\n" +
+  "  ecoa_token_corte: () => { throw new Error('x'.repeat(895) + tok()); },\n" +
   "  lento: () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500); return APROVA; },\n" +
   "  json_invalido: () => JSON.stringify(APROVA),\n" +
   "  string_true: () => SO({ aprovado: 'true', motivos: [], pontos: [] }),\n" +
@@ -55,6 +55,7 @@ const REVISOR_FALSO = "'use strict';\n" +
   "  aprova: () => PLANO('aprova'), reprova: () => PLANO('reprova'), fora: () => PLANO('fora_do_plano_mestre'),\n" +
   "  indisponivel: () => { throw new Error('revisor falso indisponível'); },\n" +
   "  ecoa_token: () => { throw new Error('plano: rede caiu; token=' + tok() + ' ' + 'y'.repeat(300)); },\n" +
+  "  causa_longa: () => { throw new Error('plano: causa longa ' + 'z'.repeat(681)); },\n" +
   "  schema_do_green: () => APROVA,\n" +
   "  veredito_estranho: () => SO({ veredito: 'talvez', motivos: [] }),\n" +
   "  campo_extra: () => SO({ veredito: 'aprova', motivos: [], aprovado: true }),\n" +
@@ -354,7 +355,7 @@ async function provaRevisorLigado() {
     // T5: tudo que não é aprovado estrito vira "revisor indisponível", sem gastar tentativa de código.
     const T5 = [['exceção', 'indisponivel'], ['estoura o prazo (aprova tarde)', 'lento'], ['JSON em string', 'json_invalido'],
       ['aprovado "true" string', 'string_true'], ['campo extra', 'campo_extra'], ['stop_reason max_tokens', 'stop_max_tokens'],
-      ['erro que ecoa o token', 'ecoa_token'], ['erro longo com o token no corte dos 200', 'ecoa_token_corte']];
+      ['erro que ecoa o token', 'ecoa_token'], ['erro longo com o token no corte dos 900', 'ecoa_token_corte']];
     let indisp = 0;
     const headRed1 = headRed;
     const textosT5 = []; // a recusa de cada variante (o item 6 confere a causa nela)
@@ -386,17 +387,17 @@ async function provaRevisorLigado() {
       const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
       confere('item 6: cada linha é {data ISO, etapa "green", red_commit, causa} e nada mais', linhas.length > 0 && linhas.every(l =>
         Object.keys(l).sort().join(',') === 'causa,data,etapa,red_commit' && l.etapa === 'green' && ISO.test(l.data) && /^[0-9a-f]{40}$/.test(l.red_commit) &&
-        typeof l.causa === 'string' && l.causa !== '' && l.causa.length <= 200), bruto.slice(0, 300));
+        typeof l.causa === 'string' && l.causa !== '' && l.causa.length <= 900), bruto.slice(0, 300));
       const ln = (i) => linhas[i] || {};
       confere('item 6: a causa da exceção é a mensagem do revisor, no RED certo',
         ln(0).causa === 'revisor falso indisponível' && ln(0).red_commit === headRed1, JSON.stringify(ln(0)));
       confere('item 6: a causa do atraso é dita', ln(1).causa === 'revisor respondeu depois do prazo' && ln(1).red_commit === headRed1, JSON.stringify(ln(1)));
       confere('item 6: as variantes do 2º RED ficam com o red_commit do 2º RED', [4, 5, 6, 7].every(i => ln(i).red_commit === headRed) &&
         headRed !== headRed1, linhas.map(l => l.red_commit));
-      confere('item 6: a causa que ecoa o token sai com [token] e truncada a 200',
-        /^rede caiu; token=\[token\] y+$/.test(ln(6).causa || '') && ln(6).causa.length === 200, JSON.stringify(ln(6)).slice(0, 300));
-      confere('item 6: o token é tirado ANTES do corte dos 200 (nem um pedaço dele no log)',
-        ln(7).causa === 'x'.repeat(195) + '[toke', JSON.stringify(ln(7)).slice(0, 300));
+      confere('item 6: a causa que ecoa o token sai com [token] e truncada a 900',
+        /^rede caiu; token=\[token\] y+$/.test(ln(6).causa || '') && ln(6).causa.length === 900, JSON.stringify(ln(6)).slice(0, 300));
+      confere('item 6: o token é tirado ANTES do corte dos 900 (nem um pedaço dele no log)',
+        ln(7).causa === 'x'.repeat(895) + '[toke', JSON.stringify(ln(7)).slice(0, 300));
       confere('item 6: o token nunca aparece no indisponivel.log', bruto !== '' && !bruto.includes(TOK_T5) && !bruto.includes(TOK_T5.slice(0, 12)), null);
       const st = fs.existsSync(arqLog) ? fs.statSync(arqLog) : null;
       confere('item 6: indisponivel.log é 0600', st && (st.mode & 0o777) === 0o600, st && (st.mode & 0o777).toString(8));
@@ -1913,7 +1914,8 @@ async function provaPlanoCausaIndisponivel() {
     const arqLog = path.join(p.env.BALCAO_PARECERES, 'indisponivel.log');
     const lerLog = () => fs.existsSync(arqLog) ? fs.readFileSync(arqLog, 'utf8') : '';
     const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
-    const eventos = [['ecoa_token', /^plano: rede caiu; token=/], ['schema_do_green', /^campos fora do schema/], ['veredito_estranho', /^veredito fora da lista/]];
+    const eventos = [['ecoa_token', /^plano: rede caiu; token=/], ['schema_do_green', /^campos fora do schema/], ['veredito_estranho', /^veredito fora da lista/],
+      ['causa_longa', /^plano: causa longa z{681}$/]];
     const textosPl = [];
     for (const [m] of eventos) {
       modo(m);
@@ -1927,14 +1929,18 @@ async function provaPlanoCausaIndisponivel() {
     confere('PLCAUSA: uma linha JSON por evento do plano em indisponivel.log', linhas.length === eventos.length && linhas.every(Boolean), bruto.slice(0, 400));
     confere('PLCAUSA: cada linha é {data ISO, etapa "plano", sessao, causa} e nada mais', linhas.length === eventos.length && linhas.every(l => l &&
       Object.keys(l).sort().join(',') === 'causa,data,etapa,sessao' && ISO.test(l.data) && l.etapa === 'plano' && l.sessao === SESSAO_TESTE &&
-      typeof l.causa === 'string' && l.causa.length <= 200), bruto.slice(0, 400));
+      typeof l.causa === 'string' && l.causa.length <= 900), bruto.slice(0, 400));
     confere('PLCAUSA: a causa de cada evento é a do revisor (exceção / fora do schema / veredito)',
       linhas.length === eventos.length && eventos.every(([, re], i) => linhas[i] && re.test(linhas[i].causa)), bruto.slice(0, 400));
-    confere('PLCAUSA: o token nunca aparece no log (tirado antes do corte de 200)',
+    confere('PLCAUSA: o token nunca aparece no log (tirado antes do corte de 900)',
       bruto !== '' && !bruto.includes(TOK) && !bruto.includes(TOK.slice(0, 12)) && linhas[0] && linhas[0].causa.includes('[token]'), bruto.slice(0, 300));
     confere('PLCAUSA: a recusa termina com " Causa: " + a causa gravada no log, sem o token',
       linhas.length === eventos.length && textosPl.every((t, i) => linhas[i] && t.endsWith(' mais tarde. Causa: ' + linhas[i].causa) && !t.includes(TOK) && !t.includes(TOK.slice(0, 12))),
       textosPl.join(' | ').slice(0, 400));
+    // TAG_DET: a causa do revisor (que agora traz o fim do stdout/stderr do CLI) não é mais cortada em 200.
+    confere('TAG_DET: causa de 700 caracteres chega inteira à recusa do plano',
+      textosPl[3] !== undefined && textosPl[3].endsWith(' Causa: plano: causa longa ' + 'z'.repeat(681)) &&
+      ('plano: causa longa ' + 'z'.repeat(681)).length === 700, (textosPl[3] || '').slice(-120));
     let st = null; try { st = fs.statSync(arqLog); } catch (e) {}
     confere('PLCAUSA: indisponivel.log é 0600', !!st && (st.mode & 0o777) === 0o600, st && (st.mode & 0o777).toString(8));
     fs.rmSync(dirTok, { recursive: true, force: true });

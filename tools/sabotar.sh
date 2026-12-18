@@ -312,13 +312,15 @@ sabota "item 5 (proxy): proxy vaza para o env do código do agente" "  const env
 sabota "item 5 (proxy): produção ignora o arquivo do proxy" "const revisorReal = criarRevisorCli(executarAssincrono, null," "s#(modoTeste() && process.env.BALCAO_PROXY_REVISOR) || PROXY_REVISOR);#'/nao-existe/revisor.proxy');#"
 # Régua nova, item 6: causa do indisponível em <PARECERES>/indisponivel.log, sem o token.
 sabota "item 6: causa do indisponível descartada" "const causaGreen = registrarIndisponivel({ etapa: 'green', red_commit: pend.red }, parecer.causa);" "s#const causaGreen = registrarIndisponivel({ etapa: 'green', red_commit: pend.red }, parecer.causa);#const causaGreen = '';#"
-sabota "item 6: token no indisponivel.log" "causa: semToken(String(causa), token).slice(0, 200) };" "s#causa: semToken(String(causa), token).slice(0, 200) };#causa: String(causa).slice(0, 200) };#"
-sabota "item 6: token tirado depois do corte (sobra pedaço)" "causa: semToken(String(causa), token).slice(0, 200) };" "s#causa: semToken(String(causa), token).slice(0, 200) };#causa: semToken(String(causa).slice(0, 200), token) };#"
+sabota "item 6: token no indisponivel.log" "causa: semToken(String(causa), token).slice(0, CORTE_CAUSA) };" "s#causa: semToken(String(causa), token).slice(0, CORTE_CAUSA) };#causa: String(causa).slice(0, CORTE_CAUSA) };#"
+sabota "item 6: token tirado depois do corte (sobra pedaço)" "causa: semToken(String(causa), token).slice(0, CORTE_CAUSA) };" "s#causa: semToken(String(causa), token).slice(0, CORTE_CAUSA) };#causa: semToken(String(causa).slice(0, CORTE_CAUSA), token) };#"
 # PLCAUSA: a causa do "revisor indisponível" do PLANO também vai para indisponivel.log (etapa "plano", sessao).
 sabota "PLCAUSA: causa do indisponível do plano descartada" "? registrarIndisponivel({ etapa: 'plano', sessao: ctx.sessao }, parecer.causa) : '';" "s#? registrarIndisponivel({ etapa: 'plano', sessao: ctx.sessao }, parecer.causa) : '';#? '' : '';#"
 # TAG_RC: a recusa "revisor indisponível" termina com " Causa: <causa>" (a mesma do log, sem o token).
 sabota "TAG_RC: recusa do GREEN sem a causa" "código restaurado. Causa: ' + causaGreen);" "s#código restaurado. Causa: ' + causaGreen);#código restaurado.');#"
 sabota "TAG_RC: recusa do plano sem a causa" "mais tarde. Causa: ' + causaPlano);" "s#mais tarde. Causa: ' + causaPlano);#mais tarde.');#"
+# TAG_DET: a causa do revisor (com o fim do stdout/stderr do CLI) é cortada em 900, não em 200.
+sabota "TAG_DET: corte da causa volta a 200" "const CORTE_CAUSA = 900;" "s#const CORTE_CAUSA = 900;#const CORTE_CAUSA = 200;#"
 # ---------- A3: config do projeto ----------
 sabota_valid "A3.1: validador da SP alterado (aceita -r de pré-carga)" "'--require', '-r', '--loader'" "s#'--require', '-r', '--loader'#'--require', '--loader'#"
 sabota_limp "A3.7: varredura não remove nada" "      fs.rmSync(path.join(pasta, n), { recursive: true, force: true });" "s#      fs.rmSync(path.join(pasta, n), { recursive: true, force: true });#      void 0;#"

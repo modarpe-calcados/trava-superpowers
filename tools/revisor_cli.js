@@ -124,6 +124,17 @@ function lerToken(arq) {
 // Tira o valor de qualquer texto que vá para mensagem de erro (e daí para log ou registro).
 const semToken = (texto, token) => (token && token !== MARCADOR_REDE ? String(texto).split(token).join('[token]') : String(texto));
 
+// TAG_DET: o que o CLI disse quando falhou — fim do stdout e do stderr, numa linha só, sem o token. Do stderr sai
+// toda linha que começa com "[pxpipe] warp" (ela repete o prompt inteiro do sistema). Cada parte: últimos 300 chars.
+const FIM_SAIDA = 300;
+function fimSaida(texto, token, tirarWarp) {
+  let linhas = semToken(texto == null ? '' : texto, token).split(/\r\n|\r|\n/);
+  linhas = linhas.filter(l => l.trim() !== '' && !(tirarWarp && l.startsWith('[pxpipe] warp')));
+  const s = linhas.join(' | ').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').slice(-FIM_SAIDA);
+  return s.trim() === '' ? '(vazio)' : s;
+}
+const detalheCli = (r, token) => ' — saída: ' + fimSaida(r.stdout, token, false) + ' — erro: ' + fimSaida(r.stderr, token, true);
+
 // Régua nova, item 5 (PR #4 7556088790): proxy do revisor. Na célula o balcão sobe via sudo (env_reset) e o CLI
 // sem HTTPS_PROXY não passa pelo proxy do sbx (tls_untrusted_ca). Lido NA HORA de cada chamada (uma linha, trim).
 // Não existe → null: roda como antes (nuvem). Existe → tem de casar EXATAMENTE http://host:porta (sem usuário/senha,
@@ -175,8 +186,8 @@ function criarRevisorCli(executar, iso, arqToken, arqProxy, arqCa) {
       fs.rmSync(cwd, { recursive: true, force: true });
     };
     const trata = r => {
-      if (r.error) throw new Error('CLI do revisor falhou: ' + semToken(r.error.message, token).slice(0, 200));
-      if (r.status !== 0) throw new Error('CLI do revisor saiu com ' + r.status + ' ' + String(r.signal || ''));
+      if (r.error) throw new Error('CLI do revisor falhou: ' + semToken(r.error.message, token).slice(0, 200) + detalheCli(r, token));
+      if (r.status !== 0) throw new Error('CLI do revisor saiu com ' + r.status + ' ' + String(r.signal || '') + detalheCli(r, token));
       // Resposta que ecoa o token não vira resposta bruta (o balcão grava a resposta em resposta_bruta): falha fechado.
       const segredo = token === MARCADOR_REDE ? null : token; // o marcador é público, não segredo
       if (segredo !== null && String(r.stdout).includes(segredo)) throw new Error('CLI do revisor devolveu o token na saída; resposta descartada');

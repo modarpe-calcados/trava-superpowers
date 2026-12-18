@@ -304,6 +304,30 @@ confere('flagsAusentes: help vazio → acusa todas', cli.flagsAusentes('').lengt
         e instanceof Error && !String(e.message).includes(TOK) && !String(e.stack).includes(TOK) && !JSON.stringify(r || '').includes(TOK),
         [e && String(e.message).slice(0, 200), r]);
     }
+    // TAG_DET: a recusa "revisor indisponível" diz O QUE o CLI disse (fim do stdout e do stderr), sem o token e sem a
+    // linha "[pxpipe] warp" (ela repete o prompt inteiro do sistema). O começo da mensagem continua igual.
+    {
+      const resp = {
+        status: 1, signal: null,
+        stdout: JSON.stringify({ is_error: true, result: 'API Error: 401 x ' + TOK }),
+        stderr: '[pxpipe] warp exec → claude -p --system-prompt SEGREDO-DO-PROMPT ' + TOK + '\nboom final ' + TOK + '\n',
+      };
+      const { executar } = falso(resp);
+      const e = lanca(() => cli.criarRevisorCli(executar, SEM_GER, arqTok)(PEDIDO, { tempoMs: 1000 }));
+      const m = e ? String(e.message) : '';
+      confere('TAG_DET: status 1 → mensagem traz o stdout (API Error: 401) e o fim do stderr (boom final)',
+        /^CLI do revisor saiu com 1/.test(m) && m.includes('API Error: 401') && m.includes('boom final'), m);
+      confere('TAG_DET: status 1 → sem a linha [pxpipe] warp (SEGREDO-DO-PROMPT) e sem o token',
+        e instanceof Error && !m.includes('SEGREDO-DO-PROMPT') && !m.includes(TOK) && !/\n/.test(m), m);
+    }
+    {
+      const err = Object.assign(new Error('spawnSync /usr/bin/unshare ETIMEDOUT'), { code: 'ETIMEDOUT' });
+      const { executar } = falso({ error: err, status: null, signal: 'SIGKILL', stdout: '', stderr: 'primeira\nultima linha' });
+      const e = lanca(() => cli.criarRevisorCli(executar, SEM_GER, arqTok)(PEDIDO, { tempoMs: 1000 }));
+      const m = e ? String(e.message) : '';
+      confere('TAG_DET: erro ETIMEDOUT → mensagem traz ETIMEDOUT e o stderr parcial (ultima linha)',
+        /^CLI do revisor falhou: /.test(m) && m.includes('ETIMEDOUT') && m.includes('ultima linha') && m.includes('(vazio)'), m);
+    }
   } finally {
     fs.rmSync(dirTok, { recursive: true, force: true });
   }

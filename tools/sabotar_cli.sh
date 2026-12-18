@@ -70,5 +70,7 @@ sabota "t7: resposta que cita o marcador vira eco de token" "const segredo = tok
 sabota "t7: semToken redige o marcador público" "(token && token !== MARCADOR_REDE ? String(texto)" "(token ? String(texto)"
 sabota "TAG_CA: filho sem NODE_EXTRA_CA_CERTS (lançador antigo → 502)" \
   "    if (!env.NODE_EXTRA_CA_CERTS && caLegivel(arqCaR)) env.NODE_EXTRA_CA_CERTS = arqCaR; // TAG_CA: só nesta cópia"$'\n' ""
+# TAG_DET: a falha do CLI diz o que ele disse (fim do stdout e do stderr, sem o token e sem a linha [pxpipe] warp).
+sabota "TAG_DET: saída do CLI descartada de novo" "const detalheCli = (r, token) => ' — saída: '" "const detalheCli = (r, token) => '' && ' — saída: '"
 
 termina

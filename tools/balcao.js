@@ -387,7 +387,7 @@ function garantirLimpo() {
 // Régua nova, item 6: a causa do "revisor indisponível" não fica muda. Vai para <PARECERES>/indisponivel.log
 // (root 0600, na pasta 0700, uma linha JSON por evento: data ISO, etapa, causa; no GREEN etapa "green" + red_commit,
 // no PLANO etapa "plano" + sessao), sem o token (semToken ANTES
-// do corte em 200, para não sobrar pedaço dele). A recusa ao agente termina com " Causa: <a mesma causa>" (TAG_RC); o contador
+// do corte em CORTE_CAUSA = 900, para não sobrar pedaço dele). A recusa ao agente termina com " Causa: <a mesma causa>" (TAG_RC); o contador
 // não muda de formato. Falha ao ler o token ou ao gravar o log não muda o veredito.
 // AJDR D1 (item 1): recusas por TESTE (o teste visível do RED) contadas por projeto + arquivo
 // do RED desde o último GREEN aceito, em <pareceres>/depuracao (root, 0700; o agente não alcança). Não zera por RED
@@ -460,13 +460,15 @@ function skillNoTranscript(transcript, skill, marco) {
 }
 function zerarDepuracao(teste) { gravarDepuracao({ arquivo: teste, recusas: 0 }); }
 
-// Devolve a causa como gravada (sem o token, 200 chars): a recusa ao agente termina com ela (TAG_RC).
+// Devolve a causa como gravada (sem o token, até CORTE_CAUSA chars): a recusa ao agente termina com ela (TAG_RC).
+// TAG_DET: 900 cabe a mensagem do revisor_cli com o fim do stdout e do stderr do CLI (300 cada).
+const CORTE_CAUSA = 900;
 function registrarIndisponivel(campos, causa) {
   let dita = 'não registrada';
   try {
     let token = null;
     try { token = lerToken((modoTeste() && process.env.BALCAO_TOKEN_REVISOR) || TOKEN_REVISOR); } catch (e) { token = null; }
-    const linha = { data: new Date().toISOString(), ...campos, causa: semToken(String(causa), token).slice(0, 200) };
+    const linha = { data: new Date().toISOString(), ...campos, causa: semToken(String(causa), token).slice(0, CORTE_CAUSA) };
     dita = linha.causa;
     garantirPareceres();
     const arq = path.join(PARECERES, 'indisponivel.log');
@@ -1269,7 +1271,7 @@ async function revisaoFinal(base, head, revisor = revisorReal) {
   try {
     resposta = await revisor(pedido, { tempoMs: TEMPO_REVISOR_MS });
     parecer = interpretarResposta(resposta);
-  } catch (e) { parecer = { resultado: 'indisponivel', causa: String(e && e.message).slice(0, 200) }; }
+  } catch (e) { parecer = { resultado: 'indisponivel', causa: String(e && e.message).slice(0, CORTE_CAUSA) }; }
   return { ...parecer, sha256: sha256(JSON.stringify({ prompt_sha256: pedido.prompt_sha256, resposta_bruta: resposta === undefined ? null : resposta })) };
 }
 
