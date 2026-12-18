@@ -2283,6 +2283,87 @@ async function provaPlanoRevisor() {
       x = await p.com('registrar_plano', { conteudo: PLANO_OK }, { transcript_path: tSo });
       confere('AJPLANO B: transcript sem mensagem do humano → recusa sem chamar o revisor', x.erro && /pedido da sessão/.test(x.texto) && p.chamadas() === 0, x.texto);
     }
+    // 9. TAG_SEMENTE (18/12, medido na nuvem): a sessão aberta pela coordenadora (create_session com prompt) chega com a
+    // 1ª linha de usuário origin "task-notification". Essa 1ª mensagem é a SEMENTE (nada a antecede) e vale como pedido,
+    // de qualquer origin; depois dela só entram mensagens origin human. Destravar escalada continua SÓ humano.
+    {
+      const SEMENTE = 'SEMENTE_DA_COORDENADORA_b41f implemente dobro(n)';
+      const sem = (nome, extra) => {
+        const f = path.join(DIR_TRANSCRIPTS, nome + '.jsonl');
+        fs.writeFileSync(f, [
+          { type: 'summary', summary: 'x' },
+          { type: 'user', isMeta: true, message: { role: 'user', content: 'CAVEAT_META_NAO_CONTA' } },
+          { type: 'user', origin: { kind: 'task-notification' }, isSidechain: false, userType: 'external', entrypoint: 'remote',
+            message: { role: 'user', content: [{ type: 'text', text: SEMENTE }] } },
+          { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } },
+          { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'z', content: 'RESULTADO_NAO_CONTA_s1' }] } },
+          ...extra,
+        ].map(o => JSON.stringify(o)).join('\n') + '\n');
+        return f;
+      };
+      // (a) só a semente, nenhuma mensagem human → aceita e o revisor recebe a semente.
+      const tA = sem('semente-so', []);
+      p = await novo();
+      p.modo('aprova');
+      x = await p.com('registrar_plano', { conteudo: PLANO_OK }, { transcript_path: tA });
+      let pA = {}; try { pA = p.pedido(); } catch (e) {}
+      const uA = String(pA.usuario || '');
+      confere('SEMENTE: 1ª mensagem task-notification sem nenhuma human → registrar_plano ACEITA e o pedido leva a semente',
+        !x.erro && /PLANO ACEITO/.test(x.texto) && p.chamadas() === 1 && uA.includes(SEMENTE) && !uA.includes('CAVEAT_META_NAO_CONTA') &&
+        !uA.includes('RESULTADO_NAO_CONTA_s1'), x.texto + ' | ' + uA.slice(0, 200));
+      // (b) task-notification DEPOIS da semente nunca entra; human depois da semente entra, em ordem, marcada.
+      const tB = sem('semente-notif', [
+        { type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: 'NOTIFICACAO_POSTERIOR_NAO_ENTRA_e7c2' } },
+        { type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: 'HUMANO_DEPOIS_DA_SEMENTE_3d9b' } },
+        { type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: [{ type: 'text', text: 'NOTIFICACAO_FINAL_NAO_ENTRA_51aa' }] } },
+      ]);
+      p = await novo();
+      p.modo('aprova');
+      x = await p.com('registrar_plano', { conteudo: PLANO_OK }, { transcript_path: tB });
+      let pB = {}; try { pB = p.pedido(); } catch (e) {}
+      const uB = String(pB.usuario || '');
+      const s1 = uB.indexOf(SEMENTE), s2 = uB.indexOf('HUMANO_DEPOIS_DA_SEMENTE_3d9b');
+      confere('SEMENTE: task-notification depois da semente NÃO entra; semente e human em ordem, a human marcada como a mais recente',
+        !x.erro && s1 >= 0 && s2 > s1 && uB.includes('(a mais recente)\nHUMANO_DEPOIS_DA_SEMENTE_3d9b') &&
+        !uB.includes('NOTIFICACAO_POSTERIOR_NAO_ENTRA_e7c2') && !uB.includes('NOTIFICACAO_FINAL_NAO_ENTRA_51aa') &&
+        uB.split(SEMENTE).length === 2, uB.slice(0, 400));
+      // A 1ª já human: não duplica (a suíte inteira usa esse cabeçalho; aqui conferimos que aparece uma vez só).
+      p = await novo();
+      p.modo('aprova');
+      x = await p.com('registrar_plano', { conteudo: PLANO_OK });
+      let pH = {}; try { pH = p.pedido(); } catch (e) {}
+      confere('SEMENTE: 1ª mensagem já human não duplica no pedido', !x.erro && String(pH.usuario || '').split(PEDIDO_DA_SESSAO).length === 2,
+        String(pH.usuario || '').slice(0, 300));
+      // (c) escalado numa sessão-semente: a semente e as notificações não destravam; só uma human nova destrava.
+      const tC = sem('semente-escala', []);
+      const comC = (c, arg) => p.com(c, arg, { transcript_path: tC });
+      p = await novo();
+      p.modo('fora');
+      x = await comC('registrar_plano', { conteudo: PLANO_OK });
+      let mC = {}; try { mC = JSON.parse(fs.readFileSync(p.escalado, 'utf8')); } catch (e) {}
+      confere('SEMENTE: sessão-semente escala e o marcador conta 0 humanas (a semente não conta)',
+        x.erro && /plano_escalado/.test(x.texto) && fs.existsSync(p.escalado) && mC.humanas === 0, x.texto + ' | ' + JSON.stringify(mC));
+      p.modo('aprova');
+      const cC = p.chamadas();
+      x = await comC('registrar_plano', { conteudo: PLANO_OK });
+      confere('SEMENTE: escalado sem human nova continua escalado (a semente não destrava)', x.erro && /plano_escalado/.test(x.texto) && p.chamadas() === cC, x.texto);
+      fs.appendFileSync(tC, JSON.stringify({ type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: 'pode seguir' } }) + '\n');
+      x = await comC('registrar_plano', { conteudo: PLANO_OK });
+      confere('SEMENTE: task-notification depois da escalada não destrava', x.erro && /plano_escalado/.test(x.texto) && p.chamadas() === cC && fs.existsSync(p.escalado), x.texto);
+      // Marcador antigo sem contagem numa sessão-semente: conta só humanas (0); a semente não vira "mensagem nova".
+      fs.writeFileSync(p.escalado, JSON.stringify({ sessao: SESSAO_TESTE, causa: 'antigo', motivos: [], data: '2026-12-18T01:18:00.000Z' }) + '\n');
+      x = await comC('registrar_plano', { conteudo: PLANO_OK });
+      let mC2 = {}; try { mC2 = JSON.parse(fs.readFileSync(p.escalado, 'utf8')); } catch (e) {}
+      confere('SEMENTE: marcador antigo numa sessão-semente grava 0 humanas e continua escalado',
+        x.erro && /plano_escalado/.test(x.texto) && p.chamadas() === cC && mC2.humanas === 0, x.texto + ' | ' + JSON.stringify(mC2));
+      fs.appendFileSync(tC, JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: 'RESPOSTA_HUMANA_SEMENTE_c0de pode seguir' } }) + '\n');
+      x = await comC('registrar_plano', { conteudo: PLANO_OK });
+      let pC = {}; try { pC = p.pedido(); } catch (e) {}
+      const uC = String(pC.usuario || '');
+      confere('SEMENTE: human nova destrava; o revisor julga com a semente e a resposta',
+        !x.erro && /PLANO ACEITO/.test(x.texto) && p.chamadas() === cC + 1 && !fs.existsSync(p.escalado) &&
+        uC.indexOf(SEMENTE) >= 0 && uC.indexOf('RESPOSTA_HUMANA_SEMENTE_c0de') > uC.indexOf(SEMENTE), x.texto + ' | ' + uC.slice(0, 300));
+    }
   } catch (e) { falhas++; console.log('FALHA- AJPLANO B exceção: ' + e.message); }
   finally { for (const p of projetos) p.fim(); }
 }

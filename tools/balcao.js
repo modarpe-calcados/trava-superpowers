@@ -750,10 +750,14 @@ function textoDaMensagem(m) {
   if (!Array.isArray(m.content)) return '';
   return m.content.filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n');
 }
-// Mensagens do humano no transcript (JSONL do Claude Code) do despacho, em ordem. Lido pelo balcão (root), caminho
-// absoluto, sem seguir link, arquivo comum. Só conta o que o humano digitou (origin.kind "human", medido no CLI
-// 2.1.337): meta, outra sessão, notificação, resumo da compactação, ajudante e resultado de ferramenta ficam de fora.
-function mensagensDoHumano(transcript) {
+// Mensagens de usuário do transcript (JSONL do Claude Code) do despacho, em ordem. Lido pelo balcão (root), caminho
+// absoluto, sem seguir link, arquivo comum. Devolve { semente, humanas }:
+// - humanas: só o que o humano digitou (origin.kind "human", medido no CLI 2.1.337); meta, outra sessão, notificação,
+//   resumo da compactação, ajudante e resultado de ferramenta ficam de fora. É o que conta para DESTRAVAR.
+// - semente (TAG_SEMENTE, 18/12): a 1ª mensagem de usuário (não meta, não sidechain, não resumo, com texto) se tiver
+//   origin de QUALQUER kind — a sessão aberta pela coordenadora chega com origin "task-notification". Só a 1ª: uma
+//   notificação depois dela (aviso de tarefa, texto que o agente influencia) nunca vira semente. null se não houver.
+function mensagensDaSessao(transcript) {
   if (typeof transcript !== 'string' || !path.isAbsolute(transcript)) throw new Error('transcript_path do despacho não é caminho absoluto');
   const fd = fs.openSync(transcript, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   let bruto;
@@ -763,23 +767,29 @@ function mensagensDoHumano(transcript) {
     if (st.size > MAX_TRANSCRICAO) throw new Error('transcript grande demais');
     bruto = fs.readFileSync(fd, 'utf8');
   } finally { fs.closeSync(fd); }
-  const msgs = [];
+  const humanas = [];
+  let semente = null, primeira = true;
   for (const linha of bruto.split('\n')) {
     if (!linha.trim()) continue;
     let o; try { o = JSON.parse(linha); } catch (e) { continue; }
     if (!o || o.type !== 'user' || o.isMeta || o.isSidechain || o.isCompactSummary || !o.message) continue;
-    if (!o.origin || o.origin.kind !== 'human') continue;
     const t = textoDaMensagem(o.message).trim();
-    if (t) msgs.push(t);
+    if (!t) continue;
+    if (primeira) { primeira = false; if (o.origin && typeof o.origin === 'object') semente = { texto: t, humana: o.origin.kind === 'human' }; }
+    if (!o.origin || o.origin.kind !== 'human') continue;
+    humanas.push(t);
   }
-  return msgs;
+  return { semente, humanas };
 }
+function mensagensDoHumano(transcript) { return mensagensDaSessao(transcript).humanas; }
 // PEDIDO VIVO (18/12): o pedido da sessão = TODAS as mensagens do humano, em ordem, a mais recente marcada. Antes só
 // a 1ª ia ao revisor, e a sessão longa que mudava de assunto ficava presa no pedido antigo. Se passar do limite,
-// cortam-se as mais antigas (a mais recente sempre vai inteira).
+// cortam-se as mais antigas (a mais recente sempre vai inteira). TAG_SEMENTE: a semente não humana vem antes delas
+// (a humana já é a 1ª das humanas: não duplica).
 function pedidoDaSessao(transcript) {
-  const msgs = mensagensDoHumano(transcript);
-  if (!msgs.length) throw new Error('transcript sem mensagem do humano');
+  const { semente, humanas } = mensagensDaSessao(transcript);
+  const msgs = semente && !semente.humana ? [semente.texto].concat(humanas) : humanas;
+  if (!msgs.length) throw new Error('transcript sem a semente nem mensagem do humano');
   const txt = msgs.map((t, i) => '## Mensagem ' + (i + 1) + (i === msgs.length - 1 ? ' (a mais recente)' : '') + '\n' + t).join('\n\n');
   if (txt.length <= MAX_PEDIDO_SESSAO) return txt;
   return '[... mensagens antigas cortadas]\n' + txt.slice(txt.length - MAX_PEDIDO_SESSAO);

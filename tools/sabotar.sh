@@ -805,7 +805,7 @@ sabota "LIVRES-2 juntar ignora mudanças fora dos livres" "    if (ruins.length)
 sabota "LIVRES-2 juntar desfeito perde os livres pendentes" "    if (hLivres !== h0) git('reset', '-q', h0);" "s#    if (hLivres !== h0) git('reset', '-q', h0);#    ;#"
 # PEDIDO VIVO + SAÍDA NA CONVERSA (18/12): o revisor do plano lê TODAS as mensagens do humano (origin human), e o
 # plano escalado destrava só com mensagem NOVA do humano nesta conversa (nada mais destrava).
-sabota "PEDIDO VIVO só a 1ª mensagem do humano" "  const msgs = mensagensDoHumano(transcript);" "s#  const msgs = mensagensDoHumano(transcript);#  const msgs = mensagensDoHumano(transcript).slice(0, 1);#"
+sabota "PEDIDO VIVO só a 1ª mensagem do humano" "  const msgs = semente && !semente.humana ? [semente.texto].concat(humanas) : humanas;" "s#\[semente.texto\].concat(humanas) : humanas;#[semente.texto].concat(humanas) : humanas.slice(0, 1);#"
 sabota "PEDIDO VIVO aceita mensagem sem origin humano" "    if (!o.origin || o.origin.kind !== 'human') continue;" "s#    if (!o.origin || o.origin.kind !== 'human') continue;#    ;#"
 sabota "PEDIDO VIVO aceita resumo da compactação" "o.isSidechain || o.isCompactSummary || !o.message" "s#o.isSidechain || o.isCompactSummary || !o.message#o.isSidechain || !o.message#"
 sabota "PEDIDO VIVO aceita linha meta" "if (!o || o.type !== 'user' || o.isMeta || o.isSidechain || o.isCompactSummary" "s#if (!o || o.type !== 'user' || o.isMeta || o.isSidechain || o.isCompactSummary#if (!o || o.type !== 'user' || o.isSidechain || o.isCompactSummary#"
@@ -818,6 +818,14 @@ sabota "SAÍDA escalada grava sem a contagem" ", data: new Date().toISOString(),
 sabota "SAÍDA destrava sem apagar o pedido de decisão" ", DECISOES && path.join(DECISOES, 'plano-' + ctx.sessao + '.json'), arq]" "s#, DECISOES && path.join(DECISOES, 'plano-' + ctx.sessao + '.json'), arq#, arq#"
 sabota "SAÍDA recusa não manda perguntar nesta conversa" "Pare: explique ao humano, nesta conversa," "s#Pare: explique ao humano, nesta conversa,#Pare e aguarde. Explique ao humano,#"
 sabota_revp "PEDIDO VIVO título volta a 1ª mensagem" "todas as mensagens do humano, em ordem; a mais recente vale quando muda o rumo" "s#todas as mensagens do humano, em ordem; a mais recente vale quando muda o rumo#1ª mensagem do humano#"
+# TAG_SEMENTE (18/12): a 1ª mensagem de usuário (com origin de qualquer kind) é a semente e vai ao revisor; depois dela
+# só origin human. Destravar a escalada continua contando SÓ humanas (a semente não conta, nem na escalada nem depois).
+sabota "SEMENTE pedido ignora a semente" "  const msgs = semente && !semente.humana ? [semente.texto].concat(humanas) : humanas;" "s#  const msgs = semente && !semente.humana ? \[semente.texto\].concat(humanas) : humanas;#  const msgs = humanas;#"
+sabota "SEMENTE semente humana duplica no pedido" "  const msgs = semente && !semente.humana ? [semente.texto].concat(humanas) : humanas;" "s#  const msgs = semente && !semente.humana ?#  const msgs = semente ?#"
+sabota "SEMENTE semente conta para destravar" "  let n; try { n = mensagensDoHumano(ctx.transcript).length; } catch (e) { return false; }" "s#  let n; try { n = mensagensDoHumano(ctx.transcript).length; }#  let n; try { const s = mensagensDaSessao(ctx.transcript); n = s.humanas.length + (s.semente \&\& !s.semente.humana ? 1 : 0); }#"
+sabota "SEMENTE semente conta na escalada" "  let humanas = null; try { humanas = mensagensDoHumano(ctx.transcript).length; } catch (e) {}" "s#try { humanas = mensagensDoHumano(ctx.transcript).length; }#try { const s = mensagensDaSessao(ctx.transcript); humanas = s.humanas.length + (s.semente \&\& !s.semente.humana ? 1 : 0); }#"
+sabota "SEMENTE task-notification posterior entra no pedido" "    if (primeira) { primeira = false; if (o.origin" "s#    if (primeira) { primeira = false; if (o.origin#    { primeira = false; if (o.origin#"
+sabota "SEMENTE semente sem origin vale" "if (o.origin && typeof o.origin === 'object') semente = { texto: t, humana: o.origin.kind === 'human' };" "s#if (o.origin && typeof o.origin === 'object') semente = { texto: t, humana: o.origin.kind === 'human' };#semente = { texto: t, humana: false };#"
 
 # PORTA-CURTO: o nome curto da Skill (Superpowers como skill gerenciada em /etc/claude-code/.claude/skills) só vale
 # com SKILL.md e superpowers-skills.sha256 de root, sem escrita de grupo/outros, e o sha256 batendo, e com o diretório
