@@ -77,9 +77,9 @@ muta tools_proprio "passo 4 troca a pasta tools/ inteira (apaga os arquivos pró
 muta tools_proprio "exclude mantém a linha /tools/ da instalação antiga" \
   '!d && $0!="/tools/"' '!d'
 muta tools_proprio "exclude com /tools/ inteiro (esconde arquivos novos do projeto)" \
-  "find . -type f -printf '/tools/%P\n' | LC_ALL=C sort" "echo /tools/"
+  "kit_lista | tr '\\0' '\\n' | sed 's#^#/tools/#' | LC_ALL=C sort" "echo /tools/"
 muta tools_fora_do_git "arquivos do kit fora do info/exclude (sujam o git do projeto)" \
-  "(cd \"\$KIT/tools\" && find . -type f -printf '/tools/%P\n' | LC_ALL=C sort); " ''
+  "(kit_lista | tr '\\0' '\\n' | sed 's#^#/tools/#' | LC_ALL=C sort); " ''
 muta managed_mcp "versão antiga: managed-mcp com /opt/balcao/<sha>/balcao.js" \
   '"$CC/.managed-mcp.json.novo" "$NODE" "${PROJ#"$RAIZ"}" "$NOME"' '"$CC/.managed-mcp.json.novo" "$NODE" "/opt/balcao/$SHA" "$NOME"' \
   'args: [`${proj}/tools/balcao.js`' 'args: [`${proj}/balcao.js`'

@@ -127,6 +127,9 @@ confere_quebra() {
   else ok "$1"; fi
 }
 
+# carregado com T5_SO_FUNCOES=1 (por outro teste, ex.: t13_sem_testes.sh): só as funções acima, nenhum caso roda
+[ -n "${T5_SO_FUNCOES:-}" ] && return 0
+
 # ---------- tudo certo: troca feita, instalacao.ok com managed_sha256 do managed FINAL ----------
 cenario; TRAVA_BYTES=$(cat "$CC/trava.json"); roda
 GRAVADO=$(sed -n 's/^managed_sha256=//p' "$OK_ARQ" 2>/dev/null)
@@ -208,10 +211,14 @@ cenario; tools_do_projeto; roda
 if [ "$RC" -ne 0 ]; then falha tools_proprio_convive "rc=$RC com tools/ próprio do projeto sem colisão: $(printf '%s\n' "$SAIDA" | tail -3 | tr '\n' ' ')"
 elif [ ! -f "$OK_ARQ" ]; then falha tools_proprio_convive "instalacao.ok ausente"
 else ok tools_proprio_convive; fi
-# um arquivo do tools/ do kit que não é o balcao.js (o primeiro em ordem): sem âncora num nome que pode sair do kit
-ARQ_KIT=$(cd "$K/tools" && find . -maxdepth 1 -type f ! -name balcao.js -printf '%P\n' | LC_ALL=C sort | head -1)
-cenario; tools_do_projeto; rm "$R/home/user/fx/tools/$ARQ_KIT"; roda; confere_quebra tools_falta_arquivo_do_kit "tools/$ARQ_KIT"
-cenario; tools_do_projeto; rm "$R/home/user/fx/tools/sp_congelados/involucro_prova.mjs"; roda; confere_quebra tools_falta_arquivo_do_kit_em_subpasta "tools/sp_congelados/involucro_prova.mjs"
+# um arquivo da lista fechada do kit (kit_nuvem/tools_execucao.txt; só ela vai para o clone) na raiz de tools/ que
+# não é o balcao.js, e um numa subpasta (os primeiros em ordem): sem âncora num nome que pode sair do kit. Exige a mensagem da
+# checagem do kit: todo arquivo da lista é carregado pelo balcão, então a sonda também cai e não pode mascarar a checagem
+_lista_t5() { grep -v -e '^#' -e '^[[:space:]]*$' "$K/kit_nuvem/tools_execucao.txt" | LC_ALL=C sort; }
+ARQ_KIT=$(_lista_t5 | grep -v / | grep -vx balcao.js | head -1)
+ARQ_SUB=$(_lista_t5 | grep / | head -1)
+cenario; tools_do_projeto; rm "$R/home/user/fx/tools/$ARQ_KIT"; roda; confere_quebra tools_falta_arquivo_do_kit "não é o tools/ do kit: tools/$ARQ_KIT ausente"
+cenario; tools_do_projeto; rm "$R/home/user/fx/tools/$ARQ_SUB"; roda; confere_quebra tools_falta_arquivo_do_kit_em_subpasta "não é o tools/ do kit: tools/$ARQ_SUB ausente"
 cenario; tools_do_projeto; ln -s /etc/passwd "$R/home/user/fx/tools/planilha_definitiva/link"; roda; confere_quebra tools_com_link "link simbólico"
 cenario; tools_do_projeto; rm "$R/home/user/fx/tools/$ARQ_KIT"; ln -s "$K/tools/$ARQ_KIT" "$R/home/user/fx/tools/$ARQ_KIT"; roda; confere_quebra tools_arquivo_do_kit_e_link "link simbólico"
 cenario; rm "$CC/trava.json"; roda; confere_quebra sem_trava "trava.json"

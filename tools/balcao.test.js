@@ -93,7 +93,8 @@ const PINO_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-pino-'));
 const PINO = path.join(PINO_DIR, 'claude.json');
 // AJPLANO (B): o revisor do plano julga contra o pedido da sessão = 1ª mensagem de usuário do transcript (lida pelo
 // balcão como root, pelo transcript_path do despacho). Transcrição de fixture no formato do Claude Code (JSONL): uma
-// linha isMeta antes (não conta), a 1ª mensagem real em blocos de texto, e mensagens depois (não contam).
+// linha isMeta antes (não conta), a 1ª mensagem real em blocos de texto, e mensagens depois (contam desde 18/12:
+// pedido vivo), menos notificação automática (origin não humano) e resultado de ferramenta.
 const TRANSCRICOES = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-transcricoes-'));
 const TRANSCRICAO = path.join(TRANSCRICOES, 'sessao.jsonl');
 const PEDIDO_DA_SESSAO = 'Implemente dobro(n) que devolve 2n. PEDIDO_DA_SESSAO_7f3a';
@@ -102,9 +103,21 @@ const PEDIDO_DA_SESSAO = 'Implemente dobro(n) que devolve 2n. PEDIDO_DA_SESSAO_7
 const CABECA_TRANSCRICAO = [
   { type: 'summary', summary: 'x' },
   { type: 'user', isMeta: true, message: { role: 'user', content: 'CAVEAT_META_NAO_CONTA' } },
-  { type: 'user', message: { role: 'user', content: [{ type: 'text', text: PEDIDO_DA_SESSAO }] } },
+  { type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: [{ type: 'text', text: PEDIDO_DA_SESSAO }] } },
   { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } },
-  { type: 'user', message: { role: 'user', content: 'MENSAGEM_POSTERIOR_NAO_CONTA' } },
+  { type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: 'MENSAGEM_POSTERIOR_CONTA_5d2b' } },
+  // Medido no transcript real (CLI 2.1.337, 18/12): só o que o humano digita tem origin.kind "human". Sem origin e
+  // fora de meta vêm o resumo da compactação (escrito pelo modelo) e o "[Request interrupted…]"; outra sessão vem
+  // como origin "peer" + isMeta. Nenhum desses é pedido do humano.
+  { type: 'user', message: { role: 'user', content: 'SEM_ORIGEM_NAO_CONTA_3b7e' } },
+  { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'RESUMO_COMPACTADO_NAO_CONTA_8e2d' } },
+  { type: 'user', isMeta: true, origin: { kind: 'peer' }, message: { role: 'user', content: 'OUTRA_SESSAO_NAO_CONTA_6a90' } },
+  { type: 'user', isSidechain: true, origin: { kind: 'human' }, message: { role: 'user', content: 'AJUDANTE_NAO_CONTA_c4f1' } },
+  // PEDIDO VIVO (18/12): sessão longa muda de assunto; o pedido novo do humano TEM de chegar ao revisor (origin human).
+  { type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: [{ type: 'text', text: 'PEDIDO_NOVO_DO_HUMANO_9c1e' }] } },
+  // Notificação automática (origin não humano) e resultado de ferramenta NUNCA contam como pedido.
+  { type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: 'NOTIFICACAO_NAO_CONTA_41aa' } },
+  { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', content: 'RESULTADO_NAO_CONTA_77f0' }] } },
 ].map(o => JSON.stringify(o)).join('\n') + '\n';
 fs.writeFileSync(TRANSCRICAO, CABECA_TRANSCRICAO);
 {
@@ -2079,7 +2092,17 @@ async function provaPlanoRevisor() {
     const usu = String(ped.usuario || '');
     confere('AJPLANO B: pedido tipo plano, com nonce, o pedido da sessão (1ª msg real) e o plano',
       ped.tipo === 'plano' && /^[0-9a-f]{32}$/.test(ped.nonce || '') && typeof ped.sistema === 'string' && ped.sistema.length > 0 &&
-      usu.includes(PEDIDO_DA_SESSAO) && usu.includes(PLANO_OK) && !usu.includes('CAVEAT_META_NAO_CONTA') && !usu.includes('MENSAGEM_POSTERIOR_NAO_CONTA'), usu.slice(0, 300));
+      usu.includes(PEDIDO_DA_SESSAO) && usu.includes(PLANO_OK) && !usu.includes('CAVEAT_META_NAO_CONTA'), usu.slice(0, 300));
+    // PEDIDO VIVO (18/12): todas as mensagens do humano, em ordem (a mais nova por último); meta, notificação e
+    // resultado de ferramenta ficam de fora. Antes só a 1ª ia, e a sessão longa travava no pedido antigo.
+    {
+      const i1 = usu.indexOf(PEDIDO_DA_SESSAO), i2 = usu.indexOf('MENSAGEM_POSTERIOR_CONTA_5d2b'), i3 = usu.indexOf('PEDIDO_NOVO_DO_HUMANO_9c1e');
+      confere('AJPLANO B: o pedido leva TODAS as mensagens do humano, em ordem, e não notificação/meta/ferramenta',
+        i1 >= 0 && i2 > i1 && i3 > i2 && !usu.includes('NOTIFICACAO_NAO_CONTA_41aa') && !usu.includes('RESULTADO_NAO_CONTA_77f0') &&
+        usu.indexOf(PLANO_OK) > i3, usu.slice(0, 600));
+      confere('AJPLANO B: sem origin humano não é pedido (resumo da compactação, interrupção, outra sessão, ajudante)',
+        ['SEM_ORIGEM_NAO_CONTA_3b7e', 'RESUMO_COMPACTADO_NAO_CONTA_8e2d', 'OUTRA_SESSAO_NAO_CONTA_6a90', 'AJUDANTE_NAO_CONTA_c4f1'].every(m => !usu.includes(m)), usu.slice(0, 600));
+    }
     const promptPlano = fs.readFileSync(path.join(__dirname, 'revisor_plano_prompt.md'), 'utf8');
     confere('AJPLANO B: o sistema do pedido é o arquivo fixo tools/revisor_plano_prompt.md (não o prompt do código)',
       ped.sistema === promptPlano, String(ped.sistema || '').slice(0, 120));
@@ -2157,6 +2180,109 @@ async function provaPlanoRevisor() {
     confere('AJPLANO B: 1ª reprovação não escala', x.erro && /plano_reprovado/.test(x.texto) && !fs.existsSync(p.escalado), x.texto);
     x = await p.com('registrar_plano', { conteudo: PLANO_2 });
     confere('AJPLANO B: 2ª reprovação seguida escala', x.erro && /plano_escalado/.test(x.texto) && fs.existsSync(p.escalado) && !fs.existsSync(p.parecer), x.texto);
+
+    // 7. SAÍDA NA CONVERSA (18/12): a sessão "Reconciliação de ESTOQUE (caixa)" ficou presa num plano escalado sem
+    // saída para o humano (o marcador é root, sem botão nem tela). Agora: a recusa manda perguntar ao humano NESTA
+    // conversa; só uma mensagem NOVA do humano (origin human) depois da escalada destrava, e o revisor julga de novo
+    // com a resposta dele. Notificação, outra sessão, resumo, ferramenta, ajudante ou o próprio agente não destravam.
+    {
+      const tEsc = transcript('escala-conversa', '');
+      const linha = o => fs.appendFileSync(tEsc, JSON.stringify(o) + '\n');
+      const com = (c, arg) => p.com(c, arg, { transcript_path: tEsc });
+      p = await novo();
+      p.modo('fora');
+      x = await com('registrar_plano', { conteudo: PLANO_OK });
+      confere('SAÍDA: escalado manda perguntar ao humano nesta conversa e chamar registrar_plano de novo depois da resposta',
+        x.erro && /plano_escalado/.test(x.texto) && /nesta conversa/i.test(x.texto) && /registrar_plano de novo/.test(x.texto) && fs.existsSync(p.escalado), x.texto);
+      p.modo('aprova');
+      const c2 = p.chamadas();
+      x = await com('registrar_plano', { conteudo: PLANO_OK });
+      confere('SAÍDA: sem resposta nova do humano continua escalado, sem chamar o revisor', x.erro && /plano_escalado/.test(x.texto) && p.chamadas() === c2, x.texto);
+      linha({ type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: 'pode seguir' } });
+      linha({ type: 'user', isMeta: true, origin: { kind: 'peer' }, message: { role: 'user', content: 'pode seguir' } });
+      linha({ type: 'user', isCompactSummary: true, origin: { kind: 'human' }, message: { role: 'user', content: 'pode seguir' } });
+      linha({ type: 'user', isMeta: true, origin: { kind: 'human' }, message: { role: 'user', content: 'pode seguir' } });
+      linha({ type: 'user', message: { role: 'user', content: 'pode seguir' } });
+      linha({ type: 'user', isSidechain: true, origin: { kind: 'human' }, message: { role: 'user', content: 'pode seguir' } });
+      linha({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'y', content: 'pode seguir' }] } });
+      linha({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'pode seguir' }] } });
+      x = await com('registrar_plano', { conteudo: PLANO_OK });
+      confere('SAÍDA: notificação, outra sessão, resumo, sem origin, ajudante, ferramenta e o agente NÃO destravam',
+        x.erro && /plano_escalado/.test(x.texto) && p.chamadas() === c2 && fs.existsSync(p.escalado), x.texto);
+      let h2 = p.head();
+      x = await com('registrar_red', { arquivo: 'tests/dobro.test.js', conteudo: RED_DOBRO });
+      confere('SAÍDA: escalado, o RED continua recusado', x.erro && /plano_escalado/.test(x.texto) && p.head() === h2, x.texto);
+      linha({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: [{ type: 'text', text: 'RESPOSTA_DO_HUMANO_e51d pode seguir' }] } });
+      x = await com('registrar_plano', { conteudo: PLANO_OK });
+      let ped2 = {}; try { ped2 = p.pedido(); } catch (e) {}
+      confere('SAÍDA: resposta nova do humano → o revisor julga de novo, com a resposta, e o plano aprovado segue',
+        !x.erro && /PLANO ACEITO/.test(x.texto) && p.chamadas() === c2 + 1 && String(ped2.usuario || '').includes('RESPOSTA_DO_HUMANO_e51d'), x.texto);
+      confere('SAÍDA: destravado, o marcador e o pedido de decisão do plano saem', !fs.existsSync(p.escalado) && p.decisoes().length === 0, p.decisoes().join(','));
+      // A mesma resposta não destrava duas vezes: escalou de novo, precisa de outra mensagem do humano.
+      p.modo('fora');
+      x = await com('registrar_plano', { conteudo: PLANO_2 });
+      confere('SAÍDA: escala de novo depois de destravar', x.erro && /plano_escalado/.test(x.texto) && fs.existsSync(p.escalado), x.texto);
+      p.modo('aprova');
+      const c3 = p.chamadas();
+      x = await com('registrar_plano', { conteudo: PLANO_3 });
+      confere('SAÍDA: a resposta antiga não destrava a escalada nova', x.erro && /plano_escalado/.test(x.texto) && p.chamadas() === c3, x.texto);
+      // Marcador antigo (de antes desta mudança, sem a contagem): conta as mensagens de agora; só uma NOVA destrava.
+      fs.writeFileSync(p.escalado, JSON.stringify({ sessao: SESSAO_TESTE, causa: 'antigo', motivos: [], data: '2026-12-18T01:18:00.000Z' }) + '\n');
+      x = await com('registrar_plano', { conteudo: PLANO_3 });
+      confere('SAÍDA: marcador antigo sem contagem continua escalado (mensagens antigas não destravam)', x.erro && /plano_escalado/.test(x.texto) && p.chamadas() === c3, x.texto);
+      linha({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: 'pode seguir com o estoque' } });
+      x = await com('registrar_plano', { conteudo: PLANO_3 });
+      confere('SAÍDA: marcador antigo + resposta nova do humano → julga de novo e segue', !x.erro && /PLANO ACEITO/.test(x.texto) && p.chamadas() === c3 + 1 && !fs.existsSync(p.escalado), x.texto);
+      // Transcript que não dá para ler com o marcador presente: continua escalado (falha fechada).
+      p.modo('fora');
+      x = await com('registrar_plano', { conteudo: PLANO_2 });
+      x = await p.com('registrar_plano', { conteudo: PLANO_OK }, { transcript_path: path.join(TRANSCRICOES, 'nao-existe.jsonl') });
+      confere('SAÍDA: escalado com transcript ilegível continua escalado', x.erro && /plano_escalado/.test(x.texto) && fs.existsSync(p.escalado), x.texto);
+    }
+    // 7a. O fluxo real da saída: escalou → o agente para e pergunta → o humano responde UMA vez → registrar_plano segue.
+    // Nenhuma chamada de registrar_plano entre a escalada e a resposta: a contagem tem de vir gravada pela própria escalada.
+    {
+      const tReal = transcript('escala-resposta-direta', '');
+      const com = (c, arg) => p.com(c, arg, { transcript_path: tReal });
+      p = await novo();
+      p.modo('fora');
+      x = await com('registrar_plano', { conteudo: PLANO_OK });
+      const escalou = x.erro && /plano_escalado/.test(x.texto) && fs.existsSync(p.escalado);
+      p.modo('aprova');
+      const c0 = p.chamadas();
+      fs.appendFileSync(tReal, JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: [{ type: 'text', text: 'RESPOSTA_DIRETA_HUMANO_8f3a pode seguir' }] } }) + '\n');
+      x = await com('registrar_plano', { conteudo: PLANO_OK });
+      let pedR = {}; try { pedR = p.pedido(); } catch (e) {}
+      confere('SAÍDA: resposta logo após a escalada destrava na 1ª chamada (PLANO ACEITO, revisor recebe a resposta, marcador apagado)',
+        escalou && !x.erro && /PLANO ACEITO/.test(x.texto) && p.chamadas() === c0 + 1 && String(pedR.usuario || '').includes('RESPOSTA_DIRETA_HUMANO_8f3a')
+        && !fs.existsSync(p.escalado) && p.decisoes().length === 0, x.texto);
+    }
+    // 7b. Sessão longa (PEDIDO VIVO): passou do limite, cortam-se as mensagens mais antigas; a mais recente vai inteira.
+    {
+      const h = (t) => JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: t } }) + '\n';
+      const tLonga = transcript('longa', h('ANTIGA_LONGA_2c9a ' + 'a'.repeat(60000)) + h('MAIS_RECENTE_LONGA_7d1e'));
+      p = await novo();
+      p.modo('aprova');
+      x = await p.com('registrar_plano', { conteudo: PLANO_OK }, { transcript_path: tLonga });
+      let pl = {}; try { pl = p.pedido(); } catch (e) {}
+      const ul = String(pl.usuario || '');
+      confere('PEDIDO VIVO: sessão longa corta as mensagens antigas e a mais recente vai inteira e marcada',
+        !x.erro && ul.includes('(a mais recente)\nMAIS_RECENTE_LONGA_7d1e') && ul.includes('mensagens antigas cortadas') &&
+        !ul.includes('ANTIGA_LONGA_2c9a') && !ul.includes(PEDIDO_DA_SESSAO), ul.slice(0, 200));
+    }
+    // 8. Transcript só com linhas que não são do humano: não há pedido → recusa sem chamar o revisor.
+    {
+      const tSo = transcript('sem-humano', '');
+      fs.writeFileSync(tSo, [
+        { type: 'user', message: { role: 'user', content: 'RESUMO sem origin' } },
+        { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'resumo' } },
+        { type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: 'aviso' } },
+      ].map(o => JSON.stringify(o)).join('\n') + '\n');
+      p = await novo();
+      p.modo('aprova');
+      x = await p.com('registrar_plano', { conteudo: PLANO_OK }, { transcript_path: tSo });
+      confere('AJPLANO B: transcript sem mensagem do humano → recusa sem chamar o revisor', x.erro && /pedido da sessão/.test(x.texto) && p.chamadas() === 0, x.texto);
+    }
   } catch (e) { falhas++; console.log('FALHA- AJPLANO B exceção: ' + e.message); }
   finally { for (const p of projetos) p.fim(); }
 }

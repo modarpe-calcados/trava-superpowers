@@ -40,6 +40,7 @@ arquivo_de() { # $1 = tipo → caminho relativo à RAIZ em $f; rc 1 se o tipo fo
     cliente) f=tools/balcao.test.js ;;
     entrt) f=tools/entregar.test.js ;;
     pask) f=tools/porta/porta_skill_aceita.mjs ;;
+    revp) f=tools/revisor_pedido.js ;;
     *) return 1 ;;
   esac
 }
@@ -159,6 +160,7 @@ sabota_entrb() { enfileira entrb "$@"; }   # (ver abaixo)
 sabota_entrbal() { enfileira entrbal "$@"; }   # A4.1.11: tools/entregar.js julgado pelo controle positivo de balcao.test.js   # A4.1: a cola do --entregar no balcao.js; mordida = entregar.test.js falha
 sabota_cliente() { enfileira cliente "$@"; }   # cliente MCP da suíte (tools/balcao.test.js), julgado pela própria suíte
 sabota_pask() { enfileira pask "$@"; }    # PORTA-CURTO: tools/porta/porta_skill_aceita.mjs, julgado pela unidade + as três portas
+sabota_revp() { enfileira revp "$@"; }    # PEDIDO VIVO: tools/revisor_pedido.js, julgado pela unidade dentro da suíte
 sabota_entrt() { enfileira entrt "$@"; }   # HIGIENE-GIT: helpers git de tools/entregar.test.js, julgados pela própria suíte
 sabota_motor() { enfileira motor "$@"; }   # AJ-SAB: tools/sabotar.sh; mordida = sabotar_prazo.sh falha
 sabota_motorc() { enfileira motorc "$@"; }   # AJ-SAB: tools/sabotar_comum.sh; idem
@@ -801,6 +803,21 @@ sabota_entr "LIVRES-3 corpo do LIVRES não conferido" "JSON.stringify([...corpo]
 sabota_entr "LIVRES-3 LIVRES contado nas sessões" "commits.filter(c => c.tipo !== 'LIVRES').map(c => c.sessao)" "s#commits.filter(c => c.tipo !== 'LIVRES').map(c => c.sessao)#commits.map(c => c.sessao)#"
 sabota "LIVRES-2 juntar ignora mudanças fora dos livres" "    if (ruins.length) return recusa('fora_dos_livres" "s#    if (ruins.length) return recusa('fora_dos_livres#    if (false) return recusa('fora_dos_livres#"
 sabota "LIVRES-2 juntar desfeito perde os livres pendentes" "    if (hLivres !== h0) git('reset', '-q', h0);" "s#    if (hLivres !== h0) git('reset', '-q', h0);#    ;#"
+# PEDIDO VIVO + SAÍDA NA CONVERSA (18/12): o revisor do plano lê TODAS as mensagens do humano (origin human), e o
+# plano escalado destrava só com mensagem NOVA do humano nesta conversa (nada mais destrava).
+sabota "PEDIDO VIVO só a 1ª mensagem do humano" "  const msgs = mensagensDoHumano(transcript);" "s#  const msgs = mensagensDoHumano(transcript);#  const msgs = mensagensDoHumano(transcript).slice(0, 1);#"
+sabota "PEDIDO VIVO aceita mensagem sem origin humano" "    if (!o.origin || o.origin.kind !== 'human') continue;" "s#    if (!o.origin || o.origin.kind !== 'human') continue;#    ;#"
+sabota "PEDIDO VIVO aceita resumo da compactação" "o.isSidechain || o.isCompactSummary || !o.message" "s#o.isSidechain || o.isCompactSummary || !o.message#o.isSidechain || !o.message#"
+sabota "PEDIDO VIVO aceita linha meta" "if (!o || o.type !== 'user' || o.isMeta || o.isSidechain || o.isCompactSummary" "s#if (!o || o.type !== 'user' || o.isMeta || o.isSidechain || o.isCompactSummary#if (!o || o.type !== 'user' || o.isSidechain || o.isCompactSummary#"
+sabota "PEDIDO VIVO sessão longa corta a mais recente" "txt.slice(txt.length - MAX_PEDIDO_SESSAO)" "s#txt.slice(txt.length - MAX_PEDIDO_SESSAO)#txt.slice(0, MAX_PEDIDO_SESSAO)#"
+sabota "SAÍDA registrar_plano não destrava pela conversa" "  if (planoEscalado(ctx.sessao) && !destravarPelaConversa(ctx)) return recusa(MSG_ESCALADO);" "s#  if (planoEscalado(ctx.sessao) && !destravarPelaConversa(ctx)) return recusa(MSG_ESCALADO);#  if (planoEscalado(ctx.sessao)) return recusa(MSG_ESCALADO);#"
+sabota "SAÍDA destrava sem mensagem nova do humano" "  if (n <= marca.humanas) return false;" "s#  if (n <= marca.humanas) return false;#  if (n < marca.humanas) return false;#"
+sabota "SAÍDA marcador antigo destrava direto" "!Number.isSafeInteger(marca.humanas)) {" "s#!Number.isSafeInteger(marca.humanas)) {#!Number.isSafeInteger(marca.humanas)) { return true;#"
+sabota "SAÍDA transcript ilegível destrava" "  let n; try { n = mensagensDoHumano(ctx.transcript).length; } catch (e) { return false; }" "s#  let n; try { n = mensagensDoHumano(ctx.transcript).length; } catch (e) { return false; }#  let n; try { n = mensagensDoHumano(ctx.transcript).length; } catch (e) { n = 1e9; }#"
+sabota "SAÍDA escalada grava sem a contagem" ", data: new Date().toISOString(), humanas };" "s#, data: new Date().toISOString(), humanas };#, data: new Date().toISOString() };#"
+sabota "SAÍDA destrava sem apagar o pedido de decisão" ", DECISOES && path.join(DECISOES, 'plano-' + ctx.sessao + '.json'), arq]" "s#, DECISOES && path.join(DECISOES, 'plano-' + ctx.sessao + '.json'), arq#, arq#"
+sabota "SAÍDA recusa não manda perguntar nesta conversa" "Pare: explique ao humano, nesta conversa," "s#Pare: explique ao humano, nesta conversa,#Pare e aguarde. Explique ao humano,#"
+sabota_revp "PEDIDO VIVO título volta a 1ª mensagem" "todas as mensagens do humano, em ordem; a mais recente vale quando muda o rumo" "s#todas as mensagens do humano, em ordem; a mais recente vale quando muda o rumo#1ª mensagem do humano#"
 
 # PORTA-CURTO: o nome curto da Skill (Superpowers como skill gerenciada em /etc/claude-code/.claude/skills) só vale
 # com SKILL.md e superpowers-skills.sha256 de root, sem escrita de grupo/outros, e o sha256 batendo, e com o diretório

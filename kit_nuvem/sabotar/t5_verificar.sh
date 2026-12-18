@@ -98,9 +98,9 @@ mut "verificar: balcão do clone não comparado ao do kit" balcao_do_clone_nao_e
   '|| falha "o balcão do clone' \
   '|| true "o balcão do clone'
 mut "verificar: volta a exigir tools/ só com o kit (recusa o tools/ próprio do projeto)" tools_proprio_convive \
-  'done < <(cd "$KIT/tools" && find . -type f -printf '"'"'%P\0'"'"')
+  'done < <(kit_lista)
 while' \
-  'done < <(cd "$KIT/tools" && find . -type f -printf '"'"'%P\0'"'"')
+  'done < <(kit_lista)
 diff -rq --no-dereference "$KIT/tools" "$TOOLS_CLONE" >/dev/null 2>&1 || falha "vizinhos diferem"
 while'
 mut "verificar: link simbólico em tools/ aceito" tools_com_link \
@@ -116,9 +116,9 @@ mut "verificar: confere só o balcao.js (arquivo do kit faltando passa)" tools_f
   '[ -f "$TOOLS_CLONE/$f" ] && cmp -s "$KIT/tools/$f" "$TOOLS_CLONE/$f" \' \
   '{ [ "$f" != balcao.js ] || cmp -s "$KIT/tools/$f" "$TOOLS_CLONE/$f"; } \'
 mut "verificar: só a raiz de tools/ conferida (subpastas do kit ignoradas)" tools_falta_arquivo_do_kit_em_subpasta \
-  'done < <(cd "$KIT/tools" && find . -type f -printf '"'"'%P\0'"'"')
+  'done < <(kit_lista)
 while' \
-  'done < <(cd "$KIT/tools" && find . -maxdepth 1 -type f -printf '"'"'%P\0'"'"')
+  'done < <(kit_lista | tr '"'"'\0'"'"' '"'"'\n'"'"' | grep -v / | tr '"'"'\n'"'"' '"'"'\0'"'"')
 while'
 mut "verificar: Superpowers fora da árvore aceito" superpowers_fora_da_arvore \
   'if [ "$SP_V" = "$FIX_SP_VERSAO" ] && [ "$SP_ARV" = "$FIX_SP_ARVORE" ]; then' \

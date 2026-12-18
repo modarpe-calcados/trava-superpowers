@@ -124,6 +124,9 @@ const basePlano = () => ({
   confere('plano: uma abertura e um fechamento com o nonce', conta(u, abre) === 1 && conta(u, fecha) === 1 && u.indexOf(abre) < u.indexOf(fecha), u);
   confere('plano: o plano vai DENTRO das etiquetas', u.indexOf('PLANO_OK') > u.indexOf(abre) && u.indexOf('PLANO_OK') < u.indexOf(fecha), u);
   confere('plano: o pedido da sessão vai FORA e ANTES das etiquetas', u.includes('PEDIDO_OK') && u.indexOf('PEDIDO_OK') < u.indexOf(abre), u);
+  // PEDIDO VIVO (18/12): o pedido são TODAS as mensagens do humano; o revisor tem de saber que a mais nova vale.
+  confere('plano: o título do pedido diz que são as mensagens do humano e que a mais recente vale',
+    /# Pedido da sessão \(todas as mensagens do humano, em ordem; a mais recente vale/.test(u) && !u.includes('1ª mensagem'), u.slice(0, 200));
   confere('plano: campos fora da lista (justificativa, diff, spec, teste) não entram',
     !/MARCA_(X|DIFF|SPEC|TESTE)/.test(u + p.sistema), u);
   confere('plano: prompt_sha256 = sha256 de {sistema, usuario}', p.prompt_sha256 === sha256(JSON.stringify({ sistema: p.sistema, usuario: p.usuario })), p.prompt_sha256);

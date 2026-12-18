@@ -1,0 +1,21 @@
+# Arquivos de tools/ que o balcão usa em execução (a mesma lista do PC): só eles vão para <clone>/tools.
+# Testes (*.test.*), sabotagens (sabotar*) e notas do kit ficam fora: o `npm test` do projeto não pode achá-los.
+# Lida por kit_nuvem/instalar_nuvem.sh e kit_nuvem/verificar_instalacao.sh. Um caminho relativo a tools/ por linha.
+balcao.js
+config_projeto.mjs
+despacho.js
+entregar.js
+verificar_revisao.js
+revisor_cli.js
+revisor_pedido.js
+revisor_resposta.js
+revisor_prompt.md
+revisor_plano_prompt.md
+package.json
+porta/porta.mjs
+porta/porta_agent.mjs
+porta/porta_stop.mjs
+porta/porta_skill_aceita.mjs
+porta/porta_versao.mjs
+porta/hook_porta.json
+porta/hook_porta_stop.json

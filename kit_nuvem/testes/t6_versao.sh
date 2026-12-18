@@ -10,6 +10,7 @@ export TRAVA_TESTE=1  # a raiz falsa (TRAVA_RAIZ_TESTE, sob /tmp/) só vale com 
 AQUI=$(cd "$(dirname "$0")" && pwd)
 INSTALAR_VERSAO=${INSTALAR_VERSAO:-$AQUI/../instalar_versao.sh}
 PASSOU=0; FALHOU=0
+TMPS=(); trap 'rm -rf "${TMPS[@]}"' EXIT   # cada cenario() registra o seu $T (TAG_TMPLIMPO)
 ok()    { PASSOU=$((PASSOU+1)); echo "ok    $1"; }
 falha() { FALHOU=$((FALHOU+1)); echo "FALHA $1: $2"; }
 
@@ -26,7 +27,7 @@ process.stdout.write(c.createHash("sha256").update(t).digest("hex"));' "$1"
 
 # monta um cenário novo: raiz falsa, plugin-fonte, claude e npm falsos, versao_fixada.json e canário
 cenario() {
-  T=$(mktemp -d)
+  T=$(mktemp -d); TMPS+=("$T")
   export TRAVA_RAIZ_TESTE=$T/raiz HOME_ALVO=/root
   mkdir -p "$TRAVA_RAIZ_TESTE/root" "$T/bin" "$T/npmroot"
   FONTE=$T/sp_fonte

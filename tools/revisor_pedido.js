@@ -76,7 +76,7 @@ function montarPedido(entrada, opcoes = {}) {
   return { sistema, usuario, nonce, prompt_sha256: hashPedido(sistema, usuario) };
 }
 
-// AJPLANO (B): pedido ao revisor do PLANO. O pedido da sessão (1ª mensagem do humano) faz o papel da spec; o plano
+// AJPLANO (B): pedido ao revisor do PLANO. O pedido da sessão (todas as mensagens do humano, em ordem) faz o papel da spec; o plano
 // (escrito pelo agente) vai entre as etiquetas com nonce, como dado não confiável. Mesma regra do nonce: sorteado
 // depois do conteúdo fixado e descartado se aparecer nele.
 function montarPedidoPlano(entrada, opcoes = {}) {
@@ -92,7 +92,7 @@ function montarPedidoPlano(entrada, opcoes = {}) {
   const mestre = temMestre ? e.planoMestre : '';
   const nonce = sortearNonce(gerarNonce, [plano, pedidoSessao, sistema, mestre]);
   const usuario = [
-    '# Pedido da sessão (1ª mensagem do humano)',
+    '# Pedido da sessão (todas as mensagens do humano, em ordem; a mais recente vale quando muda o rumo)',
     pedidoSessao,
     '',
     ...(temMestre ? ['# Plano mestre do projeto (da branch alvo, escrito pelo humano)', mestre, ''] : []),

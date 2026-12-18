@@ -18,7 +18,10 @@ falha() { echo "FALHOU: $1 — $2"; _falhas=$((_falhas+1)); }
 fim()   { echo "$_ok ok, $_falhas falhas ($(basename "$0"))"; [ "$_falhas" -eq 0 ]; }
 
 # nova_raiz: cria uma raiz falsa vazia e imprime o caminho (sempre dentro de mktemp -d).
-nova_raiz() { local d; d="$(mktemp -d)"; _tmps+=("$d"); echo "$d"; }
+# Os testes a chamam como r="$(nova_raiz)": dentro do $( ) um _tmps+= se perderia (TAG_TMPLIMPO). Por isso as raízes
+# nascem dentro de _base, criada e registrada aqui no shell do teste; o trap EXIT leva junto os $r.saida/$r.rc vizinhos.
+_base="$(mktemp -d)" || exit 2; _tmps+=("$_base")
+nova_raiz() { mktemp -d "$_base/raiz.XXXXXX"; }
 
 # boot_copia <raiz> <KIT_SHA256> [<KIT_COMMIT>]: cópia do bootstrap com só as linhas fixadas trocadas; imprime o caminho.
 boot_copia() {

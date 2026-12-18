@@ -714,7 +714,7 @@ function pastaRealNoRepo(rel) {
 //   <sessao>.escalado    2 reprovações seguidas ou fora_do_plano_mestre: daí em diante registrar_plano e registrar_red
 //                        da sessão recusam até o humano decidir (o balcão não apaga o marcador).
 // O escalado vira pedido de decisão no mesmo canal do pedir_decisao (<pareceres>/decisoes/plano-<sessao>.json).
-const MSG_ESCALADO = 'plano_escalado — o plano desta sessão foi escalado para o humano (reprovado 2 vezes seguidas ou fora do plano mestre). Pare e aguarde a decisão do humano.';
+const MSG_ESCALADO = 'plano_escalado — o plano desta sessão foi escalado para o humano (reprovado 2 vezes seguidas ou fora do plano mestre). Pare: explique ao humano, nesta conversa, o que o revisor apontou e pergunte como seguir. Depois que ele responder, chame registrar_plano de novo (com o plano ajustado ao que ele disse): o revisor julga de novo com a resposta dele. Sem resposta nova do humano, nada passa.';
 const MAX_TRANSCRICAO = 64 * 1024 * 1024;
 const MAX_PEDIDO_SESSAO = 50000;
 const pastaPlanos = () => PARECERES && path.join(PARECERES, 'planos');
@@ -750,9 +750,10 @@ function textoDaMensagem(m) {
   if (!Array.isArray(m.content)) return '';
   return m.content.filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n');
 }
-// O pedido da sessão = 1ª mensagem real do humano no transcript (JSONL do Claude Code) do despacho. Lido pelo balcão
-// (root), caminho absoluto, sem seguir link, arquivo comum. Linhas isMeta, de ferramenta ou sem texto não contam.
-function pedidoDaSessao(transcript) {
+// Mensagens do humano no transcript (JSONL do Claude Code) do despacho, em ordem. Lido pelo balcão (root), caminho
+// absoluto, sem seguir link, arquivo comum. Só conta o que o humano digitou (origin.kind "human", medido no CLI
+// 2.1.337): meta, outra sessão, notificação, resumo da compactação, ajudante e resultado de ferramenta ficam de fora.
+function mensagensDoHumano(transcript) {
   if (typeof transcript !== 'string' || !path.isAbsolute(transcript)) throw new Error('transcript_path do despacho não é caminho absoluto');
   const fd = fs.openSync(transcript, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   let bruto;
@@ -762,18 +763,50 @@ function pedidoDaSessao(transcript) {
     if (st.size > MAX_TRANSCRICAO) throw new Error('transcript grande demais');
     bruto = fs.readFileSync(fd, 'utf8');
   } finally { fs.closeSync(fd); }
+  const msgs = [];
   for (const linha of bruto.split('\n')) {
     if (!linha.trim()) continue;
     let o; try { o = JSON.parse(linha); } catch (e) { continue; }
-    if (!o || o.type !== 'user' || o.isMeta || o.isSidechain || !o.message) continue;
+    if (!o || o.type !== 'user' || o.isMeta || o.isSidechain || o.isCompactSummary || !o.message) continue;
+    if (!o.origin || o.origin.kind !== 'human') continue;
     const t = textoDaMensagem(o.message).trim();
-    if (t) return t.length > MAX_PEDIDO_SESSAO ? t.slice(0, MAX_PEDIDO_SESSAO) + '\n[... cortado]' : t;
+    if (t) msgs.push(t);
   }
-  throw new Error('transcript sem mensagem do humano');
+  return msgs;
+}
+// PEDIDO VIVO (18/12): o pedido da sessão = TODAS as mensagens do humano, em ordem, a mais recente marcada. Antes só
+// a 1ª ia ao revisor, e a sessão longa que mudava de assunto ficava presa no pedido antigo. Se passar do limite,
+// cortam-se as mais antigas (a mais recente sempre vai inteira).
+function pedidoDaSessao(transcript) {
+  const msgs = mensagensDoHumano(transcript);
+  if (!msgs.length) throw new Error('transcript sem mensagem do humano');
+  const txt = msgs.map((t, i) => '## Mensagem ' + (i + 1) + (i === msgs.length - 1 ? ' (a mais recente)' : '') + '\n' + t).join('\n\n');
+  if (txt.length <= MAX_PEDIDO_SESSAO) return txt;
+  return '[... mensagens antigas cortadas]\n' + txt.slice(txt.length - MAX_PEDIDO_SESSAO);
+}
+// SAÍDA NA CONVERSA (18/12): o plano escalado destrava só com mensagem NOVA do humano nesta conversa (depois da
+// escalada). Aí saem o marcador, as reprovações e o pedido de decisão, e o revisor julga de novo com a resposta.
+// Marcador sem a contagem (antigo) passa a contar a partir de agora. Qualquer erro: continua escalado.
+function destravarPelaConversa(ctx) {
+  const arq = arqPlano(ctx.sessao, '.escalado');
+  let marca;
+  try { if (!fs.lstatSync(arq).isFile()) return false; marca = JSON.parse(fs.readFileSync(arq, 'utf8')); } catch (e) { return false; }
+  let n; try { n = mensagensDoHumano(ctx.transcript).length; } catch (e) { return false; }
+  if (!marca || typeof marca !== 'object' || !Number.isSafeInteger(marca.humanas)) {
+    try { gravarRoot(arq, JSON.stringify(Object.assign({}, marca && typeof marca === 'object' ? marca : {}, { humanas: n })) + '\n'); } catch (e) {}
+    return false;
+  }
+  if (n <= marca.humanas) return false;
+  for (const f of [arqPlano(ctx.sessao, '.reprovacoes'), DECISOES && path.join(DECISOES, 'plano-' + ctx.sessao + '.json'), arq]) {
+    if (!f) continue;
+    try { fs.unlinkSync(f); } catch (e) { if (e.code !== 'ENOENT') return false; }
+  }
+  return true;
 }
 function escalarPlano(ctx, causa, motivos) {
   garantirPlanos();
-  const dados = { sessao: ctx.sessao, despacho: ctx.despacho, causa, motivos, data: new Date().toISOString() };
+  let humanas = null; try { humanas = mensagensDoHumano(ctx.transcript).length; } catch (e) {}
+  const dados = { sessao: ctx.sessao, despacho: ctx.despacho, causa, motivos, data: new Date().toISOString(), humanas };
   gravarRoot(arqPlano(ctx.sessao, '.escalado'), JSON.stringify(dados) + '\n');
   fs.mkdirSync(DECISOES, { recursive: true, mode: 0o700 }); fs.chownSync(DECISOES, 0, 0); fs.chmodSync(DECISOES, 0o700);
   const motivo = ('Plano da sessão ' + ctx.sessao + ' escalado (' + causa + '): ' + motivos.join(' | ')).replace(/[\r\n]+/g, ' ').slice(0, 2000);
@@ -841,7 +874,7 @@ function redPendenteNasCopias(sessao) {
   return null;
 }
 async function registrarPlano({ conteudo }, ctx) {
-  if (planoEscalado(ctx.sessao)) return recusa(MSG_ESCALADO);
+  if (planoEscalado(ctx.sessao) && !destravarPelaConversa(ctx)) return recusa(MSG_ESCALADO);
   if (typeof conteudo !== 'string' || !conteudo.trim()) return recusa('informe "conteudo".');
   if (conteudo.length > MAX_PLANO) return recusa('plano_incompleto — plano com mais de ' + MAX_PLANO + ' caracteres.');
   const faltas = faltasDoPlano(conteudo);
