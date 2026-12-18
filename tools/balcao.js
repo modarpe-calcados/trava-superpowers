@@ -752,8 +752,9 @@ function textoDaMensagem(m) {
 }
 // Mensagens de usuário do transcript (JSONL do Claude Code) do despacho, em ordem. Lido pelo balcão (root), caminho
 // absoluto, sem seguir link, arquivo comum. Devolve { semente, humanas }:
-// - humanas: só o que o humano digitou (origin.kind "human", medido no CLI 2.1.337); meta, outra sessão, notificação,
-//   resumo da compactação, ajudante e resultado de ferramenta ficam de fora. É o que conta para DESTRAVAR.
+// - humanas: só o que o humano digitou (origin.kind "human", medido no CLI 2.1.337), cada uma { texto, ms } com o
+//   horário (ms) gravado pelo Claude Code (sem horário válido, NaN); meta, outra sessão, notificação, resumo da
+//   compactação, ajudante e resultado de ferramenta ficam de fora. É o que conta para DESTRAVAR.
 // - semente (TAG_SEMENTE, 18/12): a 1ª mensagem de usuário (não meta, não sidechain, não resumo, com texto) se tiver
 //   origin de QUALQUER kind — a sessão aberta pela coordenadora chega com origin "task-notification". Só a 1ª: uma
 //   notificação depois dela (aviso de tarefa, texto que o agente influencia) nunca vira semente. null se não houver.
@@ -777,18 +778,21 @@ function mensagensDaSessao(transcript) {
     if (!t) continue;
     if (primeira) { primeira = false; if (o.origin && typeof o.origin === 'object') semente = { texto: t, humana: o.origin.kind === 'human' }; }
     if (!o.origin || o.origin.kind !== 'human') continue;
-    humanas.push(t);
+    humanas.push({ texto: t, ms: typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN });
   }
   return { semente, humanas };
 }
-function mensagensDoHumano(transcript) { return mensagensDaSessao(transcript).humanas; }
+// Só as do humano: com horário (destravar pela conversa) e só o texto.
+function humanasComHorario(transcript) { return mensagensDaSessao(transcript).humanas; }
+function mensagensDoHumano(transcript) { return humanasComHorario(transcript).map(h => h.texto); }
 // PEDIDO VIVO (18/12): o pedido da sessão = TODAS as mensagens do humano, em ordem, a mais recente marcada. Antes só
 // a 1ª ia ao revisor, e a sessão longa que mudava de assunto ficava presa no pedido antigo. Se passar do limite,
 // cortam-se as mais antigas (a mais recente sempre vai inteira). TAG_SEMENTE: a semente não humana vem antes delas
 // (a humana já é a 1ª das humanas: não duplica).
 function pedidoDaSessao(transcript) {
   const { semente, humanas } = mensagensDaSessao(transcript);
-  const msgs = semente && !semente.humana ? [semente.texto].concat(humanas) : humanas;
+  const textos = humanas.map(h => h.texto);
+  const msgs = semente && !semente.humana ? [semente.texto].concat(textos) : textos;
   if (!msgs.length) throw new Error('transcript sem a semente nem mensagem do humano');
   const txt = msgs.map((t, i) => '## Mensagem ' + (i + 1) + (i === msgs.length - 1 ? ' (a mais recente)' : '') + '\n' + t).join('\n\n');
   if (txt.length <= MAX_PEDIDO_SESSAO) return txt;
@@ -796,17 +800,21 @@ function pedidoDaSessao(transcript) {
 }
 // SAÍDA NA CONVERSA (18/12): o plano escalado destrava só com mensagem NOVA do humano nesta conversa (depois da
 // escalada). Aí saem o marcador, as reprovações e o pedido de decisão, e o revisor julga de novo com a resposta.
-// Marcador sem a contagem (antigo) passa a contar a partir de agora. Qualquer erro: continua escalado.
+// Marcador sem a contagem (antigo): vale o horário da escalada (marca.data); mensagem do humano com horário DEPOIS
+// dela destrava. Sem horário válido dos dois lados, passa a contar a partir de agora. Qualquer erro: continua escalado.
 function destravarPelaConversa(ctx) {
   const arq = arqPlano(ctx.sessao, '.escalado');
   let marca;
   try { if (!fs.lstatSync(arq).isFile()) return false; marca = JSON.parse(fs.readFileSync(arq, 'utf8')); } catch (e) { return false; }
-  let n; try { n = mensagensDoHumano(ctx.transcript).length; } catch (e) { return false; }
+  let hs; try { hs = humanasComHorario(ctx.transcript); } catch (e) { return false; }
+  const n = hs.length;
   if (!marca || typeof marca !== 'object' || !Number.isSafeInteger(marca.humanas)) {
-    try { gravarRoot(arq, JSON.stringify(Object.assign({}, marca && typeof marca === 'object' ? marca : {}, { humanas: n })) + '\n'); } catch (e) {}
-    return false;
-  }
-  if (n <= marca.humanas) return false;
+    const desde = marca && typeof marca === 'object' && typeof marca.data === 'string' ? Date.parse(marca.data) : NaN;
+    if (!(Number.isFinite(desde) && hs.some(h => Number.isFinite(h.ms) && h.ms > desde))) {
+      try { gravarRoot(arq, JSON.stringify(Object.assign({}, marca && typeof marca === 'object' ? marca : {}, { humanas: n })) + '\n'); } catch (e) {}
+      return false;
+    }
+  } else if (n <= marca.humanas) return false;
   for (const f of [arqPlano(ctx.sessao, '.reprovacoes'), DECISOES && path.join(DECISOES, 'plano-' + ctx.sessao + '.json'), arq]) {
     if (!f) continue;
     try { fs.unlinkSync(f); } catch (e) { if (e.code !== 'ENOENT') return false; }

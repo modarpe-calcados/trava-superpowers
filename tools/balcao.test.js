@@ -2257,6 +2257,26 @@ async function provaPlanoRevisor() {
         escalou && !x.erro && /PLANO ACEITO/.test(x.texto) && p.chamadas() === c0 + 1 && String(pedR.usuario || '').includes('RESPOSTA_DIRETA_HUMANO_8f3a')
         && !fs.existsSync(p.escalado) && p.decisoes().length === 0, x.texto);
     }
+    // 7a2. Caso real de 18/12: marcador ANTIGO (sem a contagem) e a resposta do humano chegou DEPOIS da escalada mas ANTES
+    // da 1ª chamada com o balcão novo. A resposta tem de valer (pelo horário), não ser engolida como "mensagem antiga".
+    {
+      const hm = (t, ts) => JSON.stringify({ type: 'user', timestamp: ts, origin: { kind: 'human' }, message: { role: 'user', content: t } }) + '\n';
+      const tAnt = transcript('marcador-antigo-resposta', hm('pedido de antes da escalada', '2026-12-18T04:10:00.000Z'));
+      const com = (c, arg) => p.com(c, arg, { transcript_path: tAnt });
+      p = await novo();
+      p.modo('aprova');
+      fs.mkdirSync(path.dirname(p.escalado), { recursive: true });
+      fs.writeFileSync(p.escalado, JSON.stringify({ sessao: SESSAO_TESTE, causa: 'antigo', motivos: [], data: '2026-12-18T04:18:31.708Z' }) + '\n');
+      const c0 = p.chamadas();
+      x = await com('registrar_plano', { conteudo: PLANO_OK });
+      confere('SAÍDA (antigo): só mensagens de ANTES da escalada → continua escalado', x.erro && /plano_escalado/.test(x.texto) && p.chamadas() === c0 && fs.existsSync(p.escalado), x.texto);
+      fs.writeFileSync(p.escalado, JSON.stringify({ sessao: SESSAO_TESTE, causa: 'antigo', motivos: [], data: '2026-12-18T04:18:31.708Z' }) + '\n');
+      fs.appendFileSync(tAnt, hm('RESPOSTA_APOS_ESCALADA_5b2c pode seguir', '2026-12-18T10:35:00.000Z'));
+      x = await com('registrar_plano', { conteudo: PLANO_OK });
+      let pedA = {}; try { pedA = p.pedido(); } catch (e) {}
+      confere('SAÍDA (antigo): resposta com horário DEPOIS da escalada destrava na 1ª chamada',
+        !x.erro && /PLANO ACEITO/.test(x.texto) && p.chamadas() === c0 + 1 && String(pedA.usuario || '').includes('RESPOSTA_APOS_ESCALADA_5b2c') && !fs.existsSync(p.escalado), x.texto);
+    }
     // 7b. Sessão longa (PEDIDO VIVO): passou do limite, cortam-se as mensagens mais antigas; a mais recente vai inteira.
     {
       const h = (t) => JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: t } }) + '\n';
