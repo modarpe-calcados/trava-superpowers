@@ -147,6 +147,21 @@ const RE_GREEN = /^GREEN: (\S+) <- (\S+)$/;
 // AJPLANO: plano da sessão (registrar_plano) e o trailer do passo no RED ("Passo: N", N inteiro ≥ 1, logo antes de Sessao).
 const RE_PLANO = /^PLANO: (\S+)$/;
 const RE_PASSO = /^Passo: [1-9]\d*$/;
+// I2 (18/12): 1ª linha do corpo do RED corrigido; o balcão grava o motivo numa linha só, sem espaço nas pontas.
+const RE_CORRIGE = /^corrige RED anterior: \S(?:.*\S)?$/;
+// MUDAR PROVA (18/12): RED que muda teste JÁ APROVADO (declarado no passo do plano aprovado, que o balcão confere): uma
+// linha "Muda-teste: <arq> anterior=<sha256 da versão do pai>" por teste alterado, logo antes de "Passo: N" (obrigatório).
+const RE_MUDA = /^Muda-teste: (\S+) anterior=([0-9a-f]{64})$/;
+// Corpo do RED entre a linha vazia e os trailers: [Muda-teste...] [Passo: N]. Devolve as linhas Muda-teste, ou null se
+// o corpo está fora dessa forma (Muda-teste sem Passo, fora de ordem, mal formado ou outra linha qualquer).
+function corpoDoRed(corpo) {
+  let k = 0;
+  while (k < corpo.length && RE_MUDA.test(corpo[k])) k++;
+  const resto = corpo.slice(k);
+  if (resto.length > 1 || (resto.length === 1 && !RE_PASSO.test(resto[0]))) return null;
+  if (k > 0 && resto.length !== 1) return null;
+  return corpo.slice(0, k).map(l => { const x = RE_MUDA.exec(l); return { arquivo: x[1], anterior: x[2] }; });
+}
 function lerCommit(deps, c) {
   const bruto = deps.git('cat-file', 'commit', c);
   const corte = bruto.indexOf('\n\n');
@@ -172,14 +187,54 @@ function conferirSegmento(deps, c, st) {
   const mudou = mudancas(deps, st.anterior, c);
   const comum = { sha: c, sessao: ms[1], despacho: md[1] };
   let m;
-  if ((m = RE_RED.exec(linhas[0])) && linhas[1] === '' && (n === 4 || (n === 5 && RE_PASSO.test(linhas[2])))) {
-    if (st.pend) estranho('RED sobre RED pendente');
+  let mudas;
+  // I2 (18/12): RED corrigido (corrige:"motivo" no balcão) = "corrige RED anterior: <motivo>" logo depois da linha vazia.
+  const corrige = n >= 5 && RE_CORRIGE.test(linhas[2] || '');
+  if ((m = RE_RED.exec(linhas[0])) && linhas[1] === '' && n >= 4 && (mudas = corpoDoRed(linhas.slice(corrige ? 3 : 2, n - 2)))) {
     const teste = m[1];
+    if (corrige) {
+      // Filho do RED pendente do MESMO teste; só regrava esse teste (status M). Se o RED da cadeia muda prova, repete
+      // as MESMAS linhas Muda-teste (sha da prova ORIGINAL, conferido contra o pai do 1º RED da cadeia).
+      if (!st.pend || st.pend.teste !== teste) estranho('corrige sem RED pendente do mesmo teste');
+      // MUDATESTE PENDENTE (18/12): a correção pode ACRESCENTAR linhas Muda-teste (prova aprovada declarada no passo do
+      // plano depois do RED), depois das do RED pendente (iguais, na mesma ordem). Cada nova: teste de testes.pasta, não
+      // o do assunto nem repetida, tocada (M) neste commit e com o sha anterior = blob do pai (a prova aprovada: a cadeia
+      // não a tocou). O commit toca só o teste do assunto e testes com Muda-teste, todos já existentes (M).
+      const doPend = st.pend.mudas.length;
+      if (JSON.stringify(mudas.slice(0, doPend)) !== JSON.stringify(st.pend.mudas)) estranho('RED corrigido com Muda-teste diferente do RED pendente');
+      const permitidos = [teste, ...mudas.map(x => x.arquivo)];
+      if (!mudou.length || mudou.some(x => x.status !== 'M' || !permitidos.includes(x.caminho))) estranho('RED corrigido não regrava só o teste do RED pendente e os testes com Muda-teste');
+      const vistas = new Set(st.pend.mudas.map(x => x.arquivo));
+      for (const x of mudas.slice(doPend)) {
+        if (x.arquivo === teste || vistas.has(x.arquivo) || deps.testeSeguro(x.arquivo) !== x.arquivo || !mudou.some(y => y.caminho === x.arquivo)) {
+          estranho('RED corrigido com Muda-teste novo inválido (' + x.arquivo + ')');
+        }
+        vistas.add(x.arquivo);
+        const antes = deps.git('cat-file', 'blob', st.anterior + ':' + x.arquivo);
+        if (crypto.createHash('sha256').update(antes).digest('hex') !== x.anterior) estranho('Muda-teste novo na correção de ' + x.arquivo + ': sha anterior não bate com o commit pai');
+      }
+    } else {
+    if (st.pend) estranho('RED sobre RED pendente');
     if (deps.testeSeguro(teste) !== teste) estranho('teste fora de testes.pasta');
-    if (mudou.length !== 1 || mudou[0].status !== 'A' || mudou[0].caminho !== teste) estranho('RED não é só o teste novo');
+    if (!mudas.length) {
+      if (mudou.length !== 1 || mudou[0].status !== 'A' || mudou[0].caminho !== teste) estranho('RED não é só o teste novo');
+    } else {
+      // MUDAR PROVA: só os testes declarados nas linhas Muda-teste (o do assunto entre eles), todos já existentes (M), cada
+      // um com o sha anterior igual ao blob do pai.
+      const declarados = mudas.map(x => x.arquivo);
+      // (Muda-teste repetido cai na comparação de conjuntos abaixo: a lista ordenada não bate com a dos arquivos tocados.)
+      if (!declarados.includes(teste) || declarados.some(a => deps.testeSeguro(a) !== a)) estranho('Muda-teste fora de testes.pasta ou sem o teste do assunto');
+      if (mudou.some(x => x.status !== 'M') || JSON.stringify(mudou.map(x => x.caminho).sort()) !== JSON.stringify([...declarados].sort()))
+        estranho('RED que muda teste não toca exatamente os testes declarados em Muda-teste');
+      for (const x of mudas) {
+        const antes = deps.git('cat-file', 'blob', st.anterior + ':' + x.arquivo);
+        if (crypto.createHash('sha256').update(antes).digest('hex') !== x.anterior) estranho('Muda-teste de ' + x.arquivo + ': sha anterior não bate com o commit pai');
+      }
+    }
+    } // fim do RED não corrigido
     const conteudo = deps.git('cat-file', 'blob', c + ':' + teste);
     if (crypto.createHash('sha256').update(conteudo).digest('hex') !== m[2]) estranho('sha256 do teste não bate com o assunto');
-    st.pend = { teste, sha: c };
+    st.pend = { teste, sha: c, mudas };
     st.commits.push({ ...comum, tipo: 'RED', teste });
   } else if ((m = RE_GREEN.exec(linhas[0])) && n === 6 && linhas[1] === '' &&
       /^Revisao: aprovado sha256=[0-9a-f]{64}$/.test(linhas[2]) && /^Revisao-Modelo: \S+$/.test(linhas[3])) {
@@ -448,19 +503,24 @@ async function tomarTravaAssincrona({ entregas, nome, copia, flock, esperaMs }) 
   } catch (e) { fs.closeSync(t.fd); throw e; }
 }
 
-// AJ9b: pedido de decisão pendente. O agente declarou (pedir_decisao) a tarefa impossível/contraditória; o pedido fica
-// em <pareceres>/decisoes/<despacho>.json até o humano decidir e apagá-lo. Enquanto houver um .json lá (legível ou não),
-// nada se entrega. Pasta ausente = nenhum pedido; outro erro de leitura recusa (não dá para provar que não há pedido).
-function conferirDecisoes(deps) {
-  if (typeof deps.decisoes !== 'string' || !deps.decisoes) recusa('erro_interno', 'pasta de decisões não informada');
-  let nomes;
-  try { nomes = fs.readdirSync(deps.decisoes); } catch (e) {
-    if (e.code === 'ENOENT') return;
-    recusa('decisao_pendente', 'pasta de decisões ilegível (' + e.code + '): ' + deps.decisoes);
+// AJ9b + DECISAO VIVA (18/12): pedido de decisão pendente barra a entrega que leva commits da sessão que pediu.
+// O agente declarou (pedir_decisao) a tarefa impossível/contraditória; o pedido fica em <pareceres>/decisoes/ até o
+// humano responder na conversa da sessão. deps.decisoesVivas() (do balcao.js) resolve a fila antes: respondido →
+// decisoes/respondidas/, órfão (sem transcript legível: sessão morta, pedido antigo ou ilegível) → decisoes/orfas/;
+// nenhum dos dois barra. Sobram os pendentes: barra o de sessão com commit nesta entrega e o de outro canal (plano
+// escalado, escalada da revisão: global, regra antiga). Pedido de outra sessão não barra. Pasta ausente = nenhum
+// pedido; outro erro ao ler a fila recusa (não dá para provar que não há pedido).
+function conferirDecisoes(deps, commits) {
+  if (typeof deps.decisoesVivas !== 'function') recusa('erro_interno', 'fila de decisões não informada');
+  let vivas;
+  try { vivas = deps.decisoesVivas(); } catch (e) {
+    recusa('decisao_pendente', 'pasta de decisões ilegível (' + (e && e.code) + '): ' + deps.decisoes);
   }
-  const pendentes = nomes.filter(f => f.endsWith('.json')).sort();
-  if (pendentes.length) recusa('decisao_pendente', pendentes.length + ' pedido(s) de decisão em ' + deps.decisoes + ' (' +
-    pendentes.slice(0, 5).join(', ') + '); o humano decide e apaga o pedido antes da entrega');
+  if (!Array.isArray(vivas)) recusa('erro_interno', 'fila de decisões sem resultado');
+  const sessoes = new Set(sessoesDe(commits));
+  const barram = vivas.filter(d => !d || typeof d !== 'object' || d.global !== false || sessoes.has(d.sessao));
+  if (barram.length) recusa('decisao_pendente', barram.length + ' pedido(s) de decisão em aberto em ' + deps.decisoes + ' (' +
+    barram.slice(0, 5).map(d => (d && d.nome) || '?').join(', ') + '); o humano responde na conversa da sessão que pediu e a entrega libera sozinha');
 }
 
 // Condição 9 (A4.3): resultado FRESCO. deps.fresco(head) (do balcao.js) roda, numa árvore descartável feita só de
@@ -489,7 +549,7 @@ async function conferirRevisaoFinal(deps, base, head) {
 }
 
 // Devolve { rc, linha }; nunca lança. deps (do balcao.js): { motivoConfig, caminhoConfig, managedMcp, managedSettings,
-// balcaoJs, git, testeSeguro, codigoSeguro, verificador, entregas, flock, esperaTravaMs, env, despachos, decisoes, fresco, revisaoFinal }.
+// balcaoJs, git, testeSeguro, codigoSeguro, verificador, entregas, flock, esperaTravaMs, env, despachos, decisoes, decisoesVivas, fresco, revisaoFinal }.
 async function entregar(argv, deps) {
   let trava = null;
   const travasCopias = [];
@@ -509,7 +569,6 @@ async function entregar(argv, deps) {
     conferirConfig(deps);
     conferirServidor(deps, projeto);
     conferirNegacoes(deps);
-    conferirDecisoes(deps);
     const config = lerConfig(deps, projeto);
     const livres = Array.isArray(config.cfg.livres) ? config.cfg.livres : null;
     conferirHead(deps, head, !!livres);
@@ -521,6 +580,7 @@ async function entregar(argv, deps) {
     }
     const base = conferirBase(deps, config.cfg.alvo, head);
     const commits = conferirCommits(deps, base, head, config.cfg);
+    conferirDecisoes(deps, commits);
     // AJ4B.4: e a trava de cada cópia juntada no intervalo (depois da do projeto; cópias em ordem alfabética).
     for (const ag of [...new Set(commits.filter(c => c.tipo === 'JUNTAR').map(c => c.agente))].sort())
       travasCopias.push(tomarTrava({ entregas: deps.entregas, nome: projeto, copia: ag, flock: deps.flock, esperaMs: deps.esperaTravaMs }));

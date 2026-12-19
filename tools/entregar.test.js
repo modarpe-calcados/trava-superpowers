@@ -931,36 +931,145 @@ try {
       confere('A4.1.9 ' + nome + ' → sem ref', p.git('for-each-ref', 'refs/balcao/') === '', p.git('for-each-ref', 'refs/balcao/'));
     }
 
-    // ---------- AJ9b: pedido de decisão pendente (pedir_decisao) barra a entrega ----------
-    // O agente declarou a tarefa impossível/contraditória em <pareceres>/decisoes/<despacho>.json. Enquanto o humano
-    // não decidir (apagar o pedido), nada se entrega: nem registro, nem ref. Pedido ilegível também barra.
+    // ---------- AJ9b + DECISAO VIVA: pedido de decisão (pedir_decisao) barra a entrega da sessão que pediu ----------
+    // O agente declarou a tarefa impossível/contraditória em <pareceres>/decisoes/<despacho>.json, com o transcript da
+    // sessão e quantas mensagens do humano havia. DECISAO VIVA (18/12): antes, só o humano apagando o arquivo (root)
+    // destravava, e marcas esquecidas barravam a entrega do projeto inteiro para sempre. Agora:
+    // - sem resposta do humano na conversa da sessão, a entrega que leva commits DESSA sessão continua barrada;
+    // - mensagem nova do humano (origin human) depois do pedido = respondido: sai da fila para decisoes/respondidas/
+    //   (com a resposta anexada; nunca apagado) e a entrega passa; notificação, meta, resumo, ajudante, ferramenta não;
+    // - pedido de OUTRA sessão (sem commit nesta entrega) não barra e continua na fila;
+    // - pedido órfão (sem transcript legível: antigo, ilegível, transcript sumido/relativo/link/pasta) não barra para
+    //   sempre: vai para decisoes/orfas/ (registro) e a entrega passa.
+    // - plano-<sessao>.json e escalada-<sha>.json (outros canais) seguem a regra antiga: barram.
     {
       const decisoes = p => path.join(p.pareceres, 'decisoes');
       const pedido = (p, nomeArq, conteudo) => {
-        fs.mkdirSync(decisoes(p), { mode: 0o700 }); fs.chmodSync(decisoes(p), 0o700);
+        fs.mkdirSync(decisoes(p), { recursive: true, mode: 0o700 }); fs.chmodSync(decisoes(p), 0o700);
         fs.writeFileSync(path.join(decisoes(p), nomeArq), conteudo, { mode: 0o600 });
       };
-      for (const [nome, conteudo] of [
-        ['pedido legível', JSON.stringify({ motivo: 'O teste exige 42 para qualquer entrada', data: new Date().toISOString(), despacho: 'toolu_01Eee' }) + '\n'],
-        ['pedido ilegível', '{não é json'],
-      ]) {
-        const p = honesto();
-        pedido(p, 'toolu_01Eee.json', conteudo);
-        const r = p.pedir();
-        confere('AJ9b ' + nome + ' em <pareceres>/decisoes → decisao_pendente', recusou(r, 'decisao_pendente'), r);
+      const sub = (p, s) => arqsDe(path.join(decisoes(p), s)) || [];
+      const naFila = (p, nomeArq) => fs.existsSync(path.join(decisoes(p), nomeArq));
+      const lerSub = (p, s) => { try { return JSON.parse(fs.readFileSync(path.join(decisoes(p), s, sub(p, s)[0]), 'utf8')); } catch (e) { return null; } };
+      const humana = (t, ts) => JSON.stringify({ type: 'user', ...(ts ? { timestamp: ts } : {}), origin: { kind: 'human' }, message: { role: 'user', content: t } }) + '\n';
+      let nConversa = 0;
+      const conversa = (linhas = '') => { const f = path.join(base, 'conversa-' + (++nConversa) + '.jsonl'); fs.writeFileSync(f, humana('Implemente o dobro e o triplo.') + linhas); return f; };
+      const MOTIVO = 'O teste exige 42 para qualquer entrada';
+      const reg = (sessao, transcript, extra = {}) => JSON.stringify({ motivo: MOTIVO, data: new Date().toISOString(), sessao, despacho: 'toolu_01Eee', transcript, humanas: 1, ...extra }) + '\n';
+      const semGravar = (p, nome) => {
         confere('AJ9b ' + nome + ' → nada gravado em <entregas>', !fs.existsSync(path.join(p.entregas, p.nome)) ||
           fs.readdirSync(path.join(p.entregas, p.nome)).length === 0, arqsDe(path.join(p.entregas, p.nome)));
         confere('AJ9b ' + nome + ' → sem ref', p.git('for-each-ref', 'refs/balcao/') === '', p.git('for-each-ref', 'refs/balcao/'));
-        // O humano decide: apaga o pedido. A mesma entrega passa.
-        fs.rmSync(decisoes(p), { recursive: true, force: true });
-        const r2 = p.pedir();
-        confere('AJ9b ' + nome + ' apagado pelo humano → entrega passa', r2.rc === 0 && okDe(r2) === idDe(p), r2);
+      };
+      // 1. Pedido da sessão sessao-a (que tem commits nesta entrega), sem resposta do humano: barra.
+      {
+        const p = honesto();
+        const tr = conversa();
+        pedido(p, 'toolu_01Eee.json', reg('sessao-a', tr));
+        let r = p.pedir();
+        confere('DECISAO VIVA pedido da sessão da entrega, sem resposta do humano → decisao_pendente', recusou(r, 'decisao_pendente'), r);
+        semGravar(p, 'pedido sem resposta');
+        // O que NÃO é o humano respondendo: notificação, outra sessão (peer/meta), resumo da compactação, meta, sem origin,
+        // ajudante (sidechain), resultado de ferramenta e o próprio agente.
+        fs.appendFileSync(tr, [
+          { type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: 'pode seguir' } },
+          { type: 'user', isMeta: true, origin: { kind: 'peer' }, message: { role: 'user', content: 'pode seguir' } },
+          { type: 'user', isCompactSummary: true, origin: { kind: 'human' }, message: { role: 'user', content: 'pode seguir' } },
+          { type: 'user', isMeta: true, origin: { kind: 'human' }, message: { role: 'user', content: 'pode seguir' } },
+          { type: 'user', message: { role: 'user', content: 'pode seguir' } },
+          { type: 'user', isSidechain: true, origin: { kind: 'human' }, message: { role: 'user', content: 'pode seguir' } },
+          { type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'y', content: 'pode seguir' }] } },
+          { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'pode seguir' }] } },
+        ].map(o => JSON.stringify(o) + '\n').join(''));
+        r = p.pedir();
+        confere('DECISAO VIVA notificação, meta, resumo, sem origin, ajudante, ferramenta e o agente NÃO respondem → decisao_pendente',
+          recusou(r, 'decisao_pendente') && naFila(p, 'toolu_01Eee.json') && sub(p, 'respondidas').length === 0, r);
+        semGravar(p, 'pedido com só notificação/meta');
+        // O humano responde na conversa: o pedido sai da fila (registro em respondidas/, com a resposta) e a entrega passa.
+        fs.appendFileSync(tr, humana('RESPOSTA_DECISAO_ENTREGA_5e1c pode seguir com 2n'));
+        r = p.pedir();
+        confere('DECISAO VIVA resposta do humano na conversa → a mesma entrega passa', r.rc === 0 && okDe(r) === idDe(p), r);
+        const rr = lerSub(p, 'respondidas');
+        const st = sub(p, 'respondidas').length ? fs.statSync(path.join(decisoes(p), 'respondidas', sub(p, 'respondidas')[0])) : null;
+        confere('DECISAO VIVA respondido sai da fila e fica em decisoes/respondidas/ (root 0600) com o pedido e a resposta',
+          !naFila(p, 'toolu_01Eee.json') && sub(p, 'respondidas').length === 1 && !!rr && rr.motivo === MOTIVO && rr.sessao === 'sessao-a' &&
+          !!rr.respondida && typeof rr.respondida.resposta === 'string' && rr.respondida.resposta.includes('RESPOSTA_DECISAO_ENTREGA_5e1c') && !!st && st.uid === 0 && (st.mode & 0o777) === 0o600,
+          JSON.stringify([sub(p, 'respondidas'), rr, st && st.mode]));
+      }
+      // 2. Pedido sem a contagem (só o horário): mensagem do humano com horário ANTES não responde; DEPOIS responde.
+      {
+        const p = honesto();
+        const tr = conversa(humana('mensagem de antes do pedido', '2026-12-18T09:00:00.000Z'));
+        pedido(p, 'toolu_01Eee.json', reg('sessao-b', tr, { data: '2026-12-18T10:00:00.000Z', humanas: undefined }));
+        let r = p.pedir();
+        confere('DECISAO VIVA pedido sem contagem: mensagem do humano de ANTES do pedido não responde → decisao_pendente', recusou(r, 'decisao_pendente'), r);
+        fs.appendFileSync(tr, humana('RESPOSTA_PELO_HORARIO_a41f', '2026-12-18T11:00:00.000Z'));
+        r = p.pedir();
+        confere('DECISAO VIVA pedido sem contagem: mensagem do humano DEPOIS do pedido responde → entrega passa',
+          r.rc === 0 && okDe(r) === idDe(p) && JSON.stringify(lerSub(p, 'respondidas')).includes('RESPOSTA_PELO_HORARIO_a41f'), r);
+      }
+      // 3. Pedido de OUTRA sessão (sessao-z, sem commit nesta entrega), sem resposta: não barra e continua na fila.
+      {
+        const p = honesto();
+        pedido(p, 'toolu_01Zzz.json', reg('sessao-z', conversa(), { despacho: 'toolu_01Zzz' }));
+        const r = p.pedir();
+        confere('DECISAO VIVA pedido de outra sessão (sem commit na entrega) não barra → entrega passa', r.rc === 0 && okDe(r) === idDe(p), r);
+        confere('DECISAO VIVA pedido de outra sessão continua na fila (nem respondido, nem órfão)',
+          naFila(p, 'toolu_01Zzz.json') && sub(p, 'respondidas').length === 0 && sub(p, 'orfas').length === 0,
+          JSON.stringify([arqsDe(decisoes(p)), sub(p, 'respondidas'), sub(p, 'orfas')]));
+      }
+      // 4. Órfão (sessão morta / pedido antigo): não barra para sempre, fica registrado em decisoes/orfas/.
+      for (const [nome, conteudo] of [
+        ['pedido antigo, sem transcript', () => JSON.stringify({ motivo: MOTIVO, data: new Date().toISOString(), despacho: 'toolu_01Eee' }) + '\n'],
+        ['pedido antigo da sessão, sem transcript', () => JSON.stringify({ motivo: MOTIVO, data: new Date().toISOString(), sessao: 'sessao-a', despacho: 'toolu_01Eee' }) + '\n'],
+        ['pedido ilegível', () => '{não é json'],
+        ['transcript que não existe', () => reg('sessao-a', path.join(base, 'conversa-que-sumiu.jsonl'))],
+        ['transcript relativo', () => reg('sessao-a', 'conversa.jsonl')],
+        ['transcript que é link', () => { const l = path.join(base, 'conversa-link-' + (++nConversa) + '.jsonl'); fs.symlinkSync(conversa(), l); return reg('sessao-a', l); }],
+        ['transcript que é pasta', () => reg('sessao-a', base)],
+      ]) {
+        const p = honesto();
+        pedido(p, 'toolu_01Eee.json', conteudo());
+        const r = p.pedir();
+        confere('DECISAO VIVA órfão (' + nome + ') não barra para sempre → entrega passa (sem erro interno)', r.rc === 0 && okDe(r) === idDe(p), r);
+        confere('DECISAO VIVA órfão (' + nome + ') sai da fila e fica registrado em decisoes/orfas/',
+          !naFila(p, 'toolu_01Eee.json') && sub(p, 'orfas').length === 1, JSON.stringify([arqsDe(decisoes(p)), sub(p, 'orfas')]));
+      }
+      // 4b. Menor 4: pedido que não dá para ler agora (EIO, EISDIR...) não é órfão: nesta entrega é ignorado (não barra,
+      //     não arquiva) e fica na fila para a próxima. Como root não há EACCES; uma pasta com nome de pedido dá EISDIR.
+      {
+        const p = honesto();
+        fs.mkdirSync(decisoes(p), { recursive: true, mode: 0o700 }); fs.chmodSync(decisoes(p), 0o700);
+        fs.mkdirSync(path.join(decisoes(p), 'toolu_01Ill.json'), { mode: 0o700 });
+        const r = p.pedir();
+        confere('DECISAO VIVA (Menor 4) pedido que não dá para ler (EISDIR) não barra → entrega passa', r.rc === 0 && okDe(r) === idDe(p), r);
+        let ehPasta = false; try { ehPasta = fs.statSync(path.join(decisoes(p), 'toolu_01Ill.json')).isDirectory(); } catch (e) { /* sumiu */ }
+        confere('DECISAO VIVA (Menor 4) pedido que não dá para ler (EISDIR) fica na fila, não vira órfão',
+          ehPasta && sub(p, 'orfas').length === 0, JSON.stringify([arqsDe(decisoes(p)), sub(p, 'orfas')]));
+      }
+      // 4c. Menor 4, outro lado: plano-/escalada- (outros canais) que não dá para ler continuam barrando (regra antiga).
+      {
+        const p = honesto();
+        fs.mkdirSync(decisoes(p), { recursive: true, mode: 0o700 }); fs.chmodSync(decisoes(p), 0o700);
+        fs.mkdirSync(path.join(decisoes(p), 'plano-sessao-z.json'), { mode: 0o700 });
+        const r = p.pedir();
+        confere('AJ9b plano-sessao-z.json que não dá para ler (outro canal) continua barrando → decisao_pendente', recusou(r, 'decisao_pendente'), r);
+      }
+      // 5. Os outros canais da pasta seguem a regra antiga: o pedido do plano escalado e a escalada da revisão barram.
+      for (const nomeArq of ['plano-sessao-z.json', 'escalada-' + 'f'.repeat(64) + '.json']) {
+        const p = honesto();
+        pedido(p, nomeArq, JSON.stringify({ motivo: 'escalado', data: new Date().toISOString() }) + '\n');
+        const r = p.pedir();
+        confere('AJ9b ' + nomeArq + ' (outro canal) continua barrando → decisao_pendente', recusou(r, 'decisao_pendente'), r);
+        semGravar(p, nomeArq);
       }
       // Pasta de decisões vazia (ou só com lixo não .json) não barra.
       const p = honesto();
       pedido(p, 'toolu_01Eee.json.123.tmp', 'x');
       const r = p.pedir();
       confere('AJ9b decisoes/ sem pedido .json → entrega passa', r.rc === 0 && okDe(r) === idDe(p), r);
+      confere('AJ9b lixo não .json não é pedido: fica onde está (nem respondido, nem órfão)',
+        naFila(p, 'toolu_01Eee.json.123.tmp') && sub(p, 'orfas').length === 0, JSON.stringify([arqsDe(decisoes(p)), sub(p, 'orfas')]));
     }
 
     // ---------- A4.1.10: trava <entregas>/<nome>.lock (flock exclusivo), a MESMA do registrar_red/registrar_green ----------
@@ -1269,6 +1378,141 @@ try {
       casoE('RED com despacho de registrar_plano', 'commit_sem_sessao', p => { red(p, undefined, undefined, { usado: reg => { reg.tool_name = FERRAMENTA.PLANO; } }); green(p); });
       casoE('PLANO com despacho de outra sessão', 'commit_sem_sessao', p => { plano(p, 'sessao-a', { usado: reg => { reg.session_id = 'sessao-b'; } }); red(p); green(p); });
       casoE('PLANO sem trailers', 'commit_sem_sessao', p => { plano(p, 'sessao-a', { trailers: 'Obs: x' }); red(p); green(p); });
+    }
+    // ---------- MUDAR PROVA (18/12): RED que muda teste JÁ APROVADO (declarado no plano, pedido pelo humano) ----------
+    // O balcão grava, antes de "Passo: N", uma linha "Muda-teste: <arq> anterior=<sha256 da versão do pai>" por teste
+    // alterado (o do assunto entre eles). A condição 7 aceita esse RED só assim: cada arquivo tocado é teste (testes.pasta)
+    // declarado numa linha, com status M e o sha anterior igual ao blob do pai, e com "Passo: N". Sem a linha, continua
+    // "RED só com teste novo" (o caso 'RED que altera teste existente' acima).
+    {
+      const VELHO_A = 'require("assert")(0 === 0)\n', VELHO_B = 'require("assert")(1 === 1)\n', NOVO = 'require("assert")(2)\n', NOVO_B = 'require("assert")(3)\n';
+      const muda = (pares, n = 1, sessao = 'sessao-a') => ({ trailers: pares.map(([a, c]) => 'Muda-teste: ' + a + ' anterior=' + sha(c) + '\n').join('') +
+        (n === null ? '' : 'Passo: ' + n + '\n') + tr(sessao) });
+      const preparo = p => { grava(p, { 'tests/a.test.js': VELHO_A, 'tests/b.test.js': VELHO_B, 'src/z.test.js': 'z\n' }); commit(p, 'base 2'); p.git('checkout', '-q', '-b', 'trabalho'); };
+      const casoM = (nome, token, montar) => {
+        const p = projeto(); preparo(p); montar(p);
+        const r = p.pedir();
+        confere('MUDAR PROVA: ' + nome + ' → ' + token, recusou(r, token), r);
+      };
+      // Controles: 1 e 2 provas mudadas no mesmo RED.
+      {
+        const p = projeto(); preparo(p);
+        red(p, 'tests/a.test.js', NOVO, muda([['tests/a.test.js', VELHO_A]]));
+        green(p);
+        const r = p.pedir();
+        confere('MUDAR PROVA controle: RED que muda 1 teste declarado (sha anterior certo) + GREEN → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
+      }
+      {
+        const p = projeto(); preparo(p);
+        red(p, 'tests/a.test.js', NOVO, { extra: { 'tests/b.test.js': NOVO_B }, ...muda([['tests/a.test.js', VELHO_A], ['tests/b.test.js', VELHO_B]]) });
+        green(p);
+        const r = p.pedir();
+        confere('MUDAR PROVA controle: RED que muda 2 testes declarados + GREEN → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
+      }
+      casoM('sha anterior que não bate com o pai', 'commit_estranho', p => { red(p, 'tests/a.test.js', NOVO, muda([['tests/a.test.js', 'outro\n']])); green(p); });
+      casoM('Muda-teste em teste novo (status A)', 'commit_estranho', p => { red(p, 'tests/c.test.js', NOVO, muda([['tests/c.test.js', '']])); green(p, 'tests/c.test.js'); });
+      casoM('Muda-teste sem Passo', 'commit_estranho', p => { red(p, 'tests/a.test.js', NOVO, muda([['tests/a.test.js', VELHO_A]], null)); green(p); });
+      casoM('2 testes mudados, só 1 declarado', 'commit_estranho', p => { red(p, 'tests/a.test.js', NOVO, { extra: { 'tests/b.test.js': NOVO_B }, ...muda([['tests/a.test.js', VELHO_A]]) }); green(p); });
+      casoM('declara outro teste, não o do assunto', 'commit_estranho', p => { red(p, 'tests/a.test.js', NOVO, { extra: { 'tests/b.test.js': NOVO_B }, ...muda([['tests/b.test.js', VELHO_B]]) }); green(p); });
+      casoM('Muda-teste repetido', 'commit_estranho', p => { red(p, 'tests/a.test.js', NOVO, muda([['tests/a.test.js', VELHO_A], ['tests/a.test.js', VELHO_A]])); green(p); });
+      casoM('Muda-teste fora da pasta de testes', 'commit_estranho', p => { red(p, 'tests/a.test.js', NOVO, { extra: { 'src/z.test.js': 'w\n' }, ...muda([['tests/a.test.js', VELHO_A], ['src/z.test.js', 'z\n']]) }); green(p); });
+      casoM('Muda-teste só de outro teste (o do assunto intacto)', 'commit_estranho', p => { red(p, 'tests/a.test.js', VELHO_A, { extra: { 'tests/b.test.js': NOVO_B }, ...muda([['tests/b.test.js', VELHO_B]]) }); green(p); });
+      casoM('Muda-teste mal formado', 'commit_estranho', p => { red(p, 'tests/a.test.js', NOVO, { trailers: 'Muda-teste: tests/a.test.js anterior=xyz\nPasso: 1\n' + tr() }); green(p); });
+      casoM('Muda-teste depois do Passo', 'commit_estranho', p => { red(p, 'tests/a.test.js', NOVO, { trailers: 'Passo: 1\nMuda-teste: tests/a.test.js anterior=' + sha(VELHO_A) + '\n' + tr() }); green(p); });
+      // ---------- I2 (18/12): cadeia RED → RED(corrige) → GREEN, como o balcão grava ----------
+      // O RED corrigido é filho do RED pendente, no MESMO teste, com "corrige RED anterior: <motivo>" logo depois da linha
+      // vazia. No que muda prova, as linhas Muda-teste repetem o sha da prova ORIGINAL (o pai da cadeia, não o RED de baixo).
+      const CORR = 'corrige RED anterior: faltava um caso\n';
+      const NOVO2 = 'require("assert")(4)\n';
+      const ramo = p => { p.git('checkout', '-q', '-b', 'trabalho'); };
+      {
+        const p = projeto(); ramo(p);
+        red(p); red(p, 'tests/a.test.js', 'require("assert")(5)\n', { trailers: CORR + tr() }); green(p);
+        const r = p.pedir();
+        confere('I2 controle: RED → RED(corrige) no mesmo teste → GREEN (sem muda-teste) → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
+      }
+      {
+        const p = projeto(); ramo(p);
+        red(p); red(p, 'tests/a.test.js', 'require("assert")(5)\n', { trailers: CORR + tr() }); red(p, 'tests/a.test.js', 'require("assert")(6)\n', { trailers: CORR + tr() }); green(p);
+        const r = p.pedir();
+        confere('I2 controle: RED → 2 correções → GREEN → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
+      }
+      {
+        const p = projeto(); preparo(p);
+        red(p, 'tests/a.test.js', NOVO, muda([['tests/a.test.js', VELHO_A]]));
+        red(p, 'tests/a.test.js', NOVO2, { trailers: CORR + muda([['tests/a.test.js', VELHO_A]]).trailers });
+        green(p);
+        const r = p.pedir();
+        confere('I2 controle: RED que muda prova → RED(corrige) com o sha da prova ORIGINAL → GREEN → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
+      }
+      {
+        const p = projeto(); preparo(p);
+        red(p, 'tests/a.test.js', NOVO, { extra: { 'tests/b.test.js': NOVO_B }, ...muda([['tests/a.test.js', VELHO_A], ['tests/b.test.js', VELHO_B]]) });
+        red(p, 'tests/a.test.js', NOVO2, { trailers: CORR + muda([['tests/a.test.js', VELHO_A], ['tests/b.test.js', VELHO_B]]).trailers });
+        green(p);
+        const r = p.pedir();
+        confere('I2 controle: RED que muda 2 provas → RED(corrige) só do principal → GREEN → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
+      }
+      const casoC = (nome, montar, prep = true) => {
+        const p = projeto(); if (prep) preparo(p); else ramo(p); montar(p);
+        const r = p.pedir();
+        confere('I2: ' + nome + ' → commit_estranho', recusou(r, 'commit_estranho'), r);
+      };
+      casoC('corrige sem RED pendente', p => { red(p, 'tests/a.test.js', NOVO2, { trailers: CORR + tr() }); green(p); }, false);
+      casoC('corrige de OUTRO teste', p => { red(p); red(p, 'tests/c.test.js', NOVO2, { trailers: CORR + tr() }); green(p, 'tests/c.test.js'); }, false);
+      casoC('corrige de OUTRO teste já existente (status M)', p => { red(p, 'tests/c.test.js', NOVO); red(p, 'tests/b.test.js', NOVO2, { trailers: CORR + tr() }); green(p, 'tests/b.test.js'); });
+      casoC('RED sem corrige sobre RED pendente', p => { red(p); red(p, 'tests/a.test.js', NOVO2); green(p); }, false);
+      casoC('corrige que toca outro arquivo', p => { red(p); red(p, 'tests/a.test.js', NOVO2, { trailers: CORR + tr(), extra: { 'tests/c.test.js': NOVO } }); green(p); }, false);
+      casoC('corrige com motivo vazio', p => { red(p); red(p, 'tests/a.test.js', NOVO2, { trailers: 'corrige RED anterior: \n' + tr() }); green(p); }, false);
+      casoC('corrige depois do Passo', p => { red(p, 'tests/a.test.js', NOVO, muda([['tests/a.test.js', VELHO_A]]));
+        red(p, 'tests/a.test.js', NOVO2, { trailers: 'Muda-teste: tests/a.test.js anterior=' + sha(VELHO_A) + '\nPasso: 1\n' + CORR + tr() }); green(p); });
+      casoC('corrige de RED que muda prova sem as linhas Muda-teste', p => { red(p, 'tests/a.test.js', NOVO, muda([['tests/a.test.js', VELHO_A]]));
+        red(p, 'tests/a.test.js', NOVO2, { trailers: CORR + 'Passo: 1\n' + tr() }); green(p); });
+      casoC('corrige com sha da prova que não é o da ORIGINAL (é o do RED de baixo)', p => { red(p, 'tests/a.test.js', NOVO, muda([['tests/a.test.js', VELHO_A]]));
+        red(p, 'tests/a.test.js', NOVO2, { trailers: CORR + muda([['tests/a.test.js', NOVO]]).trailers }); green(p); });
+      casoC('corrige de RED de teste novo que ganha Muda-teste', p => { red(p, 'tests/c.test.js', NOVO);
+        red(p, 'tests/c.test.js', NOVO2, { trailers: CORR + muda([['tests/c.test.js', NOVO]]).trailers }); green(p, 'tests/c.test.js'); });
+      // ---------- MUDATESTE PENDENTE (18/12): o corrige acrescenta Muda-teste de prova declarada no plano DEPOIS do RED ----------
+      // Caso real: RED de teste NOVO pendente; o humano manda mudar uma prova aprovada; o plano ganha "muda-teste:" no passo
+      // do RED; o corrige leva a prova em "outros". O commit repete as linhas Muda-teste do RED pendente (mesma ordem) e
+      // acrescenta as novas, cada uma com o sha do blob do pai (a prova aprovada); toca só o teste do assunto e esses testes.
+      {
+        const p = projeto(); preparo(p);
+        red(p, 'tests/c.test.js', NOVO);
+        red(p, 'tests/c.test.js', NOVO, { extra: { 'tests/b.test.js': NOVO_B }, trailers: CORR + muda([['tests/b.test.js', VELHO_B]]).trailers });
+        green(p, 'tests/c.test.js');
+        const r = p.pedir();
+        confere('MUDATESTE PENDENTE controle: RED de teste novo → RED(corrige) que só muda a prova declarada (Muda-teste novo) → GREEN → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
+      }
+      {
+        const p = projeto(); preparo(p);
+        red(p, 'tests/c.test.js', NOVO);
+        red(p, 'tests/c.test.js', NOVO2, { extra: { 'tests/a.test.js': NOVO, 'tests/b.test.js': NOVO_B }, trailers: CORR + muda([['tests/a.test.js', VELHO_A], ['tests/b.test.js', VELHO_B]]).trailers });
+        green(p, 'tests/c.test.js');
+        const r = p.pedir();
+        confere('MUDATESTE PENDENTE controle: RED de teste novo → RED(corrige) do teste + 2 provas declaradas → GREEN → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
+      }
+      {
+        const p = projeto(); preparo(p);
+        red(p, 'tests/a.test.js', NOVO, muda([['tests/a.test.js', VELHO_A]]));
+        red(p, 'tests/a.test.js', NOVO2, { extra: { 'tests/b.test.js': NOVO_B }, trailers: CORR + muda([['tests/a.test.js', VELHO_A], ['tests/b.test.js', VELHO_B]]).trailers });
+        green(p);
+        const r = p.pedir();
+        confere('MUDATESTE PENDENTE controle: RED que muda prova → RED(corrige) que acrescenta Muda-teste de outra prova → GREEN → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
+      }
+      casoC('corrige com Muda-teste novo e sha anterior que não é o do pai', p => { red(p, 'tests/c.test.js', NOVO);
+        red(p, 'tests/c.test.js', NOVO, { extra: { 'tests/b.test.js': NOVO_B }, trailers: CORR + muda([['tests/b.test.js', NOVO_B]]).trailers }); green(p, 'tests/c.test.js'); });
+      casoC('corrige com Muda-teste novo de arquivo que ele não toca', p => { red(p, 'tests/c.test.js', NOVO);
+        red(p, 'tests/c.test.js', NOVO2, { trailers: CORR + muda([['tests/b.test.js', VELHO_B]]).trailers }); green(p, 'tests/c.test.js'); });
+      casoC('corrige que toca prova aprovada sem Muda-teste', p => { red(p, 'tests/c.test.js', NOVO);
+        red(p, 'tests/c.test.js', NOVO2, { extra: { 'tests/b.test.js': NOVO_B }, trailers: CORR + tr() }); green(p, 'tests/c.test.js'); });
+      casoC('corrige que perde um Muda-teste do RED pendente', p => {
+        red(p, 'tests/a.test.js', NOVO, { extra: { 'tests/b.test.js': NOVO_B }, ...muda([['tests/a.test.js', VELHO_A], ['tests/b.test.js', VELHO_B]]) });
+        red(p, 'tests/a.test.js', NOVO2, { trailers: CORR + muda([['tests/a.test.js', VELHO_A]]).trailers }); green(p); });
+      casoC('corrige que repete Muda-teste do RED pendente como novo', p => { red(p, 'tests/a.test.js', NOVO, muda([['tests/a.test.js', VELHO_A]]));
+        red(p, 'tests/a.test.js', NOVO2, { trailers: CORR + muda([['tests/a.test.js', VELHO_A], ['tests/a.test.js', VELHO_A]]).trailers }); green(p); });
+      casoC('corrige com Muda-teste novo fora de testes.pasta', p => { red(p, 'tests/c.test.js', NOVO);
+        red(p, 'tests/c.test.js', NOVO2, { extra: { 'src/z.test.js': 'w\n' }, trailers: CORR + muda([['src/z.test.js', 'z\n']]).trailers }); green(p, 'tests/c.test.js'); });
     }
     // ---------- Item 8: o canário de ferramentas saiu da entrega: um registro CANARIO_FALHOU nas portas não barra. ----------
     {

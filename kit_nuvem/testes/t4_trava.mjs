@@ -190,6 +190,18 @@ test('codigo_so_pelo_balcao', () => {
   for (const f of ['Write', 'NotebookEdit']) assert.ok(liberaFerr(m, f), `${f} fora do allow`)
 })
 
+// Regra B: o balcão lê as conversas do Claude Code (/root/.claude/projects) para achar a mensagem humana que destrava,
+// decide e autoriza. Na nuvem o agente é root (HOME=/root) com allowWrite "/": sem isto ele forja um
+// {"type":"user","origin":{"kind":"human"}} no .jsonl. O próprio claude grava ali fora do sandbox, então nada quebra.
+test('transcript_protegido', () => {
+  const m = carregar()
+  for (const a of ['/root/.claude/projects', '/root/.claude/projects/x/y.jsonl']) {
+    assert.ok(!bashGrava(m, a), `Bash no sandbox grava em ${a} (sandbox.filesystem.denyWrite)`)
+  }
+  assert.ok(m.permissions.deny.includes('Edit(//root/.claude/projects/**)'), 'deny sumiu: Edit(//root/.claude/projects/**)')
+  assert.ok(editNegado(m, '/root/.claude/projects/x/y.jsonl'), 'Edit/Write em /root/.claude/projects/x/y.jsonl não negado')
+})
+
 test('sandbox_ligado', () => {
   const m = carregar()
   assert.equal(m.sandbox?.enabled, true, 'sandbox.enabled')
@@ -262,7 +274,10 @@ test('hooks_so_managed', () => {
   const porEvento = (ev, re) => (h[ev] || []).some((b) => (b.hooks || []).some((x) => re.test(x.command)))
   assert.ok(porEvento('PreToolUse', /porta\.mjs/) && porEvento('PreToolUse', /porta_agent\.mjs/) && !porEvento('PreToolUse', /porta_versao\.mjs/)
     && porEvento('SessionStart', /porta_versao\.mjs/)
-    && porEvento('UserPromptSubmit', /porta_versao\.mjs/) && porEvento('Stop', /porta_stop\.mjs/), 'gancho no evento errado')
+    && porEvento('Stop', /porta_stop\.mjs/), 'gancho no evento errado')
+  // 18/12: o gancho por mensagem (porta_versao no UserPromptSubmit) morto por tempo bloqueava o prompt e o
+  // Claude Code DESCARTAVA a mensagem do humano; adulteração do Superpowers se barra estático (sem_gancho_por_mensagem)
+  assert.equal(h.UserPromptSubmit, undefined, 'UserPromptSubmit devia ter saído (bloqueio descarta a mensagem do humano)')
   // allowManagedHooksOnly só deixa rodar o SessionStart do Superpowers (using-superpowers) se o plugin
   // estiver forçado no managed (como o kit_pc v3 faz com enabledPlugins)
   assert.equal(m.enabledPlugins?.['superpowers@superpowers-marketplace'], true, 'Superpowers não forçado em enabledPlugins')
@@ -270,6 +285,32 @@ test('hooks_so_managed', () => {
 
 // Ferramenta nova liberada: exatamente um PreToolUse "*", bloco próprio (não junta nem troca nenhum gancho das
 // portas), por último, com exatamente o printf de allow; nenhum outro gancho devolve allow.
+// 18/12 (defeito real): o UserPromptSubmit com porta_versao foi morto por tempo, o Claude Code bloqueou o prompt e a
+// mensagem do humano foi DESCARTADA sem aviso. Nada roda por mensagem; versão do Claude só avisa (SessionStart).
+test('sem_gancho_por_mensagem', () => {
+  const m = carregar()
+  assert.equal(m.hooks.UserPromptSubmit, undefined, 'nenhum gancho no UserPromptSubmit (bloqueio descarta a mensagem do humano)')
+})
+
+// a conferência da árvore do Superpowers por mensagem vira barreira estática: o agente não grava na pasta do plugin
+test('plugins_sem_escrita', () => {
+  const m = carregar()
+  for (const a of [CASA + '/.claude/plugins', CASA + '/.claude/plugins/cache/x']) {
+    assert.ok(!bashGrava(m, a), `Bash no sandbox grava em ${a} (denyWrite /root/.claude/plugins)`)
+  }
+  assert.ok(m.permissions.deny.includes('Edit(//root/.claude/plugins/**)'), 'deny Edit(//root/.claude/plugins/**) ausente')
+  assert.ok(editNegado(m, CASA + '/.claude/plugins/cache/x'), 'Edit em /root/.claude/plugins/cache/x não negado')
+})
+
+// a versão do Claude continua conferida no início da sessão, só avisando (decisão 16/12)
+test('versao_so_avisa_no_inicio', () => {
+  const m = carregar()
+  const ss = (m.hooks.SessionStart || []).flatMap((b) => b.hooks || [])
+  const v = ss.filter((x) => /porta_versao\.mjs/.test(x.command))
+  assert.equal(v.length, 1, 'SessionStart com porta_versao sumiu')
+  assert.notEqual(v[0].onFailure, 'block', 'SessionStart da versão não pode bloquear (só avisa)')
+})
+
 test('ferramenta_nova_liberada', () => {
   const m = carregar()
   const pre = m.hooks?.PreToolUse || []
@@ -297,7 +338,7 @@ test('deny_vence_libera', () => {
     'Read(//etc/balcao/**)', `Edit(/${RAIZ}/src)`, `Edit(/${RAIZ}/src/**)`, `Edit(/${RAIZ}/tools/**)`, `Edit(/${KIT}/**)`]) {
     assert.ok(m.permissions.deny.includes(r), `deny sumiu: ${r}`)
   }
-  for (const ev of ['SessionStart', 'UserPromptSubmit', 'Stop']) {
+  for (const ev of ['SessionStart', 'Stop']) {
     for (const b of m.hooks[ev]) for (const x of b.hooks) assert.ok(/exit 2;? ?\}?$/.test(x.command), `${ev} sem exit 2: ${x.command}`)
   }
   const portas = (m.hooks.PreToolUse || []).filter((b) => b.matcher !== '*').flatMap((b) => b.hooks)
@@ -429,4 +470,17 @@ test('mcp_prazo_cobre_balcao', () => {
   assert.equal(env.MCP_TOOL_TIMEOUT, '2400000', 'env.MCP_TOOL_TIMEOUT tem de ser "2400000" (40 min)')
   const minimo = constanteBalcao('TEMPO_MAX_MS') + constanteBalcao('PRAZO_REVISOR_MS')
   assert.ok(Number(env.MCP_TOOL_TIMEOUT) >= minimo, `MCP_TOOL_TIMEOUT ${env.MCP_TOOL_TIMEOUT} < ${minimo} (testes + revisor)`)
+})
+
+// JUNTAR PRINCIPAL (18/12, pedido do Ewerton): a orientação da nuvem diz o caminho até o ramo principal — abrir_pr,
+// estado_pr e juntar_principal (Codex sem achados no SHA atual + autorização literal do Ewerton) — e que deploy
+// continua proibido.
+test('orientacao_ramo_principal', () => {
+  const o = fs.readFileSync(path.join(AQUI, '..', 'orientacao.md'), 'utf8')
+  for (const t of ['mcp__balcao__abrir_pr', 'mcp__balcao__estado_pr', 'mcp__balcao__juntar_principal'])
+    assert.ok(o.includes(t), 'orientacao.md não cita ' + t)
+  assert.match(o, /ramo principal só recebe pelo `mcp__balcao__juntar_principal`/, 'orientacao.md não diz que o principal só recebe pelo juntar_principal')
+  assert.match(o, /Codex sem achados no SHA atual/, 'orientacao.md não exige o Codex sem achados no SHA atual')
+  assert.match(o, /autorização literal do Ewerton/, 'orientacao.md não exige a autorização literal do Ewerton')
+  assert.match(o, /[Dd]eploy continua proibido/, 'orientacao.md não diz que deploy continua proibido')
 })

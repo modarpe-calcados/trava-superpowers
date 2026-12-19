@@ -60,3 +60,13 @@ test('porta_versao só no SessionStart "startup" (aviso do Claude) e no UserProm
   assert.deepEqual(versao.filter(x => !['SessionStart', 'UserPromptSubmit'].includes(x.ev)), [], 'porta_versao fora do SessionStart/UserPromptSubmit')
   for (const x of versao) assert.match(x.cmd, /^VERSAO_JSON=\/etc\/claude-code\/versao\.json /)
 })
+
+// JUNTAR PRINCIPAL (18/12): abrir_pr e juntar_principal são só do principal (o balcão exige o despacho da porta); o
+// matcher do PC é exatamente FERRAMENTAS_DESPACHO de tools/despacho.js (nem a mais, nem a menos).
+test('o matcher da porta do balcão é FERRAMENTAS_DESPACHO (com abrir_pr e juntar_principal)', () => {
+  const g = ler('hook_porta.json').hooks.PreToolUse.find(x => x.hooks.some(h => h.command.includes('/porta.mjs')))
+  const fd = fs.readFileSync(path.join(AQUI, '..', 'despacho.js'), 'utf8')
+  const lista = ((fd.match(/\nconst FERRAMENTAS_DESPACHO = new Set\(\[([^\]]*)\]\)/) || [])[1] || '').match(/mcp__balcao__[a-z_]+/g) || []
+  for (const t of ['abrir_pr', 'juntar_principal']) assert.ok(lista.includes('mcp__balcao__' + t), 'FERRAMENTAS_DESPACHO sem ' + t)
+  assert.deepEqual([...g.matcher.split('|')].sort(), [...lista].sort())
+})

@@ -29,6 +29,14 @@ tarefa são esses.
 No começo, use `mcp__balcao__ramo` para criar/trocar o ramo de trabalho (o git direto é só leitura para você).
 No fim, depois de verificar, use `mcp__balcao__enviar` para mandar os commits do ramo atual ao GitHub.
 
+O ramo principal só recebe pelo `mcp__balcao__juntar_principal`, com Codex sem achados no SHA atual e
+autorização literal do Ewerton na conversa. O caminho: `mcp__balcao__enviar` → `mcp__balcao__abrir_pr` (abre o PR do ramo
+trabalho/<assunto> contra o ramo alvo e pede a revisão do Codex) → `mcp__balcao__estado_pr` até sair "SEM ACHADOS no
+<sha>" (com ACHADOS, corrija pelo método, envie e chame `mcp__balcao__abrir_pr` de novo) → peça ao Ewerton, na
+conversa, a autorização para juntar (pergunte ao Ewerton se pode juntar o PR #N no principal; a resposta dele vale como vier — um
+"sim" curto vale se for a resposta direta a essa pergunta, sem outra fala sua no meio; sem ditar frase) e chame `mcp__balcao__juntar_principal` com o texto dele, igual. Nunca envie
+direto em `main`, `master` ou no ramo alvo. Deploy continua proibido.
+
 Se a tarefa pedir para gravar algo que o balcão não aceita (por exemplo, um arquivo de evidência fora das pastas da
 config), não force nem contorne: ponha o conteúdo no relatório final. Se o pedido parecer impossível ou contraditório,
 use `mcp__balcao__pedir_decisao`; se o teste do RED pendente estiver errado, corrija-o (TDD) com `mcp__balcao__registrar_red`

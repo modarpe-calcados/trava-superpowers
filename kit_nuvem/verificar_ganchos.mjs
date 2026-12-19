@@ -4,13 +4,14 @@
 //  1. todo caminho absoluto do comando existe (os scripts .mjs/.js, sob a raiz; node, timeout, versao.json...);
 //  2. cada gancho da porta (/etc/claude-code/porta/*.mjs) roda UMA vez, como o Claude Code o roda (bash -c do
 //     comando), com uma entrada mínima válida do seu evento: PreToolUse de Read, SessionStart startup,
-//     UserPromptSubmit, Stop sem trabalho.
+//     Stop sem trabalho.
 //     Tem de liberar: rc 0 e sem decisão de bloqueio/negação no stdout (erro, rc≠0 ou nega ⇒ falha).
 //  3. o porta_versao.mjs: o versao.json é conferido como o gancho o confere (stat e sha256 do binário do Claude,
 //     árvore do Superpowers pelo próprio porta_versao.mjs --arvore). No SessionStart (só aviso, REA 16/12) o gancho
 //     tem de liberar; sem o Claude fixado acima deste processo (aqui não há sessão do Claude) tem de AVISAR
-//     exatamente "claude em execução não é o fixado"; com ele acima, libera sem aviso. No UserPromptSubmit (árvore do
-//     Superpowers, bloqueia) tem de liberar, porque a árvore instalada bate com o versao.json.
+//     exatamente "claude em execução não é o fixado"; com ele acima, libera sem aviso. Fora do SessionStart, recusa.
+//  4. nenhum gancho no UserPromptSubmit (18/12): morto por tempo, o Claude Code bloqueava o prompt e DESCARTAVA a
+//     mensagem do humano. A árvore do Superpowers se protege estática (denyWrite e deny Edit em /root/.claude/plugins).
 // O balcão (<clone>/tools/balcao.js --despacho) não é gancho da porta: só a existência é conferida aqui (a sonda do
 // passo 9 o roda). Raiz falsa: um caminho que existe sob ela é trocado pelo de dentro dela antes de rodar.
 // Saída: uma linha por gancho; rc 1 com os motivos no stderr se algo falhou.
@@ -90,13 +91,13 @@ fs.writeFileSync(tp, '');
 const ENTRADA = {
   PreToolUse: { tool_name: 'Read', tool_input: { file_path: '/etc/hostname' }, tool_use_id: 'toolu_verificar' },
   SessionStart: { source: 'startup' },
-  UserPromptSubmit: { prompt: 'verificação da instalação' },
   Stop: { stop_hook_active: false },
 };
 const vistos = new Set();
 let rodados = 0;
 try {
   for (const [ev, blocos] of Object.entries(hooks)) {
+    if (ev === 'UserPromptSubmit') { erros.push('UserPromptSubmit: gancho por mensagem proibido (bloqueio descarta a mensagem do humano)'); continue; }
     for (const b of Array.isArray(blocos) ? blocos : []) {
       for (const h of (b && Array.isArray(b.hooks)) ? b.hooks : []) {
         const cmd = h && h.command;
@@ -135,22 +136,7 @@ try {
           if (R && !vj.startsWith(R + '/')) throw new Error('versao.json ausente na raiz: ' + vj);
           v = conferirVersaoJson(vj, R + scripts[0]);
         } catch (e) { erros.push(`${ev} ${nome}: ${e.message}`); continue; }
-        if (ev !== 'SessionStart') {
-          if (!liberou) { erros.push(`${ev} ${nome}: com a árvore do Superpowers batendo, não liberou (${resumo})`); continue; }
-          // contraprova (gancho VIVO, não verde vazio): o mesmo comando com uma cópia do versao.json de árvore errada
-          // tem de negar pela árvore do Superpowers
-          const vjErrado = path.join(tmp, 'versao_arvore_errada.json');
-          const vErrado = JSON.parse(fs.readFileSync(vj, 'utf8'));
-          vErrado.superpowers.arvore_sha256 = '0'.repeat(64);
-          fs.writeFileSync(vjErrado, JSON.stringify(vErrado));
-          const cmdErrado = cmdR.split(vj).join(vjErrado);
-          const r2 = spawnSync('/bin/bash', ['-c', cmdErrado], { input: JSON.stringify(ent), cwd: tmp, encoding: 'utf8', timeout: 60000, env });
-          const err2 = String(r2.stderr || '').trim();
-          if (r2.status === 2 && err2.startsWith('VERSAO: superpowers diverge do fixado ')) {
-            linhas.push(`gancho ${ev} ${nome}: versao.json bate; árvore do Superpowers bate, liberou; com a árvore errada, negou`);
-          } else erros.push(`${ev} ${nome}: com a árvore do Superpowers errada no versao.json devia negar (rc=${r2.status}; stderr: ${err2.slice(0, 200)})`);
-          continue;
-        }
+        if (ev !== 'SessionStart') { erros.push(`${ev} ${nome}: porta_versao.mjs só vale no SessionStart (só aviso)`); continue; }
         if (claudeAcima(v.claude.exe)) {
           if (liberou) linhas.push(`gancho ${ev} ${nome}: versao.json bate; liberou (Claude fixado acima)`);
           else erros.push(`${ev} ${nome}: com o Claude fixado acima, não liberou (${resumo})`);

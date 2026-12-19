@@ -67,7 +67,7 @@ const RE_ID = /^toolu_[A-Za-z0-9]{1,128}$/;
 const RE_SESSAO = /^[A-Za-z0-9-]{1,128}$/;
 // AJ4B.1: consultar/estado também passam pela porta, para o balcão saber se quem chama é um ajudante (agent_id)
 // e operar na cópia dele. Para essas duas o despacho é opcional no balcão (sem ele, a RAIZ).
-const FERRAMENTAS_DESPACHO = new Set(['mcp__balcao__registrar_red', 'mcp__balcao__registrar_green', 'mcp__balcao__consultar', 'mcp__balcao__estado', 'mcp__balcao__juntar', 'mcp__balcao__pedir_decisao', 'mcp__balcao__avisar_coordenador', 'mcp__balcao__registrar_plano', 'mcp__balcao__ramo', 'mcp__balcao__enviar']);
+const FERRAMENTAS_DESPACHO = new Set(['mcp__balcao__registrar_red', 'mcp__balcao__registrar_green', 'mcp__balcao__consultar', 'mcp__balcao__estado', 'mcp__balcao__juntar', 'mcp__balcao__pedir_decisao', 'mcp__balcao__avisar_coordenador', 'mcp__balcao__registrar_plano', 'mcp__balcao__ramo', 'mcp__balcao__enviar', 'mcp__balcao__abrir_pr', 'mcp__balcao__juntar_principal']);
 const TETO_MS = 600000;
 const ESPERA_MS = 2000;
 const PASSO_MS = 50;
