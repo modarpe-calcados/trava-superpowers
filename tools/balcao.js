@@ -595,6 +595,14 @@ function faltaModuloEmSrc(saida) {
   return dentroDoCodigo(alvo);
 }
 
+// RED CHECAGEM: falha de teste válida = asserção (AssertionError/ERR_ASSERTION) OU o estilo checar/fim (linha que
+// começa com "❌ ") sem nenhum sinal de erro de carga (stack "    at ", SyntaxError/ReferenceError/TypeError/RangeError
+// no início da linha, ERR_MODULE_NOT_FOUND, "Cannot find module"). O rc ≠ 0 continua exigido por quem chama.
+const ERRO_DE_CARGA = /^ +at |^(SyntaxError|ReferenceError|TypeError|RangeError)\b|ERR_MODULE_NOT_FOUND|Cannot find module/m;
+function falhaDeTeste(saida) {
+  return /AssertionError|ERR_ASSERTION/.test(saida) || (/^❌ /m.test(saida) && !ERRO_DE_CARGA.test(saida));
+}
+
 const ok = texto => ({ content: [{ type: 'text', text: texto }] });
 const recusa = texto => ({ content: [{ type: 'text', text: 'RECUSADO: ' + texto }], isError: true });
 
@@ -712,7 +720,7 @@ async function registrarRed({ arquivo, conteudo, passo, corrige, outros }, ctx) 
   fs.writeFileSync(abs, conteudo, { mode: 0o644 });
   for (const e of extras) fs.writeFileSync(e.abs, e.conteudo, { mode: 0o644 });
   const r = await comoBalcao(comandoTeste(alvo));
-  const porAssercao = r.codigo !== 0 && /AssertionError|ERR_ASSERTION/.test(r.saida);
+  const porAssercao = r.codigo !== 0 && falhaDeTeste(r.saida);
   const moduloNovo = r.codigo !== 0 && faltaModuloEmSrc(r.saida);
   if (!porAssercao && !moduloNovo) {
     restaurar();
@@ -725,7 +733,7 @@ async function registrarRed({ arquivo, conteudo, passo, corrige, outros }, ctx) 
   const saidasOutros = [];
   for (const e of extras) {
     const ro = await comoBalcao(comandoTeste(e.alvo));
-    if (!(ro.codigo !== 0 && (/AssertionError|ERR_ASSERTION/.test(ro.saida) || faltaModuloEmSrc(ro.saida)))) {
+    if (!(ro.codigo !== 0 && (falhaDeTeste(ro.saida) || faltaModuloEmSrc(ro.saida)))) {
       restaurar();
       return recusa(ro.codigo === 0 ? 'o teste ' + e.alvo + ' PASSOU sem código novo — não é um RED. Nada gravado.' : 'o teste ' + e.alvo + ' falhou, mas não por asserção (erro de carga/sintaxe/outro) — não é um RED válido. Nada gravado.');
     }

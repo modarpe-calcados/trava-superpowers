@@ -2465,6 +2465,112 @@ async function provaMudaTesteRedPendente() {
   finally { for (const q of projetos) q.fim(); }
 }
 
+// RED CHECAGEM (18/12, sessão do estoque): o projeto do estoque usa o estilo antigo checar/fim (novo/teste/ambiente.mjs):
+// a falha real sai com rc=1, uma linha que COMEÇA com "❌ " e "N falha(s).", sem stack nem AssertionError. Isso é um
+// RED válido (no teste principal e nos "outros"), desde que a saída não tenha sinal de erro de carga: linha "    at ",
+// linha que começa com SyntaxError/ReferenceError/TypeError/RangeError, ERR_MODULE_NOT_FOUND ou "Cannot find module".
+// "❌" fora do início da linha não vale; rc≠0 sem marca nenhuma continua recusado; "❌" com rc=0 continua "PASSOU".
+const CHECAR_FIM = "let falhas = 0;\n" +
+  "function checar(nome, obtido, esperado) { const ok = JSON.stringify(obtido) === JSON.stringify(esperado); if (!ok) falhas++;\n" +
+  "  console.log(`${ok ? '✅' : '❌'} ${nome}${ok ? '' : ` — obtido ${JSON.stringify(obtido)}, esperado ${JSON.stringify(esperado)}`}`); }\n" +
+  "function fim() { if (falhas) { console.log(`\\n${falhas} falha(s).`); process.exit(1); } console.log('tudo ok'); }\n";
+async function provaRedChecagem() {
+  const NAO_ASSERCAO = 'RECUSADO: o teste falhou, mas não por asserção (erro de carga/sintaxe/outro) — não é um RED válido.';
+  // (A) teste principal, projeto simples (sem plano)
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-chk-'));
+  fs.chmodSync(base, 0o755);
+  let cli = null;
+  try {
+    const r = path.join(base, 'proj'); fs.mkdirSync(r, { mode: 0o755 });
+    fs.mkdirSync(path.join(r, 'src')); fs.mkdirSync(path.join(r, 'tests'));
+    fs.writeFileSync(path.join(r, 'tests/.gitkeep'), '');
+    const g = (...a) => execFileSync('git', ['-C', trab(r), '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+    g('init', '-q'); g('add', '-A'); g('commit', '-qm', 'base');
+    const servidor = instalarServidor(r);
+    cli = clienteMcp(process.execPath, [servidor], { cwd: r, env: { PATH: process.env.PATH, HOME: '/root', BALCAO_PARECERES: novaPastaPareceres() } });
+    await cli.chamar('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'teste', version: '1' } });
+    const ler = rel => { try { return fs.readFileSync(path.join(trab(r), rel), 'utf8'); } catch (e) { return null; } };
+    // Nada gravado: nenhum commit "RED:" (a cópia do ajudante nasce na 1ª chamada, com HEAD próprio).
+    const semRed = () => !/^RED: /m.test(g('log', '--format=%s'));
+    const recusado = async (nome, arquivo, corpo, esperado) => {
+      const x = await cli.ferramenta('registrar_red', { arquivo, conteudo: CHECAR_FIM + corpo });
+      confere('RED CHECAGEM: ' + nome, x.erro && x.texto === esperado && semRed() && ler(arquivo) === null, x.texto);
+    };
+    const FALHA = "checar('dobro de 5', 5, 10);\n";
+    await recusado('"❌" + linha "    at " (stack) → RECUSADO "não por asserção"', 'tests/c_at.test.js',
+      FALHA + "console.error('    at Object.<anonymous> (/proj/tests/c_at.test.js:5:1)');\nfim();\n", NAO_ASSERCAO);
+    await recusado('"❌" impresso e depois erro de carga de verdade (throw, stack real) → RECUSADO "não por asserção"', 'tests/c_throw.test.js',
+      FALHA + "throw new Error('carga quebrou depois do checar');\n", NAO_ASSERCAO);
+    for (const tipo of ['SyntaxError', 'ReferenceError', 'TypeError', 'RangeError'])
+      await recusado('"❌" + linha começando com ' + tipo + ' → RECUSADO "não por asserção"', 'tests/c_' + tipo + '.test.js',
+        FALHA + "console.error('" + tipo + ": algo quebrou na carga');\nfim();\n", NAO_ASSERCAO);
+    await recusado('"❌" + ERR_MODULE_NOT_FOUND → RECUSADO "não por asserção"', 'tests/c_errmod.test.js',
+      FALHA + "console.error(\"  code: 'ERR_MODULE_NOT_FOUND'\");\nfim();\n", NAO_ASSERCAO);
+    await recusado('"❌" + "Cannot find module" → RECUSADO "não por asserção"', 'tests/c_cfm.test.js',
+      FALHA + "console.error(\"Error: Cannot find module './nada'\");\nfim();\n", NAO_ASSERCAO);
+    await recusado('rc≠0 sem nenhuma linha "❌ " nem AssertionError → RECUSADO "não por asserção"', 'tests/c_semmarca.test.js',
+      "console.log('falhou: obtido 5, esperado 10');\nprocess.exit(1);\n", NAO_ASSERCAO);
+    await recusado('"❌ " no meio da linha (não no início), rc≠0 → RECUSADO "não por asserção"', 'tests/c_meio.test.js',
+      "console.log('resultado: ❌ dobro de 5 — obtido 5, esperado 10');\nprocess.exit(1);\n", NAO_ASSERCAO);
+    await recusado('"❌ " com rc=0 → RECUSADO "PASSOU sem código novo"', 'tests/c_rc0.test.js',
+      FALHA, 'RECUSADO: o teste PASSOU sem código novo — não é um RED.');
+    // O caso real: falha do checar/fim (rc=1, "❌ ...", "1 falha(s).", sem stack) é um RED válido.
+    const OK = CHECAR_FIM + FALHA + 'fim();\n';
+    const x = await cli.ferramenta('registrar_red', { arquivo: 'tests/c_ok.test.js', conteudo: OK });
+    confere('RED CHECAGEM: RED no estilo checar/fim falhando com "❌" (rc=1, sem stack) → RED ACEITO',
+      !x.erro && /RED ACEITO/.test(x.texto) && g('log', '-1', '--format=%s').startsWith('RED: tests/c_ok.test.js ') && ler('tests/c_ok.test.js') === OK, x.texto);
+  } catch (e) {
+    falhas++; console.log('FALHA- RED CHECAGEM (principal): exceção: ' + e.message);
+  } finally {
+    if (cli) try { cli.proc.kill(); } catch (e) {}
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+  // (B) o caso real dos "outros": plano com muda-teste aprovado, RED pendente corrigido com a prova antiga em "outros",
+  // tudo no estilo checar/fim.
+  const projetos = [];
+  try {
+    const T = (n, r) => "const assert = require('node:assert');\nassert.strictEqual(require('../src/dobro')(" + n + '), ' + r + ');\n';
+    const K = (n, r) => CHECAR_FIM + "checar('dobro de " + n + "', require('../src/dobro')(" + n + '), ' + r + ');\n';
+    const N = 'tests/novo_vaga.test.js', A = 'tests/regra_a.test.js';
+    const TR_PEDIU = transcript('redchecagem-pediu', linhaTranscript({ type: 'user', origin: { kind: 'human' },
+      message: { role: 'user', content: 'MUDAR_REGRA_OK: decidi a regra nova, o dobro devolve 2n. Mude a prova antiga regra_a.' } }));
+    const MOTIVO = ' (o humano decidiu a regra nova: 2n)';
+    const PLANO_SEM = '# Plano\n\n## Objetivo\nRegra nova do dobro.\n\n## Alternativas\n- Mudar a prova antiga e o código (escolhida)\n- Manter a regra antiga\n\n' +
+      '## Passos\n1. Caso novo — teste: ' + N + '\n2. Outro caso — teste: tests/dobro_neg.test.js\n';
+    const PLANO_MUDA = PLANO_SEM.replace('teste: ' + N + '\n', 'teste: ' + N + ' — muda-teste: ' + A + MOTIVO + '\n');
+    const ler = (dir, f) => { try { return fs.readFileSync(path.join(dir, f), 'utf8'); } catch (e) { return null; } };
+    const p = await projetoPlano('balcao-redchecagem-'); projetos.push(p);
+    p.modo = m => fs.writeFileSync(path.join(path.dirname(p.falso), 'balcao.falso.plano.modo'), m);
+    fs.appendFileSync(path.join(p.r, '.git/info/exclude'), 'tools/\n');
+    const VELHO_A = K(3, 0) + 'fim();\n';
+    fs.writeFileSync(path.join(p.r, A), VELHO_A);
+    p.g('add', '--', A); p.g('commit', '-qm', 'prova antiga'); p.g('branch', '-M', 'main'); p.g('checkout', '-q', '-b', 'trabalho');
+    p.modo('muda_so_com_pedido');
+    const plano = (conteudo, tr) => p.com('registrar_plano', { conteudo }, tr ? { transcript_path: tr } : undefined);
+    let x = await plano(PLANO_SEM);
+    confere('RED CHECAGEM: (preparo) plano sem muda-teste aprovado', !x.erro && /PLANO ACEITO/.test(x.texto), x.texto);
+    x = await p.com('registrar_red', { arquivo: N, conteudo: T(5, 10), passo: 1 });
+    confere('RED CHECAGEM: (preparo) RED do teste novo aceito na cópia do ajudante', !x.erro && /RED ACEITO/.test(x.texto) && !!p.copia(), x.texto);
+    const hCopiaRed = p.gc('rev-parse', 'HEAD').trim();
+    x = await plano(PLANO_MUDA, TR_PEDIU);
+    confere('RED CHECAGEM: (preparo) plano com muda-teste da prova antiga aprovado', !x.erro && /PLANO ACEITO/.test(x.texto), x.texto);
+    const intacta = () => p.gc('rev-parse', 'HEAD').trim() === hCopiaRed && ler(p.copia(), A) === VELHO_A && ler(p.copia(), N) === T(5, 10);
+    const corrige = (conteudoA, conteudoN = T(5, 10)) => p.com('registrar_red', { arquivo: N, conteudo: conteudoN, passo: 1,
+      corrige: 'a regra nova muda a prova antiga regra_a', outros: [{ arquivo: A, conteudo: conteudoA }] });
+    x = await corrige(K(3, 6) + "console.error('    at Object.<anonymous> (/proj/tests/regra_a.test.js:5:1)');\nfim();\n");
+    confere('RED CHECAGEM: "outros" com "❌" + stack "    at " → RECUSADO "não por asserção", nada gravado',
+      x.erro && /não por asserção/.test(x.texto) && x.texto.includes(A) && intacta(), x.texto);
+    x = await corrige("console.log('regra_a falhou');\nprocess.exit(1);\n");
+    confere('RED CHECAGEM: "outros" com rc≠0 sem "❌ " nem AssertionError → RECUSADO "não por asserção", nada gravado',
+      x.erro && /não por asserção/.test(x.texto) && x.texto.includes(A) && intacta(), x.texto);
+    const NOVO_N = K(5, 10) + 'fim();\n', NOVO_A = K(3, 6) + 'fim();\n';
+    x = await corrige(NOVO_A, NOVO_N);
+    confere('RED CHECAGEM: corrige no estilo checar/fim com "outros" (muda-teste aprovado) falhando com "❌" → RED ACEITO',
+      !x.erro && /RED ACEITO/.test(x.texto) && p.gc('rev-parse', 'HEAD^').trim() === hCopiaRed && ler(p.copia(), A) === NOVO_A && ler(p.copia(), N) === NOVO_N, x.texto);
+  } catch (e) { falhas++; console.log('FALHA- RED CHECAGEM (outros): exceção: ' + e.message); }
+  finally { for (const q of projetos) q.fim(); }
+}
+
 // Item 7 (trava simples): o principal também faz RED/GREEN (na RAIZ, sem ajudante) e o ajudante também registra plano.
 async function provaPrincipalFazRedGreen() {
   let p;
@@ -5903,6 +6009,7 @@ async function provaPlanoD() {
     await provaPrincipalFazRedGreen();
     await provaMudarProva();
     await provaMudaTesteRedPendente();
+    await provaRedChecagem();
   } catch (e) {
     falhas++; console.log('FALHA- exceção: ' + e.message);
   } finally {
