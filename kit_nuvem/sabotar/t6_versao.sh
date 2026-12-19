@@ -50,6 +50,7 @@ mut 'sp nova: registro link simbólico aceito'   '{ [ -f "$arq" ] && [ ! -L "$ar
 mut 'sp versão: formato não conferido (bash)'   '[[ $spv =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||'      'true ||'
 mut 'sp versão: tipo/formato não conferido no JSON' '(typeof v==="string"&&/^[0-9]+\.[0-9]+\.[0-9]+$/.test(v)?v:"-")' 'v'
 mut 'pino do balcão não gravado'               '  local pino="$R/etc/balcao/claude.json"'           '  return 0; local pino="$R/etc/balcao/claude.json"'
+mut 'lançador: certificado da rede não exportado' '[ -n "${NODE_EXTRA_CA_CERTS:-}" ] || { [ -r /root/.ccr/ca-bundle.crt ] && export NODE_EXTRA_CA_CERTS=/root/.ccr/ca-bundle.crt; }' ''
 
 echo "== base: o teste passa no original?"
 if ! bash "$TESTE" > "$TMP/base.out" 2>&1; then cat "$TMP/base.out"; echo "SABOTAGEM INVÁLIDA: o teste já falha no original"; exit 2; fi
@@ -69,6 +70,8 @@ rm -f "$copia"
 SOBREVIVEU=0
 for i in "${!NOMES[@]}"; do
   nome=${NOMES[$i]}; de=${DE[$i]}; para=${PARA[$i]}
+  # SABOTAR_SO='regex' roda só as mutações cujo nome casa (como no tools/sabotar.sh)
+  if [ -n "${SABOTAR_SO:-}" ] && ! printf '%s' "$nome" | grep -qE -- "$SABOTAR_SO"; then unset "NOMES[$i]"; continue; fi
   copia=$TMP/instalar_versao.sh
   if ! node -e '
 const fs=require("fs");const [o,c,de,para]=process.argv.slice(1);const s=fs.readFileSync(o,"utf8");

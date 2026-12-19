@@ -27,6 +27,30 @@ PECA_VERIFICAR="$KIT_NUVEM/verificar_instalacao.sh"
 if [ -n "$RAIZ" ]; then
   PECA_VERSAO="${KN_TESTE_VERSAO:-$PECA_VERSAO}"; PECA_VERIFICAR="${KN_TESTE_VERIFICAR:-$PECA_VERIFICAR}"
 fi
+# Lista fechada (kit_nuvem/tools_execucao.txt, a mesma do PC): os arquivos de tools/ que o balcão usa em execução.
+# Só eles vão para <clone>/tools e só eles são conferidos; testes (*.test.*), sabotagens e notas do kit ficam fora
+# (o `npm test` = `node --test` do projeto os acharia). Vale em todo lugar que percorre o tools/ do kit para o projeto.
+LISTA_TOOLS="$KIT_NUVEM/tools_execucao.txt"
+_lista_linhas() { grep -v -e '^#' -e '^[[:space:]]*$' "$LISTA_TOOLS"; }
+# kit_lista: os caminhos da lista (relativos a tools/), separados por NUL
+kit_lista() { _lista_linhas | tr '\n' '\0'; }
+# kit_pastas: as subpastas que a lista usa (porta, ...), separadas por NUL, a mãe antes das filhas
+kit_pastas() { _lista_linhas | awk -F/ '{p=""; for(i=1;i<NF;i++){p=p (i>1?"/":"") $i; print p}}' | LC_ALL=C sort -u | tr '\n' '\0'; }
+# na_lista <caminho relativo a tools/>: rc 0 se está na lista
+na_lista() { _lista_linhas | grep -qxF -- "$1"; }
+# conferir_lista: lista legível e não vazia; cada caminho relativo, sem "." nem "..", arquivo regular (não link) no kit
+conferir_lista() {
+  local f n=0
+  [ -f "$LISTA_TOOLS" ] && [ ! -L "$LISTA_TOOLS" ] || falha "BLOQUEIO: lista do kit ausente: $LISTA_TOOLS"
+  while IFS= read -r f; do
+    [[ "$f" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$ ]] && [[ "/$f/" != */../* ]] \
+      || falha "BLOQUEIO: caminho inválido na lista do kit: '$f'"
+    [ -f "$KIT/tools/$f" ] && [ ! -L "$KIT/tools/$f" ] || falha "BLOQUEIO: a lista do kit cita tools/$f, que não é arquivo do kit"
+    n=$((n + 1))
+  done < <(_lista_linhas)
+  [ "$n" -gt 0 ] || falha "BLOQUEIO: lista do kit vazia: $LISTA_TOOLS"
+}
+
 # versão fixada (Claude, Superpowers) DENTRO do kit: vem junto com a árvore conferida pelo KIT_SHA256
 VERSAO_FIXADA_KIT="$KIT_NUVEM/versao_fixada.json"
 
@@ -119,6 +143,7 @@ conferir_git_do_clone() {
 # root seguiria o link); pasta do projeto onde o kit tem arquivo, ou o contrário; arquivo do kit versionado no git
 # do projeto com conteúdo diferente (a cópia sujaria a árvore e o balcão recusaria raiz_suja). Nada impresso =
 # pode instalar. Arquivos do kit presentes e NÃO versionados (o tools/balcao.js "do agente") são sobrescritos.
+# "Do kit" = da lista fechada (kit_lista): um arquivo do projeto com o nome de um teste do kit não colide.
 tools_colisao() {
   local proj="$1" kit="$2" f
   [ -e "$proj/tools" ] || [ -L "$proj/tools" ] || return 0
@@ -129,20 +154,20 @@ tools_colisao() {
     if [ -d "$kit/tools/$f" ]; then [ ! -e "$proj/tools/$f" ] || [ -d "$proj/tools/$f" ] || { echo "tools/$f"; return 0; }
     else [ ! -e "$proj/tools/$f" ] || [ -f "$proj/tools/$f" ] || { echo "tools/$f"; return 0; }
     fi
-  done < <(cd "$kit/tools" && find . -mindepth 1 -printf '%P\0')
+  done < <(kit_pastas; kit_lista)
   while IFS= read -r -d '' f; do
-    [ -f "$kit/$f" ] || continue
+    na_lista "${f#tools/}" || continue
     cmp -s "$proj/$f" "$kit/$f" || { echo "$f"; return 0; }
   done < <(git_do_clone -C "$proj" ls-files -z -- tools)
 }
 
-# kit_confere <tools do kit> <tools do clone>: imprime o primeiro arquivo do kit ausente (ou não regular) ou
+# kit_confere <tools do kit> <tools do clone>: imprime o primeiro arquivo da lista do kit ausente (ou não regular) ou
 # diferente no clone; nada impresso = cada arquivo do kit está lá, idêntico (os do projeto não entram na conta)
 kit_confere() {
   local f
   while IFS= read -r -d '' f; do
     { [ -f "$2/$f" ] && [ ! -L "$2/$f" ] && cmp -s "$1/$f" "$2/$f"; } || { echo "tools/$f"; return 0; }
-  done < <(cd "$1" && find . -type f -printf '%P\0')
+  done < <(kit_lista)
 }
 
 # Tarefa 6: Superpowers + Pxpipe fixados e a versão do Claude conferida (numa subshell: as funções e variáveis da
@@ -261,6 +286,7 @@ principal() {
   [[ "$NOME" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || recusa "nome de projeto inválido: '$NOME'"
   [ "$(id -u)" -eq 0 ] || falha "rode como root"
   [ -f "$KIT_NUVEM/projetos/$NOME.json" ] || recusa "projeto sem config no kit: $NOME"
+  conferir_lista
 
   local SHA="${KIT_SHA:-}"
   [ -n "$SHA" ] || SHA=$(git -c safe.directory='*' -C "$KIT" rev-parse HEAD 2>/dev/null) || falha "sem KIT_SHA e o kit não é repositório git"
@@ -315,12 +341,28 @@ principal() {
   #    Arquivo a arquivo, a cada instalação: confere com o kit = fica; ausente ou diferente = recopiado (cópia ao
   #    lado + mv, atômico). Arquivos e pastas do kit (e o próprio tools/) ficam root:root sem escrita de
   #    grupo/outros; os do projeto ficam como estão. /opt/balcao/<sha> não é mais usado (desenho do PC).
+  #    Só a lista fechada (kit_lista) vai para o clone: testes e sabotagens do kit ficam fora do projeto.
   passo "4: balcão do kit em $PROJ/tools"
-  local f d trocados=0
+  local f d trocados=0 apagados=0
   install -d -o root -g root -m 0755 "$PROJ/tools" || falha "BLOQUEIO: criar $PROJ/tools"
+  # sobra de instalação antiga (que copiava o tools/ inteiro): sai do clone o arquivo que existe no kit, NÃO está
+  # na lista, é igual ao do kit e não é versionado no projeto; depois as pastas do kit fora da lista que ficaram
+  # vazias. Nunca arquivo do projeto (diferente do kit, ou versionado).
+  while IFS= read -r -d '' f; do
+    na_lista "$f" && continue
+    [ -f "$PROJ/tools/$f" ] && [ ! -L "$PROJ/tools/$f" ] && cmp -s "$KIT/tools/$f" "$PROJ/tools/$f" || continue
+    git_do_clone -C "$PROJ" ls-files --error-unmatch -- "tools/$f" >/dev/null 2>&1 && continue
+    rm -f -- "$PROJ/tools/$f" || falha "BLOQUEIO: apagar a sobra antiga $PROJ/tools/$f"
+    apagados=$((apagados + 1))
+  done < <(cd "$KIT/tools" && find . -type f -printf '%P\0')
+  while IFS= read -r d; do
+    kit_pastas | tr '\0' '\n' | grep -qxF -- "$d" && continue
+    [ -d "$PROJ/tools/$d" ] && [ ! -L "$PROJ/tools/$d" ] && rmdir -- "$PROJ/tools/$d" 2>/dev/null || true
+  done < <(cd "$KIT/tools" && find . -mindepth 1 -type d -printf '%P\n' | LC_ALL=C sort -r)
+  [ "$apagados" = 0 ] || echo "balcão em $PROJ/tools: $apagados arquivo(s) de teste/sobra do kit apagado(s) (instalação antiga)"
   while IFS= read -r -d '' d; do
     install -d -o root -g root -m 0755 "$PROJ/tools/$d" || falha "BLOQUEIO: criar $PROJ/tools/$d"
-  done < <(cd "$KIT/tools" && find . -mindepth 1 -type d -printf '%P\0')
+  done < <(kit_pastas)
   while IFS= read -r -d '' f; do
     if [ -f "$PROJ/tools/$f" ] && [ ! -L "$PROJ/tools/$f" ] && cmp -s "$KIT/tools/$f" "$PROJ/tools/$f"; then continue; fi
     local modo=0644; [ -x "$KIT/tools/$f" ] && modo=0755
@@ -328,22 +370,22 @@ principal() {
     { install -o root -g root -m "$modo" "$KIT/tools/$f" "$novo" && mv -f "$novo" "$PROJ/tools/$f"; } \
       || { rm -f "$novo"; falha "BLOQUEIO: copiar tools/$f do kit para $PROJ/tools"; }
     trocados=$((trocados + 1))
-  done < <(cd "$KIT/tools" && find . -type f -printf '%P\0')
+  done < <(kit_lista)   # passo 4: só a lista fechada
   while IFS= read -r -d '' f; do
     chown root:root "$PROJ/tools/$f" && chmod go-w "$PROJ/tools/$f" || falha "BLOQUEIO: chown/chmod de $PROJ/tools/$f"
-  done < <(printf '.\0'; cd "$KIT/tools" && find . -mindepth 1 -printf '%P\0')
+  done < <(printf '.\0'; kit_pastas; kit_lista)
   local difere; difere=$(kit_confere "$KIT/tools" "$PROJ/tools")
   [ -z "$difere" ] || falha "BLOQUEIO: $PROJ/$difere difere do kit depois da cópia"
   if [ "$trocados" = 0 ]; then echo "balcão em $PROJ/tools já confere com o kit"; else echo "balcão em $PROJ/tools: $trocados arquivo(s) do kit copiado(s)"; fi
   # Os arquivos do kit ficam fora do git do projeto: senão o entregar recusa "árvore suja" e um commit LIVRES
-  # levaria o balcão para dentro do projeto. Um bloco marcado no info/exclude lista CADA arquivo do kit (não
+  # levaria o balcão para dentro do projeto. Um bloco marcado no info/exclude lista CADA arquivo da lista do kit (não
   # /tools/ inteiro: um arquivo novo do projeto em tools/ continua visível e commitável); o bloco é refeito a cada
   # instalação, e a linha /tools/ da instalação antiga sai.
   # (o caminho já foi conferido por conferir_git_do_clone: info/exclude de um .git de verdade, sem links)
   local EXCL="$EXCL_CLONE" INI='# >>> balcão (kit_nuvem): arquivos do kit em tools/' FIM='# <<< balcão (kit_nuvem)'
   mkdir -p "$(dirname "$EXCL")" && {
     { [ -f "$EXCL" ] && awk -v i="$INI" -v f="$FIM" '$0==i{d=1;next} $0==f{d=0;next} !d && $0!="/tools/"' "$EXCL"
-      echo "$INI"; (cd "$KIT/tools" && find . -type f -printf '/tools/%P\n' | LC_ALL=C sort); echo "$FIM"
+      echo "$INI"; (kit_lista | tr '\0' '\n' | sed 's#^#/tools/#' | LC_ALL=C sort); echo "$FIM"
     } > "$EXCL.balcao-novo.$$" && mv -f "$EXCL.balcao-novo.$$" "$EXCL"; } \
     || { rm -f "$EXCL.balcao-novo.$$"; falha "BLOQUEIO: gravar os arquivos do kit em $EXCL"; }
 

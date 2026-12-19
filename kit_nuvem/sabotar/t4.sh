@@ -98,6 +98,12 @@ sabota hook_fora_porta '/etc/claude-code/porta/porta_stop.mjs' '/tmp/porta_stop.
 sabota hook_porta_inexistente '/etc/claude-code/porta/porta_stop.mjs' '/etc/claude-code/porta/porta_parar.mjs'
 sabota sp_nao_forcado '"superpowers@superpowers-marketplace": true' '"superpowers@superpowers-marketplace": false'
 sabota sem_stop '"Stop": [' '"StopX": ['
+# sem_gancho_por_mensagem (18/12): gancho no UserPromptSubmit morto por tempo descartava a mensagem do humano
+sabota volta_gancho_por_mensagem '"Stop": [' '"UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "VERSAO_JSON=/etc/claude-code/versao.json /usr/bin/timeout -s KILL 20 @NODE@ /etc/claude-code/porta/porta_versao.mjs || exit 2", "timeout": 30, "onFailure": "block" } ] } ], "Stop": ['
+# plugins_sem_escrita: a árvore do Superpowers se protege estática (Bash no sandbox e Edit)
+sabota plugins_gravavel_bash '"/root/.claude/projects", "/root/.claude/plugins"]' '"/root/.claude/projects"]'
+sabota plugins_edit_livre '"Edit(//root/.claude/plugins/**)"' '"Edit(//root/.claude/plugins-x/**)"'
+sabota sessionstart_sem_versao '/etc/claude-code/porta/porta_versao.mjs || exit 2", "timeout": 30 }' '/etc/claude-code/porta/porta_stop.mjs || exit 2", "timeout": 30 }'
 
 # sem_ocultos
 sabota volta_ocultos '"Read(//etc/balcao/**)"' '"Read(//srv/balcao-ocultos/**)", "Read(//etc/balcao/**)"'
@@ -123,6 +129,9 @@ sabota read_kit_negado '"Read(//etc/balcao/**)"' '"Read(/@KIT@/**)", "Read(//etc
 sabota bash_nao_le_kit '"denyRead": ["/etc/balcao"]' '"denyRead": ["/etc/balcao", "@KIT@"]'
 sabota edit_kit_livre '"Edit(/@KIT@/**)",' ''
 sabota bash_grava_kit '"/var/lib/balcao-sessoes", "@KIT@"' '"/var/lib/balcao-sessoes"'
+# transcript_protegido (regra B): o agente não forja mensagem humana no .jsonl das conversas
+sabota bash_grava_transcript '"@KIT@", "/root/.claude/projects", ' '"@KIT@", '
+sabota edit_transcript_livre '"Edit(//root/.claude/projects/**)",' ''
 # leitura_livre_fora_dos_segredos (excesso)
 sabota read_tudo_negado '"Read(//etc/balcao/**)"' '"Read(//etc/balcao/**)", "Read(//**)"'
 sabota read_negado_inteiro '"Read(//etc/balcao/**)"' '"Read(//etc/balcao/**)", "Read"'

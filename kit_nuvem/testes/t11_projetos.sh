@@ -2,11 +2,13 @@
 # testes/t11_projetos.sh — configs de projeto do kit (kit_nuvem/projetos/*.json), sempre com RAIZ FALSA.
 # 1. todas_validas: TODA config do kit, sem o campo repo (como o instalar_nuvem.sh a grava), passa no validador
 #    tools/config_projeto.mjs (o mesmo do PC e do balcão).
-# 2. estoque_config: existe a config estoque do repositório real do sistema novo de estoque, com os valores
-#    combinados (alvo = ramo só de teste, nunca o ramo de trabalho da sessão do estoque).
+# 2. <nome>_config (estoque, fichas, painel): existe a config do repositório real, com os valores combinados
+#    (alvo = ramo só de teste trava/e2e-<nome>, nunca main/master nem o ramo de trabalho da sessão do estoque).
+#    boletos (boletos-automacao) NÃO tem config: código e testes na raiz e testes em Python (o validador recusa
+#    codigo/testes na raiz e o balcão só roda node).
 # 3. sem_ocultos: kit_nuvem/projetos/ só tem configs <nome>.json (o balcão novo não tem testes ocultos).
-# 4. estoque_detectar: com um clone do worker-estoque-calcados e um clone da ponte (sem config) em /home/user,
-#    detectar_projeto acha "estoque".
+# 4. <nome>_detectar: com um clone do repositório do projeto e um clone da ponte (sem config) em /home/user,
+#    detectar_projeto acha "<nome>".
 # Saída: "OK <caso>" ou "FALHOU <caso>: <motivo>"; rc 0 só se todos passarem.
 # Os caminhos são relativos a ESTE arquivo (a sabotagem roda numa cópia de kit_nuvem/ + tools/).
 set -u
@@ -41,35 +43,54 @@ if [ "$n" -eq 0 ]; then falhou todas_validas "nenhuma config em kit_nuvem/projet
 elif [ -n "$ruins" ]; then falhou todas_validas "recusadas:$ruins"
 else ok todas_validas; fi
 
-# --- 2. estoque_config ---
-EST="$KN/projetos/estoque.json"
-if [ ! -f "$EST" ]; then falhou estoque_config "sem kit_nuvem/projetos/estoque.json"
-else
+# --- 2. <nome>_config: valores combinados de cada projeto (medidos no clone real, 17/12) ---
+# confere_config <nome> <json esperado> [<ramo de trabalho que o alvo nunca pode ser>]
+confere_config() {
+  local nome="$1" esperado="$2" proibido="${3:-}" arq="$KN/projetos/$1.json" dif
+  if [ ! -f "$arq" ]; then falhou "${nome}_config" "sem kit_nuvem/projetos/$nome.json"; return; fi
   dif=$(node -e '
     const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
-    const esperado = {
-      repo: "modarpe-calcados/worker-estoque-calcados", esquema: 1, raiz: "/home/user/worker-estoque-calcados",
-      alvo: "trava/e2e-estoque", testes: { pasta: "test", padrao: "*.mjs" }, codigo: ["novo/src", "novo/teste"],
-      extensoes: [".js", ".mjs"], teste: ["node"] }
+    const esperado = JSON.parse(process.argv[2])
     const ruim = Object.keys(esperado).filter(k => JSON.stringify(c[k]) !== JSON.stringify(esperado[k]))
-    if (c.alvo === "feat/sistema-novo-estoque") ruim.push("alvo=ramo de trabalho da sessão do estoque")
-    console.log(ruim.join(","))' "$EST" 2>&1)
-  if [ -n "$dif" ]; then falhou estoque_config "campos diferentes do combinado: $dif"; else ok estoque_config; fi
-fi
+    if (["main", "master"].includes(c.alvo)) ruim.push("alvo=" + c.alvo)
+    if (process.argv[3] && c.alvo === process.argv[3]) ruim.push("alvo=ramo de trabalho da sessão")
+    console.log(ruim.join(","))' "$arq" "$esperado" "$proibido" 2>&1)
+  if [ -n "$dif" ]; then falhou "${nome}_config" "campos diferentes do combinado: $dif"; else ok "${nome}_config"; fi
+}
+confere_config estoque '{"repo": "modarpe-calcados/worker-estoque-calcados", "esquema": 1,
+  "raiz": "/home/user/worker-estoque-calcados", "alvo": "trava/e2e-estoque", "testes": {"pasta": "test", "padrao": "*.mjs"},
+  "codigo": ["novo/src", "novo/teste"], "extensoes": [".js", ".mjs"], "teste": ["node"]}' feat/sistema-novo-estoque
+# fichas: código em src/ (e src/vnext); testes node:test test/**/*.test.js (ajudantes util_* fora); `node <arquivo>`
+confere_config fichas '{"repo": "modarpe-calcados/worker-fichas-producao", "esquema": 1,
+  "raiz": "/home/user/worker-fichas-producao", "alvo": "trava/e2e-fichas", "testes": {"pasta": "test", "padrao": "*.test.js"},
+  "codigo": ["src"], "extensoes": [".js"], "teste": ["node"]}'
+# painel: código em src/; provas standalone test/*.mjs (process.exit 0/1) e trava_*.test.mjs; `node <arquivo>`
+confere_config painel '{"repo": "modarpe-calcados/worker-painel-vendas", "esquema": 1,
+  "raiz": "/home/user/worker-painel-vendas", "alvo": "trava/e2e-painel", "testes": {"pasta": "test", "padrao": "*.mjs"},
+  "codigo": ["src"], "extensoes": [".js"], "teste": ["node"]}'
 
 # --- 3. sem_ocultos: só configs <nome>.json em projetos/ ---
 outros=$(cd "$KN/projetos" && find . -mindepth 1 -maxdepth 1 ! -name '*.json' -printf '%P ')
 if [ -z "$outros" ]; then ok sem_ocultos
 else falhou sem_ocultos "kit_nuvem/projetos/ tem o que não é config: $outros"; fi
 
-# --- 4. estoque_detectar (raiz falsa) ---
-R=$(mktemp -d /tmp/t11_raiz.XXXXXX) || exit 1; TMPS+=("$R"); chmod 0755 "$R"; mkdir -p "$R/home/user"
-repo_falso() { local d="$R/home/user/$1"; mkdir -p "$d" && git init -q "$d" && git -C "$d" remote add origin "$2"; }
-repo_falso worker-estoque-calcados "http://local_proxy@127.0.0.1:43121/git/modarpe-calcados/worker-estoque-calcados"
-repo_falso ponte-code-chatgpt "https://github.com/modarpe-calcados/ponte-code-chatgpt"
-SAIDA=$(TRAVA_RAIZ_TESTE="$R" bash -c '. "$1"; detectar_projeto' x "$INST" 2>&1); RC=$?
-if [ "$RC" != 0 ] || [ "$SAIDA" != estoque ]; then falhou estoque_detectar "rc=$RC saída='$SAIDA' (esperado rc 0 e 'estoque')"
-else ok estoque_detectar; fi
+# --- 4. <nome>_detectar (raiz falsa própria por projeto: o clone dele + a ponte, sem config) ---
+# Uma raiz por caso: dois clones com config juntos dão rc 3 (ambíguo), por desenho.
+# confere_detectar <nome> <pasta do clone> <url do remoto origin>
+confere_detectar() {
+  local nome="$1" R saida rc
+  R=$(mktemp -d /tmp/t11_raiz.XXXXXX) || exit 1; TMPS+=("$R"); chmod 0755 "$R"; mkdir -p "$R/home/user"
+  repo_falso() { local d="$R/home/user/$1"; mkdir -p "$d" && git init -q "$d" && git -C "$d" remote add origin "$2"; }
+  repo_falso "$2" "$3"
+  repo_falso ponte-code-chatgpt "https://github.com/modarpe-calcados/ponte-code-chatgpt"
+  saida=$(TRAVA_RAIZ_TESTE="$R" bash -c '. "$1"; detectar_projeto' x "$INST" 2>&1); rc=$?
+  if [ "$rc" != 0 ] || [ "$saida" != "$nome" ]; then falhou "${nome}_detectar" "rc=$rc saída='$saida' (esperado rc 0 e '$nome')"
+  else ok "${nome}_detectar"; fi
+}
+confere_detectar estoque worker-estoque-calcados "http://local_proxy@127.0.0.1:43121/git/modarpe-calcados/worker-estoque-calcados"
+confere_detectar fichas worker-fichas-producao "http://local_proxy@127.0.0.1:43121/git/modarpe-calcados/worker-fichas-producao"
+# painel: remoto no formato do clone medido em /home/user (github https)
+confere_detectar painel worker-painel-vendas "https://github.com/modarpe-calcados/worker-painel-vendas"
 
 [ "$falhas" -eq 0 ] && echo "t11_projetos: tudo OK" || echo "t11_projetos: $falhas falha(s)"
 [ "$falhas" -eq 0 ]

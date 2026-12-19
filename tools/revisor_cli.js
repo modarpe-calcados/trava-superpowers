@@ -124,6 +124,17 @@ function lerToken(arq) {
 // Tira o valor de qualquer texto que vá para mensagem de erro (e daí para log ou registro).
 const semToken = (texto, token) => (token && token !== MARCADOR_REDE ? String(texto).split(token).join('[token]') : String(texto));
 
+// TAG_DET: o que o CLI disse quando falhou — fim do stdout e do stderr, numa linha só, sem o token. Do stderr sai
+// toda linha que começa com "[pxpipe] warp" (ela repete o prompt inteiro do sistema). Cada parte: últimos 300 chars.
+const FIM_SAIDA = 300;
+function fimSaida(texto, token, tirarWarp) {
+  let linhas = semToken(texto == null ? '' : texto, token).split(/\r\n|\r|\n/);
+  linhas = linhas.filter(l => l.trim() !== '' && !(tirarWarp && l.startsWith('[pxpipe] warp')));
+  const s = linhas.join(' | ').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').slice(-FIM_SAIDA);
+  return s.trim() === '' ? '(vazio)' : s;
+}
+const detalheCli = (r, token) => ' — saída: ' + fimSaida(r.stdout, token, false) + ' — erro: ' + fimSaida(r.stderr, token, true);
+
 // Régua nova, item 5 (PR #4 7556088790): proxy do revisor. Na célula o balcão sobe via sudo (env_reset) e o CLI
 // sem HTTPS_PROXY não passa pelo proxy do sbx (tls_untrusted_ca). Lido NA HORA de cada chamada (uma linha, trim).
 // Não existe → null: roda como antes (nuvem). Existe → tem de casar EXATAMENTE http://host:porta (sem usuário/senha,
@@ -141,10 +152,20 @@ function lerProxy(arq) {
   return proxy;
 }
 
-function criarRevisorCli(executar, iso, arqToken, arqProxy) {
+// TAG_CA: CA do proxy da nuvem. Medido (fichas, nuvem): /usr/local/bin/claude-comprimido ANTIGO, sem a linha que exporta
+// NODE_EXTRA_CA_CERTS; o balcão (servidor MCP) não traz a variável, o Pxpipe que o revisor sobe nasce sem ela e devolve
+// 502 em tudo ("CLI do revisor saiu com 1"). Não controlamos o lançador, então o kit se basta: env do filho sem a variável
+// (ou vazia) + este arquivo legível → a variável entra SÓ na cópia do filho. Já dada → mantém. Ausente → como antes.
+const CA_REVISOR = '/root/.ccr/ca-bundle.crt';
+function caLegivel(arq) {
+  try { return fs.statSync(arq).isFile() && (fs.accessSync(arq, fs.constants.R_OK), true); } catch (e) { return false; }
+}
+
+function criarRevisorCli(executar, iso, arqToken, arqProxy, arqCa) {
   const isolamento = iso || isolamentoPadrao();
   const arqTok = arqToken || TOKEN_REVISOR;
   const arqProx = arqProxy || PROXY_REVISOR;
+  const arqCaR = arqCa || CA_REVISOR;
   return function revisorReal(pedido, opcoes) {
     if (!pedido || typeof pedido.sistema !== 'string' || pedido.sistema === '' || typeof pedido.usuario !== 'string' || pedido.usuario === '')
       throw new Error('pedido ao revisor inválido');
@@ -159,13 +180,14 @@ function criarRevisorCli(executar, iso, arqToken, arqProxy) {
     // Item 5: o proxy também entra SÓ nesta cópia (nunca no process.env nem no env do agente).
     const proxy = lerProxy(arqProx);
     if (proxy !== null) Object.assign(env, { HTTPS_PROXY: proxy, HTTP_PROXY: proxy });
+    if (!env.NODE_EXTRA_CA_CERTS && caLegivel(arqCaR)) env.NODE_EXTRA_CA_CERTS = arqCaR; // TAG_CA: só nesta cópia
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-revisor-'));
     const apaga = () => {
       fs.rmSync(cwd, { recursive: true, force: true });
     };
     const trata = r => {
-      if (r.error) throw new Error('CLI do revisor falhou: ' + semToken(r.error.message, token).slice(0, 200));
-      if (r.status !== 0) throw new Error('CLI do revisor saiu com ' + r.status + ' ' + String(r.signal || ''));
+      if (r.error) throw new Error('CLI do revisor falhou: ' + semToken(r.error.message, token).slice(0, 200) + detalheCli(r, token));
+      if (r.status !== 0) throw new Error('CLI do revisor saiu com ' + r.status + ' ' + String(r.signal || '') + detalheCli(r, token));
       // Resposta que ecoa o token não vira resposta bruta (o balcão grava a resposta em resposta_bruta): falha fechado.
       const segredo = token === MARCADOR_REDE ? null : token; // o marcador é público, não segredo
       if (segredo !== null && String(r.stdout).includes(segredo)) throw new Error('CLI do revisor devolveu o token na saída; resposta descartada');
@@ -219,4 +241,4 @@ function executarAssincrono(arq, args, op) {
   });
 }
 
-module.exports = { executarAssincrono, CLI_REVISOR, DIR_GERENCIADA, TOKEN_REVISOR, MARCADOR_REDE, lerToken, PROXY_REVISOR, lerProxy, semToken, MODELO_REVISOR, SCHEMA_REVISOR, SCHEMA_PLANO, FLAGS_USADAS, argsRevisor, flagsAusentes, conferirCli, criarRevisorCli };
+module.exports = { executarAssincrono, CLI_REVISOR, DIR_GERENCIADA, TOKEN_REVISOR, MARCADOR_REDE, lerToken, PROXY_REVISOR, lerProxy, CA_REVISOR, semToken, MODELO_REVISOR, SCHEMA_REVISOR, SCHEMA_PLANO, FLAGS_USADAS, argsRevisor, flagsAusentes, conferirCli, criarRevisorCli };

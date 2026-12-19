@@ -206,3 +206,55 @@ test('diretório da cadeia que é link simbólico (mesmo para diretório certo d
   assert.equal(aceita(X, alvo), true) // controle
   assert.equal(aceitaSkill(X, CANON, { raiz: r, bases: [baseGerenciada(r, X)] }), false)
 })
+
+// TRANSCRIPT GRANDE (19/12): as portas leem o transcript em blocos (sem teto de tamanho). linhasDoArquivo(arq, op)
+// devolve as linhas em ordem, até o tamanho visto na abertura; a linha que atravessa a borda de um bloco chega
+// inteira (caractere de vários bytes partido ao meio inclusive); o fim sem "\n" chega como está (quem chama ignora a
+// linha parcial no JSON.parse); "desde" além do fim (arquivo que encolheu) não devolve nada. filtroDeLinhas: só as
+// linhas com um dos trechos, a frase de base da Skill ou o tool_result de um tool_use já anotado.
+import { linhasDoArquivo, filtroDeLinhas } from './porta_skill_aceita.mjs'
+
+test('linhasDoArquivo: linha de 3 MB com € partido nas bordas dos blocos chega inteira, e o fim sem \\n também', () => {
+  const d = tmpd('linhas-grande-')
+  try {
+    const arq = path.join(d, 't.jsonl')
+    const longa = JSON.stringify({ t: 'ação ' + '€'.repeat(1024 * 1024) })
+    fs.writeFileSync(arq, 'x' + '\n' + longa + '\n' + 'fim-sem-quebra')
+    const linhas = [...linhasDoArquivo(arq)]
+    assert.equal(linhas.length, 3)
+    assert.equal(linhas[0], 'x')
+    assert.ok(linhas[1] === longa, 'a linha longa voltou diferente (tamanho ' + linhas[1].length + ' vs ' + longa.length + ')')
+    assert.equal(linhas[2], 'fim-sem-quebra')
+  } finally { fs.rmSync(d, { recursive: true, force: true }) }
+})
+
+test('linhasDoArquivo: "desde" pula os bytes já vistos; além do fim (arquivo que encolheu) não devolve nada', () => {
+  const d = tmpd('linhas-desde-')
+  try {
+    const arq = path.join(d, 't.jsonl')
+    fs.writeFileSync(arq, 'a\nb\n')
+    assert.deepEqual([...linhasDoArquivo(arq, { desde: 2 })], ['b'])
+    assert.deepEqual([...linhasDoArquivo(arq, { desde: 99 })], [])
+  } finally { fs.rmSync(d, { recursive: true, force: true }) }
+})
+
+test('linhasDoArquivo: exigeArquivo recusa o que não é arquivo comum (código ENAOARQUIVO)', () => {
+  const d = tmpd('linhas-dir-')
+  try {
+    assert.throws(() => linhasDoArquivo(d, { exigeArquivo: true }), e => e.code === 'ENAOARQUIVO')
+  } finally { fs.rmSync(d, { recursive: true, force: true }) }
+})
+
+test('filtroDeLinhas: passa trecho, frase de base e o resultado de tool_use anotado; o resto fica fora', () => {
+  const f = filtroDeLinhas(['"Skill"'])
+  const uso = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Skill', input: {} }] } }
+  const B = o => Buffer.from(JSON.stringify(o))
+  assert.equal(f.quer(B(uso)), true)
+  const resultado = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok' }] } }
+  assert.equal(f.quer(B(resultado)), false, 'antes de anotar o tool_use, o resultado não passa')
+  f.anota(uso)
+  assert.equal(f.quer(B(resultado)), true)
+  assert.equal(f.quer(B({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_2', content: 'ok' }] } })), false)
+  assert.equal(f.quer(B({ type: 'user', message: { content: [{ type: 'text', text: 'Base directory for this skill: /x' }] } })), true)
+  assert.equal(f.quer(B({ type: 'assistant', message: { content: [{ type: 'text', text: 'falei "Skill" no texto' }] } })), false)
+})

@@ -5,7 +5,8 @@
 # Sai com rc≠0 se alguma mutação sobreviver, não aplicar, ou se o controle (cópia intacta) falhar.
 set -u
 REPO=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
-total=0; mortas=0; problemas=0
+total=0; mortas=0; problemas=0; n=0
+# SABOTAR_SO='regex' roda só as mutações cujo "<nº>:<descrição>" casa (como t4.sh/t6_versao.sh); o controle roda sempre
 
 nova_copia() {
   COPIA=$(mktemp -d "${TMPDIR:-/tmp}/sab_t5.XXXXXX") || { echo "ERRO mktemp"; exit 1; }
@@ -21,6 +22,8 @@ rm -rf "$COPIA"
 
 mut() { # mut <descrição> <caso que deve morder> <velho> <novo> [arquivo de kit_nuvem/, padrão verificar_instalacao.sh]
   local desc=$1 caso=$2 velho=$3 novo=$4 arq=${5:-verificar_instalacao.sh} saida rc
+  n=$((n+1))
+  [ -n "${SABOTAR_SO:-}" ] && ! printf '%s' "$n:$desc" | grep -qE -- "$SABOTAR_SO" && return 0
   total=$((total+1)); nova_copia
   if ! python3 -I -c 'import sys
 p,a,b=sys.argv[1:4];s=open(p,encoding="utf-8").read()
@@ -98,9 +101,9 @@ mut "verificar: balcão do clone não comparado ao do kit" balcao_do_clone_nao_e
   '|| falha "o balcão do clone' \
   '|| true "o balcão do clone'
 mut "verificar: volta a exigir tools/ só com o kit (recusa o tools/ próprio do projeto)" tools_proprio_convive \
-  'done < <(cd "$KIT/tools" && find . -type f -printf '"'"'%P\0'"'"')
+  'done < <(kit_lista)
 while' \
-  'done < <(cd "$KIT/tools" && find . -type f -printf '"'"'%P\0'"'"')
+  'done < <(kit_lista)
 diff -rq --no-dereference "$KIT/tools" "$TOOLS_CLONE" >/dev/null 2>&1 || falha "vizinhos diferem"
 while'
 mut "verificar: link simbólico em tools/ aceito" tools_com_link \
@@ -116,9 +119,9 @@ mut "verificar: confere só o balcao.js (arquivo do kit faltando passa)" tools_f
   '[ -f "$TOOLS_CLONE/$f" ] && cmp -s "$KIT/tools/$f" "$TOOLS_CLONE/$f" \' \
   '{ [ "$f" != balcao.js ] || cmp -s "$KIT/tools/$f" "$TOOLS_CLONE/$f"; } \'
 mut "verificar: só a raiz de tools/ conferida (subpastas do kit ignoradas)" tools_falta_arquivo_do_kit_em_subpasta \
-  'done < <(cd "$KIT/tools" && find . -type f -printf '"'"'%P\0'"'"')
+  'done < <(kit_lista)
 while' \
-  'done < <(cd "$KIT/tools" && find . -maxdepth 1 -type f -printf '"'"'%P\0'"'"')
+  'done < <(kit_lista | tr '"'"'\0'"'"' '"'"'\n'"'"' | grep -v / | tr '"'"'\n'"'"' '"'"'\0'"'"')
 while'
 mut "verificar: Superpowers fora da árvore aceito" superpowers_fora_da_arvore \
   'if [ "$SP_V" = "$FIX_SP_VERSAO" ] && [ "$SP_ARV" = "$FIX_SP_ARVORE" ]; then' \
@@ -181,5 +184,10 @@ mut "verificar: formato da versão do Superpowers não conferido (bash)" sp_vers
 mut "verificar: tipo/formato da versão não conferido no JSON (quebra de linha corta no read)" sp_versao_fora_do_formato_4 \
   '(typeof v==="string"&&/^[0-9]+\.[0-9]+\.[0-9]+$/.test(v)?v:"-")' \
   'v'
-echo "sabotagens t5: $mortas/$total morderam (problemas=$problemas)"
+# (o UPS com o comando da porta ainda cai em "evento sem entrada mínima"; o de comando qualquer só a recusa pega)
+mut "verificar_ganchos: volta a aceitar gancho no UserPromptSubmit" gancho_por_mensagem_qualquer \
+  "    if (ev === 'UserPromptSubmit') { erros.push(" \
+  "    if (false) { erros.push(" \
+  verificar_ganchos.mjs
+echo "sabotagens t5: $mortas/$total morderam (problemas=$problemas)${SABOTAR_SO:+ (filtro: $SABOTAR_SO; mutações no arquivo: $n)}"
 [ "$mortas" = "$total" ] && [ "$problemas" = 0 ]

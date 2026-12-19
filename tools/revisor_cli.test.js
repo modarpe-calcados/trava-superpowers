@@ -304,6 +304,30 @@ confere('flagsAusentes: help vazio → acusa todas', cli.flagsAusentes('').lengt
         e instanceof Error && !String(e.message).includes(TOK) && !String(e.stack).includes(TOK) && !JSON.stringify(r || '').includes(TOK),
         [e && String(e.message).slice(0, 200), r]);
     }
+    // TAG_DET: a recusa "revisor indisponível" diz O QUE o CLI disse (fim do stdout e do stderr), sem o token e sem a
+    // linha "[pxpipe] warp" (ela repete o prompt inteiro do sistema). O começo da mensagem continua igual.
+    {
+      const resp = {
+        status: 1, signal: null,
+        stdout: JSON.stringify({ is_error: true, result: 'API Error: 401 x ' + TOK }),
+        stderr: '[pxpipe] warp exec → claude -p --system-prompt SEGREDO-DO-PROMPT ' + TOK + '\nboom final ' + TOK + '\n',
+      };
+      const { executar } = falso(resp);
+      const e = lanca(() => cli.criarRevisorCli(executar, SEM_GER, arqTok)(PEDIDO, { tempoMs: 1000 }));
+      const m = e ? String(e.message) : '';
+      confere('TAG_DET: status 1 → mensagem traz o stdout (API Error: 401) e o fim do stderr (boom final)',
+        /^CLI do revisor saiu com 1/.test(m) && m.includes('API Error: 401') && m.includes('boom final'), m);
+      confere('TAG_DET: status 1 → sem a linha [pxpipe] warp (SEGREDO-DO-PROMPT) e sem o token',
+        e instanceof Error && !m.includes('SEGREDO-DO-PROMPT') && !m.includes(TOK) && !/\n/.test(m), m);
+    }
+    {
+      const err = Object.assign(new Error('spawnSync /usr/bin/unshare ETIMEDOUT'), { code: 'ETIMEDOUT' });
+      const { executar } = falso({ error: err, status: null, signal: 'SIGKILL', stdout: '', stderr: 'primeira\nultima linha' });
+      const e = lanca(() => cli.criarRevisorCli(executar, SEM_GER, arqTok)(PEDIDO, { tempoMs: 1000 }));
+      const m = e ? String(e.message) : '';
+      confere('TAG_DET: erro ETIMEDOUT → mensagem traz ETIMEDOUT e o stderr parcial (ultima linha)',
+        /^CLI do revisor falhou: /.test(m) && m.includes('ETIMEDOUT') && m.includes('ultima linha') && m.includes('(vazio)'), m);
+    }
   } finally {
     fs.rmSync(dirTok, { recursive: true, force: true });
   }
@@ -434,6 +458,66 @@ confere('flagsAusentes: help vazio → acusa todas', cli.flagsAusentes('').lengt
     }
   } finally {
     fs.rmSync(dirP, { recursive: true, force: true });
+  }
+}
+
+// --- TAG_CA: CA do proxy da nuvem no env do filho ---
+// Medido (fichas, nuvem): /usr/local/bin/claude-comprimido ANTIGO, sem a linha que exporta NODE_EXTRA_CA_CERTS; o balcão
+// não traz a variável, o Pxpipe que o revisor sobe nasce sem ela e devolve 502 em tudo ("CLI do revisor saiu com 1").
+// O kit se basta: env do filho sem a variável (ou vazia) + bundle legível (aqui, caminho injetado) → a variável entra SÓ
+// na cópia do filho. Já dada → mantém. Bundle ausente → não põe. process.env do balcão nunca é tocado.
+{
+  confere('CA: caminho padrão do bundle é /root/.ccr/ca-bundle.crt', cli.CA_REVISOR === '/root/.ccr/ca-bundle.crt', cli.CA_REVISOR);
+  const K = 'NODE_EXTRA_CA_CERTS';
+  const tem = () => Object.prototype.hasOwnProperty.call(process.env, K);
+  const tinha = tem();
+  const antes = process.env[K];
+  const dirC = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-ca-'));
+  const arqCa = path.join(dirC, 'ca-bundle.crt');
+  const semTok = path.join(dirC, 'nao-existe', 'revisor.token');
+  const semProxy = path.join(dirC, 'nao-existe', 'revisor.proxy');
+  const okResp = () => ({ status: 0, signal: null, stdout: JSON.stringify(OK), stderr: '' });
+  const rodar = (arq) => {
+    const { visto, executar } = falso(okResp());
+    const r = lanca(() => cli.criarRevisorCli(executar, SEM_GER, semTok, semProxy, arq)(PEDIDO, { tempoMs: 1000 }));
+    return { r, visto, env: (visto.opcoes && visto.opcoes.env) || {} };
+  };
+  try {
+    fs.writeFileSync(arqCa, '-----BEGIN CERTIFICATE-----\nfalso\n-----END CERTIFICATE-----\n', { mode: 0o644 });
+    delete process.env[K];
+    {
+      const { r, visto, env } = rodar(arqCa);
+      confere('CA (a): bundle legível e env sem a variável → filho recebe NODE_EXTRA_CA_CERTS = caminho',
+        r === null && visto.chamadas === 1 && env[K] === arqCa, [r && r.message, env[K]]);
+      confere('CA (d): process.env do balcão continua sem a variável', !tem(), process.env[K]);
+    }
+    process.env[K] = '';
+    {
+      const { r, env } = rodar(arqCa);
+      confere('CA (a): variável vazia conta como ausente → filho recebe o caminho', r === null && env[K] === arqCa, [r && r.message, env[K]]);
+      confere('CA (d): process.env do balcão continua com a variável vazia', process.env[K] === '', process.env[K]);
+    }
+    const DADO = path.join(dirC, 'outro-ca.pem');
+    process.env[K] = DADO;
+    {
+      const { r, env } = rodar(arqCa);
+      confere('CA (b): env já com a variável → o filho mantém o valor dado', r === null && env[K] === DADO, [r && r.message, env[K]]);
+      confere('CA (d): process.env do balcão mantém o valor dado', process.env[K] === DADO, process.env[K]);
+    }
+    delete process.env[K];
+    {
+      const { r, visto, env } = rodar(path.join(dirC, 'nao-existe.crt'));
+      confere('CA (c): bundle ausente → não põe a variável (roda como antes)',
+        r === null && visto.chamadas === 1 && !Object.prototype.hasOwnProperty.call(env, K), [r && r.message, env[K]]);
+    }
+    {
+      const { r, env } = rodar(dirC);
+      confere('CA (c): bundle que é diretório → não põe a variável', r === null && !Object.prototype.hasOwnProperty.call(env, K), [r && r.message, env[K]]);
+      confere('CA (d): process.env do balcão continua sem a variável', !tem(), process.env[K]);
+    }
+  } finally {
+    if (tinha) process.env[K] = antes; else delete process.env[K];
+    fs.rmSync(dirC, { recursive: true, force: true });
   }
 }
 

@@ -48,6 +48,11 @@ falha() {
   exit 1
 }
 linha() { echo "verificar: $*"; }
+# lista fechada do kit (kit_nuvem/tools_execucao.txt, a mesma do instalar_nuvem.sh e do PC): só esses arquivos de
+# tools/ vão para o clone, e só eles são conferidos lá (testes e sabotagens do kit ficam fora do projeto)
+_lista_linhas() { grep -v -e '^#' -e '^[[:space:]]*$' "$AQUI/tools_execucao.txt"; }
+kit_lista() { _lista_linhas | tr '\n' '\0'; }
+kit_pastas() { _lista_linhas | awk -F/ '{p=""; for(i=1;i<NF;i++){p=p (i>1?"/":"") $i; print p}}' | LC_ALL=C sort -u | tr '\n' '\0'; }
 modo_red() { stat -c '%U %a' "$1" 2>/dev/null; }
 
 # 9. canário: devolve as linhas da sonda; falha se a sonda não confirmou as duas recusas
@@ -97,18 +102,20 @@ TOOLS_CLONE=$R$(dirname "$MCP_BALCAO")
 # tools/trava_harness.mjs e tools/planilha_definitiva/): o balcão só carrega os arquivos do kit pelo nome. Exige-se
 # então: nenhum link simbólico em tools/ (nem o próprio tools/); cada arquivo do tools/ do kit presente como arquivo
 # regular idêntico; cada arquivo e pasta do kit (e o próprio tools/) com dono root e sem escrita de grupo/outros
-# (ninguém troca nem renomeia código do balcão). Os arquivos do projeto não são conferidos.
+# (ninguém troca nem renomeia código do balcão). Os arquivos do projeto não são conferidos. "Do kit" = da lista
+# fechada (kit_lista): os testes do kit não vão para o clone e não são exigidos lá.
+[ -n "$(_lista_linhas 2>/dev/null | grep -x 'balcao.js')" ] || falha "lista do kit ($AQUI/tools_execucao.txt) ausente ou sem balcao.js"
 [ -d "$TOOLS_CLONE" ] && [ ! -L "$TOOLS_CLONE" ] || falha "tools/ do clone ($TOOLS_CLONE) não é uma pasta de verdade"
 lnk=$(find "$TOOLS_CLONE" -type l -print -quit 2>/dev/null)
 [ -z "$lnk" ] || falha "tools/ do clone tem link simbólico: ${lnk#"$R"}"
 while IFS= read -r -d '' f; do
   [ -f "$TOOLS_CLONE/$f" ] && cmp -s "$KIT/tools/$f" "$TOOLS_CLONE/$f" \
     || falha "o balcão do clone ($MCP_BALCAO) não é o tools/ do kit: tools/$f ausente ou diferente"
-done < <(cd "$KIT/tools" && find . -type f -printf '%P\0')
+done < <(kit_lista)
 while IFS= read -r -d '' f; do
   [ -z "$(find "$TOOLS_CLONE/$f" -maxdepth 0 \( ! -user root -o -perm /022 \) -print)" ] \
     || falha "tools/ do clone com dono não-root ou gravável por grupo/outros: tools/$f"
-done < <(printf '.\0'; cd "$KIT/tools" && find . -mindepth 1 -printf '%P\0')
+done < <(printf '.\0'; kit_pastas; kit_lista)
 linha "managed-mcp aponta para o balcão do kit ($MCP_BALCAO, projeto $NOME): ok"
 
 # ---------- 2. pasta de pareceres 0700 em /srv ----------

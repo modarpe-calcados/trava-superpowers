@@ -68,14 +68,15 @@ arvore_superpowers() (
 _escrever_comprimido() {
   cat > "$1" <<'EOF'
 #!/bin/bash
-# Roda um agente do Claude passando pelo Pxpipe (modo warp), que comprime o que vai para o Claude.
-# Padrão definido pelo Ewerton (07/12/2026): Opus 5.5, esforço alto (só se a chamada não disser outro).
-# Superpowers obrigatório: sem o plugin, instala antes; se não conseguir, recusa rodar o agente.
+# Roda um agente do Claude pelo Pxpipe (modo warp). Sem Superpowers, instala antes; se não conseguir, recusa.
+: "${HOME:=/root}"; export HOME
 if [ ! -d "$HOME/.claude/plugins/cache/superpowers-marketplace/superpowers" ]; then
   claude plugin marketplace add obra/superpowers-marketplace >/dev/null 2>&1
   claude plugin install superpowers@superpowers-marketplace >/dev/null 2>&1
   [ -d "$HOME/.claude/plugins/cache/superpowers-marketplace/superpowers" ] || { echo "RECUSADO: Superpowers não instalado nesta máquina" >&2; exit 3; }
 fi
+# O Pxpipe precisa do certificado da rede da nuvem; quem chama com ambiente enxuto (o revisor da trava) não o traz.
+[ -n "${NODE_EXTRA_CA_CERTS:-}" ] || { [ -r /root/.ccr/ca-bundle.crt ] && export NODE_EXTRA_CA_CERTS=/root/.ccr/ca-bundle.crt; }
 if ! curl -s --noproxy '*' -o /dev/null http://127.0.0.1:47821/; then
   nohup pxpipe >/tmp/pxpipe.log 2>&1 &
   for i in $(seq 1 40); do curl -s --noproxy '*' -o /dev/null http://127.0.0.1:47821/ && break; sleep 0.5; done

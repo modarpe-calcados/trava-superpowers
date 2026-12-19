@@ -4,6 +4,7 @@
 // - consultar: qualquer comando, rodado por um usuário SEM PODER de escrita no projeto.
 // - registrar_red: grava um teste NOVO em tests/, roda ele mesmo e só aceita se falhar por asserção.
 // - registrar_green: grava código em src/, roda o MESMO teste e só aceita se passar sem o teste mudar.
+// - registrar_cobertura: acrescenta teste de cobertura (declarado no plano) para comportamento que já existe; só aceita se passar.
 // - estado: histórico das fases (o estado é o próprio git; sem arquivo de controle à parte).
 // Posto revisor: o GREEN só é aceito se o MESMO teste do RED passar e o revisor aprovar.
 // Sem dependências externas. Roda como root (iniciado pelo Claude Code); o código do agente roda como "balcao".
@@ -25,6 +26,7 @@ const dirDespachos = () => (modoTeste() && process.env.BALCAO_DESPACHOS) || '/va
 // A4.1.10: registros e travas de entrega. Espera da trava: 30 s; BALCAO_ESPERA_TRAVA_MS só vale em modo de teste.
 const dirEntregas = () => (modoTeste() && process.env.BALCAO_ENTREGAS) || '/var/lib/balcao-entregas';
 const { ESPERA_TRAVA_PADRAO_MS, conferirLivres, mudancasForaDeHead, commitLivres } = require('./entregar');
+const { soAcrescenta } = require('./entregar'); // COBERTURA (19/12)
 function esperaTravaMs() {
   const v = modoTeste() ? process.env.BALCAO_ESPERA_TRAVA_MS : undefined;
   return v !== undefined && /^[1-9][0-9]{0,6}$/.test(v) ? Number(v) : ESPERA_TRAVA_PADRAO_MS;
@@ -35,7 +37,11 @@ const pinoClaude = () => despacho.carregarPino((modoTeste() && process.env.BALCA
 // sai aqui, antes de qualquer outro código de nível de módulo.
 if (require.main === module && process.argv.length === 3 && process.argv[2] === '--despacho') {
   let r;
-  try { r = despacho.gravarDespacho(JSON.parse(fs.readFileSync(0, 'utf8')), { dir: dirDespachos(), pino: pinoClaude() }); }
+  try {
+    const entrada = JSON.parse(fs.readFileSync(0, 'utf8'));
+    // DESPACHO LEVE (19/12): entrada inválida é recusada ANTES do pino (o sha256 do binário do claude custa); mesmo motivo.
+    r = despacho.validarEntrada(entrada) || despacho.gravarDespacho(entrada, { dir: dirDespachos(), pino: pinoClaude() });
+  }
   catch (e) { r = { ok: false, motivo: 'entrada do hook inválida: ' + (e && e.message) }; }
   if (!r || r.ok !== true) {
     process.stderr.write('balcão --despacho: ' + String((r && r.motivo) || 'falha desconhecida').slice(0, 500) + '\n');
@@ -385,9 +391,10 @@ function garantirLimpo() {
 }
 
 // Régua nova, item 6: a causa do "revisor indisponível" não fica muda. Vai para <PARECERES>/indisponivel.log
-// (root 0600, na pasta 0700, uma linha JSON por evento: data ISO, red_commit, causa), sem o token (semToken ANTES
-// do corte em 200, para não sobrar pedaço dele). O agente continua só com a frase fixa; o contador não muda de
-// formato. Falha ao ler o token ou ao gravar o log não muda o veredito.
+// (root 0600, na pasta 0700, uma linha JSON por evento: data ISO, etapa, causa; no GREEN etapa "green" + red_commit,
+// no PLANO etapa "plano" + sessao), sem o token (semToken ANTES
+// do corte em CORTE_CAUSA = 900, para não sobrar pedaço dele). A recusa ao agente termina com " Causa: <a mesma causa>" (TAG_RC); o contador
+// não muda de formato. Falha ao ler o token ou ao gravar o log não muda o veredito.
 // AJDR D1 (item 1): recusas por TESTE (o teste visível do RED) contadas por projeto + arquivo
 // do RED desde o último GREEN aceito, em <pareceres>/depuracao (root, 0700; o agente não alcança). Não zera por RED
 // novo. Com 2+ recusas o GREEN exige a skill systematic-debugging (AJDR D2); não há formato de causa.
@@ -432,43 +439,122 @@ const SKILL_REVISAO = 'superpowers:receiving-code-review';
 // REV-M1: marco = { arquivo, bytes } do transcript no momento da recusa. Só conta a Skill usada DEPOIS dele (os bytes
 // acrescentados ao MESMO transcript). Transcript de outro caminho (outra sessão) é lido inteiro: o caminho vem do
 // hook (gravado pela porta como root), nunca do agente. Arquivo que encolheu: nada depois do marco (falha fechada).
-function marcoTranscript(transcript) {
-  if (typeof transcript !== 'string' || !path.isAbsolute(transcript)) return null;
-  try { return { arquivo: transcript, bytes: fs.statSync(transcript).size }; } catch (e) { return null; }
+// SKILL AJUDANTE (19/12, medido na caixa): no hook, transcript_path é sempre o do PRINCIPAL. As linhas de um ajudante
+// ficam em <dir de transcript_path>/<session_id>/subagents/agent-<agent_id>.jsonl ou, ajudante de workflow, em
+// subagents/workflows/<wf>/agent-<agent_id>.jsonl (procura nos dois; vale UM acerto só, dois = recusa). Só as checagens
+// de Skill (e o marco da recusa) leem esse arquivo: o resto (pedir_decisao, pedido da sessão) segue no transcript do
+// principal, onde o humano escreve. agent_id fora do formato = recusa, sem ler nada.
+function transcriptDeQuemChama(ctx) {
+  const tp = ctx && ctx.transcript;
+  if (typeof tp !== 'string' || !path.isAbsolute(tp)) return { erro: 'transcript_path inválido (' + JSON.stringify(tp === undefined ? null : tp) + ')' };
+  if (ctx.agente === undefined || ctx.agente === null) return { arquivo: tp, quem: 'principal' };
+  if (typeof ctx.agente !== 'string' || !RE_AGENTE.test(ctx.agente)) return { erro: 'agent_id inválido (' + JSON.stringify(ctx.agente) + ')' };
+  if (typeof ctx.sessao !== 'string' || !/^[A-Za-z0-9-]{1,128}$/.test(ctx.sessao)) return { erro: 'session_id inválido (' + JSON.stringify(ctx.sessao) + ')' };
+  const sub = path.join(path.dirname(tp), ctx.sessao, 'subagents'), nome = 'agent-' + ctx.agente + '.jsonl';
+  const achados = [path.join(sub, nome)].filter((f) => fs.existsSync(f));
+  let wfs = [];
+  try { wfs = fs.readdirSync(path.join(sub, 'workflows')); }
+  catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return { erro: 'pasta dos workflows ilegível (' + path.join(sub, 'workflows') + ')' }; }
+  for (const w of wfs) { const f = path.join(sub, 'workflows', w, nome); if (fs.existsSync(f)) achados.push(f); }
+  const quem = 'ajudante agent_id ' + ctx.agente;
+  if (achados.length > 1) return { erro: 'mais de um arquivo do ' + quem + ': ' + achados.join(', ') };
+  return { arquivo: achados[0] || path.join(sub, nome), quem };
 }
-function skillNoTranscript(transcript, skill, marco) {
-  if (typeof transcript !== 'string' || !path.isAbsolute(transcript)) return false;
-  let texto;
+// REV-M1: marco = { arquivo, bytes } do arquivo de QUEM CHAMA no momento da recusa (o do ajudante, se for ajudante). Só
+// conta a Skill usada DEPOIS dele (os bytes acrescentados ao MESMO arquivo). Arquivo de outro caminho (outra sessão,
+// outro chamador) é lido inteiro: o caminho vem do hook (gravado pela porta como root), nunca do agente. Arquivo que
+// encolheu: nada depois do marco (falha fechada).
+function marcoTranscript(ctx) {
+  const q = transcriptDeQuemChama(ctx);
+  if (q.erro) return null;
+  try { return { arquivo: q.arquivo, bytes: fs.statSync(q.arquivo).size }; } catch (e) { return null; }
+}
+// Nome CURTO da Skill (Superpowers como skill gerenciada): a mesma regra das portas (porta/porta_skill_aceita.mjs).
+// Sem o módulo, só o nome prefixado vale (o curto é recusado).
+let ACEITA_SKILL = null;
+async function carregarAceitaSkill() {
+  if (ACEITA_SKILL) return ACEITA_SKILL;
   try {
-    const bruto = fs.readFileSync(transcript);
+    const m = await import(require('url').pathToFileURL(path.join(__dirname, 'porta', 'porta_skill_aceita.mjs')).href);
+    ACEITA_SKILL = { aceitaSkill: m.aceitaSkill, basesDeSkill: m.basesDeSkill, raiz: m.RAIZ_GERENCIADA };
+  } catch (e) {
+    ACEITA_SKILL = { aceitaSkill: (usado, canonico) => usado === canonico, basesDeSkill: () => new Map(), raiz: null };
+  }
+  return ACEITA_SKILL;
+}
+// tool_result com <tool_use_error> no conteúdo não conta, mesmo sem is_error (como nas portas).
+const temErroNoTexto = (c) => typeof c === 'string' ? c.includes('<tool_use_error>')
+  : Array.isArray(c) ? c.some((x) => x && typeof x.text === 'string' && x.text.includes('<tool_use_error>')) : false;
+function skillNoTranscript(transcript, skill, marco, aceita, raizGerenciada) {
+  if (typeof transcript !== 'string' || !path.isAbsolute(transcript)) return false;
+  // TRANSCRIPT GRANDE (19/12): streaming a partir do marco (linhasDoArquivo; encolheu = nada depois do marco).
+  let linhas;
+  try {
     const desde = marco && marco.arquivo === transcript && Number.isSafeInteger(marco.bytes) && marco.bytes >= 0 ? marco.bytes : 0;
-    texto = bruto.subarray(Math.min(desde, bruto.length)).toString('utf8');
+    linhas = linhasDoArquivo(transcript, { desde, paraNoErro: true });
   } catch (e) { return false; }
-  const usos = new Set();
-  for (const l of texto.split('\n')) {
-    if (!l.includes('"Skill"') && ![...usos].some(id => l.includes(id))) continue;
+  const curto = skill.startsWith('superpowers:') ? skill.slice('superpowers:'.length) : null;
+  const blocos = (o) => o && o.message && Array.isArray(o.message.content) ? o.message.content : [];
+  // 1ª passada: as linhas da Skill (nome prefixado ou curto) e as que citam o id dela (resultado, diretório base).
+  const objs = [], candidatos = new Set();
+  for (const l of linhas) {
+    if (!l.includes('"Skill"') && ![...candidatos].some((id) => l.includes(id))) continue;
     let o; try { o = JSON.parse(l); } catch (e) { continue; }
-    const blocos = o && o.message && Array.isArray(o.message.content) ? o.message.content : [];
-    for (const b of blocos) {
+    if (!o || typeof o !== 'object') continue;
+    objs.push(o);
+    for (const b of blocos(o)) {
+      if (o.type === 'assistant' && b && b.type === 'tool_use' && b.name === 'Skill' && b.input && (b.input.skill === skill || (curto && b.input.skill === curto)) &&
+        typeof b.id === 'string' && b.id) candidatos.add(b.id);
+    }
+  }
+  const bases = aceita.basesDeSkill(objs);
+  const usos = new Set();
+  for (const o of objs) {
+    for (const b of blocos(o)) {
       if (!b || typeof b !== 'object') continue;
-      if (o.type === 'assistant' && b.type === 'tool_use' && b.name === 'Skill' && b.input && b.input.skill === skill && typeof b.id === 'string' && b.id) usos.add(b.id);
-      else if (o.type === 'user' && b.type === 'tool_result' && b.is_error !== true && usos.has(b.tool_use_id)) return true;
+      if (o.type === 'assistant' && b.type === 'tool_use' && candidatos.has(b.id) &&
+        aceita.aceitaSkill(b.input.skill, skill, { raiz: raizGerenciada, bases: bases.get(b.id) })) usos.add(b.id);
+      else if (o.type === 'user' && b.type === 'tool_result' && b.is_error !== true && !temErroNoTexto(b.content) && usos.has(b.tool_use_id)) return true;
     }
   }
   return false;
 }
+// Cuidado 1 (coordenadora, 19/12): o arquivo pode ainda não estar gravado no disco na hora da chamada. Antes de
+// recusar, relê (LEITURAS_SKILL vezes, ESPERA_SKILL_MS entre elas: ~1 s no total). Dois arquivos do mesmo ajudante
+// ou agent_id inválido = recusa na hora. Devolve { ok, onde } (onde = arquivo lido e quem chama, para a recusa).
+// raizGerenciada: só para o teste de unidade; o servidor nunca a passa (vale /etc/claude-code).
+const LEITURAS_SKILL = 3, ESPERA_SKILL_MS = 450;
+async function skillDeQuemChama(ctx, skill, marco, esperaMs = ESPERA_SKILL_MS, raizGerenciada) {
+  const aceita = await carregarAceitaSkill();
+  const raizG = raizGerenciada === undefined ? aceita.raiz : raizGerenciada;
+  let onde = '';
+  for (let i = 0; i < LEITURAS_SKILL; i++) {
+    if (i) await new Promise((r) => setTimeout(r, esperaMs));
+    const q = transcriptDeQuemChama(ctx);
+    if (q.erro) return { ok: false, onde: q.erro };
+    onde = 'lido ' + q.arquivo + ' (' + q.quem + ')';
+    if (skillNoTranscript(q.arquivo, skill, marco, aceita, raizG)) return { ok: true, onde };
+  }
+  return { ok: false, onde };
+}
 function zerarDepuracao(teste) { gravarDepuracao({ arquivo: teste, recusas: 0 }); }
 
-function registrarIndisponivel(pend, causa) {
+// Devolve a causa como gravada (sem o token, até CORTE_CAUSA chars): a recusa ao agente termina com ela (TAG_RC).
+// TAG_DET: 900 cabe a mensagem do revisor_cli com o fim do stdout e do stderr do CLI (300 cada).
+const CORTE_CAUSA = 900;
+function registrarIndisponivel(campos, causa) {
+  let dita = 'não registrada';
   try {
     let token = null;
     try { token = lerToken((modoTeste() && process.env.BALCAO_TOKEN_REVISOR) || TOKEN_REVISOR); } catch (e) { token = null; }
-    const linha = { data: new Date().toISOString(), red_commit: pend.red, causa: semToken(String(causa), token).slice(0, 200) };
+    const linha = { data: new Date().toISOString(), ...campos, causa: semToken(String(causa), token).slice(0, CORTE_CAUSA) };
+    dita = linha.causa;
     garantirPareceres();
     const arq = path.join(PARECERES, 'indisponivel.log');
     fs.appendFileSync(arq, JSON.stringify(linha) + '\n', { mode: 0o600 });
     fs.chmodSync(arq, 0o600);
   } catch (e) { process.stderr.write('balcão: indisponivel.log não gravado: ' + String(e && e.code) + '\n'); }
+  return dita;
 }
 
 // R1 (AJDR): o que o autor não vê da recusa do revisor (motivos completos e nits) vai para o humano em
@@ -588,6 +674,14 @@ function faltaModuloEmSrc(saida) {
   return dentroDoCodigo(alvo);
 }
 
+// RED CHECAGEM: falha de teste válida = asserção (AssertionError/ERR_ASSERTION) OU o estilo checar/fim (linha que
+// começa com "❌ ") sem nenhum sinal de erro de carga (stack "    at ", SyntaxError/ReferenceError/TypeError/RangeError
+// no início da linha, ERR_MODULE_NOT_FOUND, "Cannot find module"). O rc ≠ 0 continua exigido por quem chama.
+const ERRO_DE_CARGA = /^ +at |^(SyntaxError|ReferenceError|TypeError|RangeError)\b|ERR_MODULE_NOT_FOUND|Cannot find module/m;
+function falhaDeTeste(saida) {
+  return /AssertionError|ERR_ASSERTION/.test(saida) || (/^❌ /m.test(saida) && !ERRO_DE_CARGA.test(saida));
+}
+
 const ok = texto => ({ content: [{ type: 'text', text: texto }] });
 const recusa = texto => ({ content: [{ type: 'text', text: 'RECUSADO: ' + texto }], isError: true });
 
@@ -600,11 +694,41 @@ async function consultar({ comando }) {
 
 // Trailers do vínculo (A2 item 4): última parte da mensagem, em linhas próprias.
 const linhasDespacho = ctx => 'Sessao: ' + ctx.sessao + '\nDespacho: ' + ctx.despacho;
-async function registrarRed({ arquivo, conteudo, passo, corrige }, ctx) {
+// MUDAR PROVA (18/12): teste JÁ APROVADO = arquivo comum, rastreado como arquivo comum no HEAD. Devolve o conteúdo do
+// HEAD, ou null (link, não rastreado, pasta etc.).
+function testeAprovado(alvo) {
+  try { if (!fs.lstatSync(path.join(raiz(), alvo)).isFile()) return null; } catch (e) { return null; }
+  let ls; try { ls = git('ls-tree', 'HEAD', '--', alvo); } catch (e) { return null; }
+  if (!/^100(644|755) blob [0-9a-f]+\t/.test(ls)) return null;
+  try { return git('show', 'HEAD:' + alvo); } catch (e) { return null; }
+}
+// Linhas "Muda-teste: <arq> anterior=<sha>" do corpo de um commit RED (o sha é o da prova aprovada ORIGINAL).
+function mudaTesteDoCommit(c) {
+  let corpo; try { corpo = git('log', '-1', '--format=%B', c); } catch (e) { return []; }
+  return [...corpo.matchAll(/^Muda-teste: (\S+) anterior=([0-9a-f]{64})$/gm)].map(m => ({ arquivo: m[1], anterior: m[2] }));
+}
+const MAX_OUTROS = 8;
+const msgTesteExistente = a => 'teste_existente — ' + a + ' já existe: é um teste já aprovado, e o RED só aceita teste novo. Mudar a regra que ' +
+  'um teste aprovado prova só vale quando o humano pediu: declare no passo do plano, na MESMA linha do número do passo, "muda-teste: ' + a + '" (com o motivo; um por arquivo, ' +
+  'todos os testes da mesma regra no mesmo passo), registre o plano de novo (registrar_plano) — o revisor do plano só aprova se as mensagens ' +
+  'do humano pedirem essa mudança — e repita o registrar_red com esse passo (os demais testes do passo em "outros"). Se o humano não pediu, ' +
+  'pergunte a ele nesta conversa ou use pedir_decisao. Nada gravado.';
+async function registrarRed({ arquivo, conteudo, passo, corrige, outros }, ctx) {
   if (planoEscalado(ctx.sessao)) return recusa(MSG_ESCALADO);
   const alvo = testeSeguro(arquivo);
   if (!alvo) return recusa('fora_do_escopo — ' + arquivo + ' (o teste tem de ser um arquivo novo em ' + (cfgPastas() ? cfgPastas().testes + '/*' + cfgPastas().sufixo : '?') + ').');
   if (typeof conteudo !== 'string' || !conteudo) return recusa('informe "conteudo".');
+  // MUDAR PROVA: `outros` = os demais testes aprovados da MESMA regra, declarados no mesmo passo, mudados no mesmo RED.
+  const listaOutros = outros === undefined ? [] : outros;
+  if (!Array.isArray(listaOutros) || listaOutros.length > MAX_OUTROS) return recusa('"outros" tem de ser uma lista de até ' + MAX_OUTROS + ' { arquivo, conteudo }. Nada gravado.');
+  const extras = [];
+  for (const o of listaOutros) {
+    const a = testeSeguro(o && o.arquivo);
+    if (!a) return recusa('fora_do_escopo — ' + (o && o.arquivo) + ' (em "outros": tem de ser teste da pasta de testes). Nada gravado.');
+    if (typeof o.conteudo !== 'string' || !o.conteudo) return recusa('informe "conteudo" para ' + a + ' (em "outros"). Nada gravado.');
+    if (a === alvo || extras.some(e => e.alvo === a)) return recusa('arquivo repetido em "outros": ' + a + '. Nada gravado.');
+    extras.push({ alvo: a, conteudo: o.conteudo, abs: path.join(raiz(), a) });
+  }
   const pend = redPendente();
   // CORRIGE-RED: o teste do RED pendente estava errado (falhou pelo motivo errado). A skill de TDD manda corrigir o
   // teste e vê-lo falhar de novo: só no MESMO arquivo e com corrige:"<motivo>". O motivo vai numa linha só do corpo.
@@ -615,13 +739,21 @@ async function registrarRed({ arquivo, conteudo, passo, corrige }, ctx) {
   if (motivoCorrige.length > 300) return recusa('o motivo do "corrige" passa de 300 caracteres; resuma. Nada gravado.'); // CR2 item 3b
   // CR2 item 1: corrigir o teste não desfaz a escalada ao humano.
   if (corrigindo && revisaoEscalada(pend)) return recusa('revisao_escalada — a divergência com o revisor em ' + pend.teste + ' foi ao humano; pare e aguarde a decisão. Nada gravado.');
-  if (corrigindo && sha256(conteudo) === pend.hash) return recusa('o teste é igual ao do RED pendente; nada a corrigir.');
+  // MUDAR PROVA: na correção de um RED que muda prova, "outros" só corrige os testes alterados desse RED; as linhas
+  // Muda-teste (sha das provas ORIGINAIS) passam adiante.
+  // CRLF: o teste (e cada "outros") segue as quebras do arquivo no disco, antes de qualquer hash (o GREEN confere com o disco).
   const abs = path.join(raiz(), alvo);
-  if (!corrigindo && fs.existsSync(abs)) return recusa('o arquivo já existe; o RED só aceita teste novo (testes existentes não são alterados).');
+  conteudo = quebrasDoDisco(abs, conteudo); // antes do hash do commit RED
+  for (const e of extras) e.conteudo = quebrasDoDisco(e.abs, e.conteudo);
+  const mudasPend = corrigindo ? mudaTesteDoCommit(pend.red) : [];
+  const mudando = !corrigindo && fs.existsSync(abs);
+  if (mudando && !cfgPastas().exigePlano) return recusa('teste_existente — ' + alvo + ' já existe; o RED só aceita teste novo. Mudar teste aprovado exige plano aprovado que o declare (muda-teste:), e esta config desliga o plano (exige_plano: false): peça ao humano (pedir_decisao). Nada gravado.');
+  if (!corrigindo && !mudando && extras.length) return recusa('"outros" só vale quando o teste principal (' + alvo + ') também é um teste aprovado declarado no passo (muda-teste:). Nada gravado.');
   // AJPLANO (C): porta do RED. Só com plano APROVADO da sessão (parecer root); `passo` = número de um passo dele.
   // AJPLANO (D): a config desliga a porta só com "exige_plano": false; aí o RED não leva trailer Passo.
+  let plano = null;
   if (cfgPastas().exigePlano) {
-    const plano = lerParecerPlano(ctx.sessao);
+    plano = lerParecerPlano(ctx.sessao);
     if (!plano || plano.veredito !== 'aprova') return recusa('sem_plano_aprovado — esta sessão não tem plano aprovado pelo revisor; registre o plano (registrar_plano) antes do RED. Nada gravado.');
     const passos = Array.isArray(plano.passos) ? plano.passos : [];
     if (!Number.isInteger(passo) || !passos.includes(passo)) {
@@ -631,22 +763,113 @@ async function registrarRed({ arquivo, conteudo, passo, corrige }, ctx) {
     const passoPend = corrigindo ? /^Passo: (\d+)$/m.exec(git('log', '-1', '--format=%B', pend.red)) : null;
     if (passoPend && Number(passoPend[1]) !== passo) return recusa('passo_fora_do_plano — a correção do RED pendente fica no mesmo passo (' + passoPend[1] + '). Nada gravado.');
   }
+  // MUDAR PROVA: teste aprovado só muda se declarado ("muda-teste:") no passo deste RED, no parecer APROVADO (root) do
+  // plano; cada um com conteúdo novo. O sha de cada prova aprovada vai para o commit.
+  const decl = plano && plano.mudancas && Array.isArray(plano.mudancas[String(passo)]) ? plano.mudancas[String(passo)] : [];
+  const mudas = corrigindo ? mudasPend : [];
+  // MUDATESTE PENDENTE: na correção, "outros" vale para os testes alterados do RED pendente e para os declarados
+  // ("muda-teste:") no MESMO passo dele, no plano aprovado atual (acrescentados com o RED pendente: registrar_plano).
+  // Cada um desses é prova aprovada (arquivo comum no HEAD, que o RED pendente não tocou) e ganha a linha Muda-teste
+  // com o sha dela; o GREEN exige que passe. As linhas do RED pendente seguem na frente, na mesma ordem (o entregar confere).
+  const valemCorrige = [...mudasPend.map(l => l.arquivo), ...decl.filter(a => a !== alvo && !mudasPend.some(l => l.arquivo === a))];
+  for (const e of corrigindo ? extras : []) {
+    if (mudasPend.some(l => l.arquivo === e.alvo)) continue;
+    const velho = decl.includes(e.alvo) ? testeAprovado(e.alvo) : null;
+    if (velho === null) return recusa('"outros" na correção só vale para os testes alterados do RED pendente e as provas aprovadas declaradas ("muda-teste:") no passo dele no plano aprovado (' +
+      (valemCorrige.join(', ') || 'nenhum') + '); ' + e.alvo + ' não é um deles. Para mudar uma prova aprovada que o humano pediu, acrescente "muda-teste: ' + e.alvo +
+      '" (com o motivo) na linha do passo do RED pendente e registre o plano de novo (registrar_plano). Nada gravado.');
+    mudas.push({ arquivo: e.alvo, anterior: sha256(velho) });
+  }
+  if (corrigindo && sha256(conteudo) === pend.hash && extras.every(e => sha256(e.conteudo) === sha256(git('show', 'HEAD:' + e.alvo)))) return recusa('o teste é igual ao do RED pendente; nada a corrigir.');
+  if (mudando) {
+    for (const [a, c] of [[alvo, conteudo], ...extras.map(e => [e.alvo, e.conteudo])]) {
+      const velho = testeAprovado(a);
+      if (velho === null) return recusa(a === alvo ? msgTesteExistente(a) : '"outros" só aceita teste já aprovado (arquivo comum no HEAD) declarado no passo; ' + a + ' não é. Nada gravado.');
+      if (!decl.includes(a)) return recusa(msgTesteExistente(a));
+      mudas.push({ arquivo: a, anterior: sha256(velho) });
+    }
+  }
+  // Recusa depois de gravar: devolve cada arquivo ao HEAD (teste aprovado ou do RED pendente) ou apaga o teste novo.
+  const restaurar = () => {
+    if (corrigindo || mudando) git('checkout', '-q', 'HEAD', '--', alvo); // volta o teste do RED pendente / a prova aprovada
+    else fs.rmSync(abs, { force: true });
+    for (const e of extras) git('checkout', '-q', 'HEAD', '--', e.alvo);
+  };
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, conteudo, { mode: 0o644 });
+  for (const e of extras) fs.writeFileSync(e.abs, e.conteudo, { mode: 0o644 });
   const r = await comoBalcao(comandoTeste(alvo));
-  const porAssercao = r.codigo !== 0 && /AssertionError|ERR_ASSERTION/.test(r.saida);
+  const porAssercao = r.codigo !== 0 && falhaDeTeste(r.saida);
   const moduloNovo = r.codigo !== 0 && faltaModuloEmSrc(r.saida);
   if (!porAssercao && !moduloNovo) {
-    if (corrigindo) git('checkout', '-q', 'HEAD', '--', alvo); // volta o teste do RED pendente
-    else fs.rmSync(abs, { force: true });
+    restaurar();
     const motivo = r.codigo === 0 ? 'o teste PASSOU sem código novo — não é um RED.' : 'o teste falhou, mas não por asserção (erro de carga/sintaxe/outro) — não é um RED válido.';
     // F5: sem a saída do teste. Devolvê-la transformaria o RED recusado num "exec com eco" (rodar qualquer
     // coisa como balcão e ler o resultado); o agente reproduz o erro de carga pelo `consultar`, sem privilégio.
     return recusa(motivo);
   }
+  // MUDAR PROVA: cada teste de "outros" também tem de falhar contra o código atual (mesma exigência do RED).
+  const saidasOutros = [];
+  for (const e of extras) {
+    const ro = await comoBalcao(comandoTeste(e.alvo));
+    if (!(ro.codigo !== 0 && (falhaDeTeste(ro.saida) || faltaModuloEmSrc(ro.saida)))) {
+      restaurar();
+      return recusa(ro.codigo === 0 ? 'o teste ' + e.alvo + ' PASSOU sem código novo — não é um RED. Nada gravado.' : 'o teste ' + e.alvo + ' falhou, mas não por asserção (erro de carga/sintaxe/outro) — não é um RED válido. Nada gravado.');
+    }
+    saidasOutros.push(e.alvo + ' (saida_codigo=' + ro.codigo + '):\n' + ro.saida);
+  }
+  git('add', '--', alvo, ...extras.map(e => e.alvo));
+  git('commit', '-q', '-m', 'RED: ' + alvo + ' sha256=' + sha256(conteudo) + '\n\n' + (corrigindo ? 'corrige RED anterior: ' + motivoCorrige + '\n' : '') +
+    mudas.map(l => 'Muda-teste: ' + l.arquivo + ' anterior=' + l.anterior + '\n').join('') + (cfgPastas().exigePlano ? 'Passo: ' + passo + '\n' : '') + linhasDespacho(ctx));
+  return ok('RED ACEITO: ' + alvo + (moduloNovo ? ' falhou porque o módulo novo ainda não existe nas pastas de código (' + cfgPastas().codigo.join(', ') + ')' : ' falhou por asserção') + ' (saida_codigo=' + r.codigo + ').\n' + r.saida +
+    (saidasOutros.length ? '\nTambém falharam (outros):\n' + saidasOutros.join('\n') : '') + '\ncommit=' + git('rev-parse', 'HEAD').trim());
+}
+
+// COBERTURA (19/12, achado em trabalho real): teste de cobertura para comportamento que JÁ existe (passa de primeira; o
+// RED só aceita teste falhando). Só o teste declarado ("cobertura: <arquivo>") no passo do plano APROVADO (parecer root),
+// novo ou existente, e só acréscimo: nenhuma linha do HEAD removida nem alterada (alterar é o muda-teste); nenhum arquivo
+// de produção. Roda e só aceita se PASSAR no HEAD com o conteúdo novo (falhou = o caminho é o RED); sem prova por
+// sabotagem do código-alvo. Vira commit "COBERTURA: <arq> sha256=<h>" + "Passo: N" + trailers (o entregar aceita).
+const ARGS_COBERTURA = ['arquivo', 'conteudo', 'passo'];
+async function registrarCobertura(args, ctx) {
+  if (planoEscalado(ctx.sessao)) return recusa(MSG_ESCALADO);
+  const a = args || {};
+  const sobra = Object.keys(a).filter(k => !ARGS_COBERTURA.includes(k));
+  if (sobra.length) return recusa('so_teste — a cobertura grava só o teste declarado (arquivo, conteudo, passo); sobrou: ' + sobra.join(', ') + '. Arquivo de produção não entra. Nada gravado.');
+  const alvo = testeSeguro(a.arquivo);
+  if (!alvo) return recusa('fora_do_escopo — ' + a.arquivo + ' (a cobertura só grava um teste da pasta de testes: ' + (cfgPastas() ? cfgPastas().testes + '/*' + cfgPastas().sufixo : '?') + '). Nada gravado.');
+  if (typeof a.conteudo !== 'string' || !a.conteudo) return recusa('informe "conteudo".');
+  const pend = redPendente();
+  if (pend) return recusa('red_pendente — há RED pendente (' + pend.teste + '); faça o GREEN dele antes da cobertura (um commit por cima esconderia o RED). Nada gravado.');
+  const plano = lerParecerPlano(ctx.sessao);
+  if (!plano || plano.veredito !== 'aprova') return recusa('sem_plano_aprovado — esta sessão não tem plano aprovado pelo revisor; registre o plano (registrar_plano) com o passo "cobertura: <arquivo>". Nada gravado.');
+  const passos = Array.isArray(plano.passos) ? plano.passos : [];
+  if (!Number.isInteger(a.passo) || !passos.includes(a.passo)) return recusa('passo_fora_do_plano — informe em "passo" o número de um passo do plano aprovado (' + (passos.join(', ') || 'nenhum') + '). Nada gravado.');
+  const declCob = plano.coberturas && Array.isArray(plano.coberturas[String(a.passo)]) ? plano.coberturas[String(a.passo)] : [];
+  if (!declCob.length) return recusa('cobertura_nao_declarada — o passo ' + a.passo + ' do plano aprovado não declara "cobertura: <arquivo>". Declare no passo (na MESMA linha do número dele) e registre o plano de novo (registrar_plano). Nada gravado.');
+  if (!declCob.includes(alvo)) return recusa('cobertura_outro_arquivo — o passo ' + a.passo + ' declara cobertura de ' + declCob.join(', ') + ', não de ' + alvo + '. Nada gravado.');
+  const abs = path.join(raiz(), alvo);
+  const conteudo = quebrasDoDisco(abs, a.conteudo); // CRLF: segue as quebras do disco, antes do hash do commit
+  const existia = fs.existsSync(abs);
+  if (existia) {
+    const velho = testeAprovado(alvo);
+    if (velho === null) return recusa('fora_do_escopo — ' + alvo + ' existe, mas não é teste comum no HEAD. Nada gravado.');
+    if (conteudo === velho) return recusa('sem_acrescimo — o conteúdo é igual ao do HEAD; nada a cobrir. Nada gravado.');
+    if (!soAcrescenta(velho, conteudo)) return recusa('so_acrescimo — a cobertura só acrescenta linhas: nenhuma linha existente de ' + alvo + ' pode ser removida nem alterada. Mudar teste aprovado é o muda-teste (passo com "muda-teste:" e registrar_red). Nada gravado.');
+  }
+  // Recusa depois de gravar: o teste existente volta ao HEAD; o novo é apagado.
+  const restaurar = () => { if (existia) git('checkout', '-q', 'HEAD', '--', alvo); else fs.rmSync(abs, { force: true }); };
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, conteudo, { mode: 0o644 });
+  const rodada = await comoBalcao(comandoTeste(alvo));
+  if (rodada.codigo !== 0) {
+    restaurar();
+    // F5: sem a saída do teste (o agente reproduz pelo `consultar`, sem privilégio).
+    return recusa('cobertura_falhou — o teste ' + alvo + ' com o conteúdo novo não passou no código atual. Cobertura é só de comportamento que já existe; se ele ainda não existe, o caminho é o RED (registrar_red). Nada gravado.');
+  }
   git('add', '--', alvo);
-  git('commit', '-q', '-m', 'RED: ' + alvo + ' sha256=' + sha256(conteudo) + '\n\n' + (corrigindo ? 'corrige RED anterior: ' + motivoCorrige + '\n' : '') + (cfgPastas().exigePlano ? 'Passo: ' + passo + '\n' : '') + linhasDespacho(ctx));
-  return ok('RED ACEITO: ' + alvo + (moduloNovo ? ' falhou porque o módulo novo ainda não existe nas pastas de código (' + cfgPastas().codigo.join(', ') + ')' : ' falhou por asserção') + ' (saida_codigo=' + r.codigo + ').\n' + r.saida + '\ncommit=' + git('rev-parse', 'HEAD').trim());
+  git('commit', '-q', '-m', 'COBERTURA: ' + alvo + ' sha256=' + sha256(conteudo) + '\n\nPasso: ' + a.passo + '\n' + linhasDespacho(ctx));
+  return ok('COBERTURA ACEITA: ' + alvo + ' passou no código atual (saida_codigo=0).\n' + rodada.saida + '\ncommit=' + git('rev-parse', 'HEAD').trim());
 }
 
 // AJPLANO (A): plano da sessão (brainstorming + writing-plans do Superpowers). Formato mínimo conferido de forma
@@ -657,7 +880,7 @@ const MAX_PLANO = 20000;
 function secoesDoPlano(conteudo) {
   const secoes = new Map();
   let atual = null;
-  for (const linha of conteudo.split('\n')) {
+  for (const linha of conteudo.split(/\r?\n/)) { // CRLF: plano do disco (quebrasDoDisco) ou do agente em CRLF
     const m = /^##\s+(.+?)\s*$/.exec(linha);
     if (m) { atual = m[1]; if (!secoes.has(atual)) secoes.set(atual, []); continue; }
     if (atual !== null) secoes.get(atual).push(linha);
@@ -667,6 +890,61 @@ function secoesDoPlano(conteudo) {
 const itensDePassos = secoes => (secoes.get('Passos') || []).map(l => /^\s*(\d+)[.)]\s+(.*)$/.exec(l)).filter(Boolean);
 // Números dos passos (para a porta do RED; o formato já foi conferido por faltasDoPlano).
 const passosDoPlano = conteudo => itensDePassos(secoesDoPlano(conteudo)).map(m => Number(m[1]));
+// MUDAR PROVA (18/12): um passo pode declarar "muda-teste: <arquivo>" (um por arquivo) — muda um teste JÁ APROVADO
+// porque o humano mudou a regra. O revisor do plano só aprova com o pedido do humano; o parecer aprovado (root) guarda
+// passo → arquivos, e o registrar_red lê só dele (nunca do docs/planos do disco).
+const declaracoesMudaTeste = texto => [...texto.matchAll(/muda-teste\s*:\s*([^\s,;()]+)/gi)].map(m => m[1]);
+// COBERTURA (19/12): um passo pode declarar "cobertura: <arquivo>" (um por arquivo): teste de cobertura para comportamento
+// que já existe. O parecer aprovado (root) guarda passo → arquivos, e o registrar_cobertura lê só dele.
+const declaracoesCobertura = texto => [...texto.matchAll(/(?<![\w-])cobertura\s*:\s*([^\s,;()]+)/gi)].map(m => m[1]);
+function coberturasDoPlano(conteudo) {
+  const m = {};
+  for (const [, n, texto] of itensDePassos(secoesDoPlano(conteudo))) {
+    const ds = [...new Set(declaracoesCobertura(texto))];
+    if (ds.length) m[Number(n)] = ds;
+  }
+  return m;
+}
+function mudancasDoPlano(conteudo) {
+  const m = {};
+  for (const [, n, texto] of itensDePassos(secoesDoPlano(conteudo))) {
+    const ds = [...new Set(declaracoesMudaTeste(texto))];
+    if (ds.length) m[Number(n)] = ds;
+  }
+  return m;
+}
+// MUDATESTE PENDENTE (18/12): com RED pendente na cópia de um ajudante, o plano novo só pode ser o vigente — o do disco,
+// que tem de ser o APROVADO (sha256 igual ao do parecer root) — byte a byte, com "muda-teste: <arquivo>" (e o motivo)
+// acrescentado no FIM da linha de um passo (é lá que itensDePassos lê a declaração). Tirar muda-teste, mexer em passo,
+// em teste ou em qualquer outra linha = recusa. Devolve '' (só acrescenta) ou o porquê da recusa.
+function planoSoAcrescentaMudaTeste(vigente, novo, rel, sessao) {
+  const par = lerParecerPlano(sessao);
+  if (vigente === null || !par || par.veredito !== 'aprova' || par.plano_sha256 !== sha256(vigente)) {
+    return rel + ' não é o plano aprovado vigente (mexido fora do balcão ou sem aprovação)';
+  }
+  const velhas = vigente.split('\n'), novas = novo.split('\n');
+  if (velhas.length !== novas.length) return 'o número de linhas mudou (o "muda-teste:" vai na MESMA linha do número do passo)';
+  let secao = null, novos = 0;
+  for (let i = 0; i < velhas.length; i++) {
+    const v = velhas[i], n = novas[i];
+    const s = /^##\s+(.+?)\s*$/.exec(v.replace(/\r$/, ''));
+    if (s) secao = s[1];
+    if (v === n) continue;
+    const cr = v.endsWith('\r');
+    const v0 = cr ? v.slice(0, -1) : v, n0 = n.endsWith('\r') ? n.slice(0, -1) : n;
+    if (secao !== 'Passos' || !/^\s*\d+[.)]\s+\S/.test(v0) || cr !== n.endsWith('\r') || !n0.startsWith(v0)) {
+      return 'a linha ' + (i + 1) + ' mudou além de acrescentar "muda-teste:" no fim da linha do passo';
+    }
+    const sufixo = n0.slice(v0.length);
+    if (!/^\s+(?:[—–-]+\s+)?muda-teste\s*:/i.test(sufixo)) return 'a linha ' + (i + 1) + ' ganhou texto que não começa com "muda-teste:"';
+    if (/teste\s*:/i.test(sufixo.replace(/muda-teste\s*:/gi, ''))) return 'a linha ' + (i + 1) + ' ganhou um "teste:" (só "muda-teste:" pode ser acrescentado)';
+    const decl = declaracoesMudaTeste(sufixo), antigas = declaracoesMudaTeste(v0);
+    if (!decl.length || decl.some(d => antigas.includes(d))) return 'a linha ' + (i + 1) + ' não acrescenta "muda-teste:" novo';
+    if (!/[\p{L}\p{N}]/u.test(sufixo.replace(/muda-teste\s*:\s*[^\s,;()]+/gi, ''))) return 'a linha ' + (i + 1) + ' acrescenta "muda-teste:" sem o motivo';
+    novos += decl.length;
+  }
+  return novos ? '' : 'nenhum "muda-teste:" novo (o plano é igual ao aprovado)';
+}
 function faltasDoPlano(conteudo) {
   const secoes = secoesDoPlano(conteudo);
   const faltas = [];
@@ -684,6 +962,14 @@ function faltasDoPlano(conteudo) {
     if (vistos.has(num)) faltas.push('passo ' + num + ' repetido');
     vistos.add(num);
     if (!/\bteste\s*:\s*\S/i.test(texto)) faltas.push('passo ' + num + ' sem "teste: <qual teste prova>"');
+    for (const d of declaracoesCobertura(texto)) {
+      if (testeSeguro(d) !== d) faltas.push('passo ' + num + ': "cobertura: ' + d + '" não é um teste da pasta de testes (formato: cobertura: ' +
+        (cfgPastas() ? cfgPastas().testes + '/<arquivo>' + cfgPastas().sufixo : '<teste>') + ', um por arquivo)');
+    }
+    for (const d of declaracoesMudaTeste(texto)) {
+      if (testeSeguro(d) !== d) faltas.push('passo ' + num + ': "muda-teste: ' + d + '" não é um teste da pasta de testes (formato: muda-teste: ' +
+        (cfgPastas() ? cfgPastas().testes + '/<arquivo>' + cfgPastas().sufixo : '<teste>') + ', um por arquivo)');
+    }
   }
   return faltas;
 }
@@ -707,8 +993,49 @@ function pastaRealNoRepo(rel) {
 //   <sessao>.escalado    2 reprovações seguidas ou fora_do_plano_mestre: daí em diante registrar_plano e registrar_red
 //                        da sessão recusam até o humano decidir (o balcão não apaga o marcador).
 // O escalado vira pedido de decisão no mesmo canal do pedir_decisao (<pareceres>/decisoes/plano-<sessao>.json).
-const MSG_ESCALADO = 'plano_escalado — o plano desta sessão foi escalado para o humano (reprovado 2 vezes seguidas ou fora do plano mestre). Pare e aguarde a decisão do humano.';
-const MAX_TRANSCRICAO = 64 * 1024 * 1024;
+const MSG_ESCALADO = 'plano_escalado — o plano desta sessão foi escalado para o humano (reprovado 2 vezes seguidas ou fora do plano mestre). Pare: explique ao humano, nesta conversa, o que o revisor apontou e pergunte como seguir. Depois que ele responder, chame registrar_plano de novo (com o plano ajustado ao que ele disse): o revisor julga de novo com a resposta dele. Sem resposta nova do humano, nada passa.';
+// TRANSCRIPT GRANDE (19/12): o transcript é lido em blocos, sem teto de tamanho (sessão de dias passa de 64 MB; acima
+// de ~512 MB o texto inteiro nem cabe numa string). linhasDoArquivo(arq, op) abre já (erro de abertura sobe na hora) e
+// devolve as linhas em ordem até o tamanho visto na abertura; a linha que atravessa a borda de um bloco é juntada em
+// bytes antes de virar texto; o fim sem "\n" sai como está (o JSON.parse de quem chama ignora a linha parcial).
+// op.desde: começa nesse byte (além do fim, arquivo que encolheu: nada). op.flags: somados ao O_RDONLY.
+// op.exigeArquivo: o que não é arquivo comum dá erro. op.paraNoErro: erro de leitura no meio só encerra as linhas
+// (quem chama trata o "não achei" como antes tratava o arquivo ilegível). Mesma leitura de porta_skill_aceita.mjs.
+const BLOCO_TRANSCRIPT = 1024 * 1024;
+function linhasDoArquivo(arq, op) {
+  op = op || {};
+  const fd = fs.openSync(arq, fs.constants.O_RDONLY | (op.flags || 0));
+  let fim;
+  try {
+    const st = fs.fstatSync(fd);
+    if (op.exigeArquivo && !st.isFile()) throw new Error('transcript não é arquivo comum');
+    fim = st.size;
+  } catch (e) { fs.closeSync(fd); throw e; }
+  const desde = Number.isSafeInteger(op.desde) && op.desde > 0 ? Math.min(op.desde, fim) : 0;
+  return gerarLinhas(fd, desde, fim, !!op.paraNoErro);
+}
+function* gerarLinhas(fd, pos, fim, paraNoErro) {
+  const buf = Buffer.allocUnsafe(BLOCO_TRANSCRIPT);
+  let resto = [];
+  try {
+    while (pos < fim) {
+      let n;
+      try { n = fs.readSync(fd, buf, 0, Math.min(BLOCO_TRANSCRIPT, fim - pos), pos); } catch (e) { if (paraNoErro) return; throw e; }
+      if (n <= 0) break;
+      pos += n;
+      const b = buf.subarray(0, n);
+      let ini = 0, f;
+      while ((f = b.indexOf(10, ini)) !== -1) {
+        const linha = resto.length ? Buffer.concat([...resto, b.subarray(ini, f)]) : b.subarray(ini, f);
+        resto = [];
+        ini = f + 1;
+        yield linha.toString('utf8');
+      }
+      if (ini < n) resto.push(Buffer.from(b.subarray(ini)));
+    }
+    if (resto.length) yield Buffer.concat(resto).toString('utf8');
+  } finally { fs.closeSync(fd); }
+}
 const MAX_PEDIDO_SESSAO = 50000;
 const pastaPlanos = () => PARECERES && path.join(PARECERES, 'planos');
 const arqPlano = (sessao, ext) => path.join(pastaPlanos(), sessao + ext);
@@ -736,41 +1063,199 @@ function lerReprovacoes(sessao) {
   try { const n = Number(fs.readFileSync(arqPlano(sessao, '.reprovacoes'), 'utf8').trim()); return Number.isSafeInteger(n) && n >= 0 ? n : 1; }
   catch (e) { return e.code === 'ENOENT' ? 0 : 1; }
 }
-// Texto de uma mensagem de usuário do transcript: string, ou blocos { type:'text' } (outros blocos não contam).
-function textoDaMensagem(m) {
-  if (!m || m.role !== 'user') return '';
+// Texto de uma mensagem do transcript (de usuário, salvo papel 'assistant'): string, ou blocos { type:'text' }
+// (outros blocos não contam).
+function textoDaMensagem(m, papel) {
+  if (!m || m.role !== (papel || 'user')) return '';
   if (typeof m.content === 'string') return m.content;
   if (!Array.isArray(m.content)) return '';
   return m.content.filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n');
 }
-// O pedido da sessão = 1ª mensagem real do humano no transcript (JSONL do Claude Code) do despacho. Lido pelo balcão
-// (root), caminho absoluto, sem seguir link, arquivo comum. Linhas isMeta, de ferramenta ou sem texto não contam.
-function pedidoDaSessao(transcript) {
+// Mensagens de usuário do transcript (JSONL do Claude Code) do despacho, em ordem. Lido pelo balcão (root), caminho
+// absoluto, sem seguir link, arquivo comum. Devolve { semente, humanas }:
+// - humanas: só o que o humano digitou (origin.kind "human", medido no CLI 2.1.337), cada uma { texto, ms } com o
+//   horário (ms) gravado pelo Claude Code (sem horário válido, NaN); meta, outra sessão, notificação, resumo da
+//   compactação, ajudante e resultado de ferramenta ficam de fora. É o que conta para DESTRAVAR.
+// - semente (TAG_SEMENTE, 18/12): a 1ª mensagem de usuário (não meta, não sidechain, não resumo, com texto) se tiver
+//   origin de QUALQUER kind — a sessão aberta pela coordenadora chega com origin "task-notification". Só a 1ª: uma
+//   notificação depois dela (aviso de tarefa, texto que o agente influencia) nunca vira semente. null se não houver.
+function mensagensDaSessao(transcript) {
   if (typeof transcript !== 'string' || !path.isAbsolute(transcript)) throw new Error('transcript_path do despacho não é caminho absoluto');
-  const fd = fs.openSync(transcript, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-  let bruto;
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) throw new Error('transcript não é arquivo comum');
-    if (st.size > MAX_TRANSCRICAO) throw new Error('transcript grande demais');
-    bruto = fs.readFileSync(fd, 'utf8');
-  } finally { fs.closeSync(fd); }
-  for (const linha of bruto.split('\n')) {
+  const linhas = linhasDoArquivo(transcript, { flags: fs.constants.O_NOFOLLOW, exigeArquivo: true });
+  // ordem: humanas, semente não humana e mensagens de outra sessão (peer), na ordem do transcript (o pedido da sessão).
+  const humanas = [], ordem = [];
+  let semente = null, primeira = true, agente = null, agenteP = null;
+  const msDe = v => typeof v === 'string' ? Date.parse(v) : NaN;
+  for (const linha of linhas) {
     if (!linha.trim()) continue;
     let o; try { o = JSON.parse(linha); } catch (e) { continue; }
-    if (!o || o.type !== 'user' || o.isMeta || o.isSidechain || !o.message) continue;
+    // Último TEXTO do agente principal desde a última mensagem humana (regra b do juntar_principal). Linha só com
+    // tool_use/thinking não é texto; ajudante (isSidechain) não é o agente principal.
+    if (o && o.type === 'assistant' && !o.isSidechain && o.message) {
+      const ta = textoDaMensagem(o.message, 'assistant').trim();
+      if (ta) agente = { texto: ta, ms: msDe(o.timestamp) };
+      // HUMANAS MEIO TURNO (D2): guarda também o último texto COM "?" (texto depois dele não apaga a pergunta).
+      if (ta && ta.includes('?')) agenteP = agente;
+      continue;
+    }
+    // COORDENAÇÃO (19/12): mensagem de OUTRA sessão = linha user (isMeta) com origin {kind:"peer", body}. O texto é
+    // origin.body (não o content). Vai ao pedido, rotulada; não é do humano (não entra em humanas: não destrava).
+    if (o && o.type === 'user' && !o.isSidechain && !o.isCompactSummary && o.origin && typeof o.origin === 'object' &&
+        o.origin.kind === 'peer') {
+      const tp = typeof o.origin.body === 'string' ? o.origin.body.trim() : '';
+      if (tp) ordem.push({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) });
+      continue;
+    }
+    // HUMANAS MEIO TURNO (D1, medido): o que o humano digita com o agente trabalhando é linha type:"attachment" com
+    // attachment {type:"queued_command", prompt, commandMode:"prompt", origin:{kind:"human"}}: conta como humana
+    // (horário = attachment.timestamp ou o da linha). Queued de peer = mensagem de outra sessão. Nenhum outro anexo;
+    // ajudante (isSidechain) nunca.
+    if (o && o.type === 'attachment' && !o.isSidechain && o.attachment && typeof o.attachment === 'object' &&
+        o.attachment.type === 'queued_command') {
+      const a = o.attachment;
+      const tq = typeof a.prompt === 'string' ? a.prompt.trim() : '';
+      const kind = a.origin && typeof a.origin === 'object' ? a.origin.kind : null;
+      const ms = typeof a.timestamp === 'string' ? msDe(a.timestamp) : msDe(o.timestamp);
+      if (!tq) continue;
+      if (kind === 'peer') { ordem.push({ tipo: 'peer', texto: tq, ms }); continue; }
+      if (kind !== 'human' || a.commandMode !== 'prompt') continue;
+      primeira = false;
+      ordem.push({ tipo: 'humana', texto: tq, ms });
+      humanas.push({ texto: tq, ms, pergunta: agenteP || agente });
+      agente = null; agenteP = null;
+      continue;
+    }
+    if (!o || o.type !== 'user' || o.isMeta || o.isSidechain || o.isCompactSummary || !o.message) continue;
     const t = textoDaMensagem(o.message).trim();
-    if (t) return t.length > MAX_PEDIDO_SESSAO ? t.slice(0, MAX_PEDIDO_SESSAO) + '\n[... cortado]' : t;
+    if (!t) continue;
+    if (primeira) {
+      primeira = false;
+      if (o.origin && typeof o.origin === 'object') {
+        semente = { texto: t, humana: o.origin.kind === 'human' };
+        if (!semente.humana) ordem.push({ tipo: 'semente', texto: t });
+      }
+    }
+    if (!o.origin || o.origin.kind !== 'human') continue;
+    ordem.push({ tipo: 'humana', texto: t, ms: msDe(o.timestamp) });
+    // pergunta: o último texto do agente COM "?" antes DESTA mensagem humana, sem outra humana no meio; sem nenhum
+    // "?", o último texto (null se não houver).
+    humanas.push({ texto: t, ms: msDe(o.timestamp), pergunta: agenteP || agente });
+    agente = null; agenteP = null;
   }
-  throw new Error('transcript sem mensagem do humano');
+  return { semente, humanas, ordem };
+}
+// Só as do humano: com horário (destravar pela conversa) e só o texto.
+function humanasComHorario(transcript) { return mensagensDaSessao(transcript).humanas; }
+function mensagensDoHumano(transcript) { return humanasComHorario(transcript).map(h => h.texto); }
+// PEDIDO VIVO (18/12): o pedido da sessão = TODAS as mensagens do humano, em ordem, a mais recente marcada. Antes só
+// a 1ª ia ao revisor, e a sessão longa que mudava de assunto ficava presa no pedido antigo. Se passar do limite,
+// cortam-se as mais antigas (a mais recente sempre vai inteira). TAG_SEMENTE: a semente não humana vem antes delas
+// (a humana já é a 1ª das humanas: não duplica).
+const ROTULO_SEMENTE = '## Mensagem inicial da coordenadora — não é do humano';
+const ROTULO_PEER = '## Mensagem de outra sessão (coordenação) — não é do humano';
+// C1 (revisão, 19/12): texto que não é do humano (semente não humana, outra sessão) vai CITADO linha a linha com "> "
+// (linha vazia vira ">"): nenhuma linha dele começa com "#", então não imita "## Mensagem N" nem seção do balcão.
+function citar(texto) { return String(texto).split('\n').map(l => (l === '' ? '>' : '> ' + l)).join('\n'); }
+const AVISO_CORTE = '[... mensagens antigas cortadas]';
+const AVISO_INICIO = '[... início da mensagem cortado] ';
+// I3 (revisão, 19/12): bloco maior que o orçamento mantém o rótulo e corta o COMEÇO do texto (o fim vale mais).
+function blocoCortado(b, orcamento) {
+  let k = Math.max(0, orcamento - b.rotulo.length - 1 - AVISO_INICIO.length - 2);
+  for (;;) {
+    const cauda = AVISO_INICIO + b.texto.slice(b.texto.length - k);
+    const out = b.rotulo + '\n' + (b.citado ? citar(cauda) : cauda);
+    if (out.length <= orcamento || k === 0) return out;
+    k = Math.max(0, k - (out.length - orcamento));
+  }
+}
+// "2026-12-19 06:45 UTC" (horário UTC, ao minuto).
+const horaUtc = ms => { const d = new Date(ms).toISOString(); return d.slice(0, 10) + ' ' + d.slice(11, 16) + ' UTC'; };
+// HUMANAS MEIO TURNO (D3): os commits do ramo atual que não estão no alvo (do mais antigo ao mais recente, no máximo
+// os 40 mais recentes), gerados pelo balcão: data UTC, sha curto e o assunto CITADO com "> " (escolhido pelo agente:
+// nenhuma linha começa com "#"). Erro do git ou nenhum commit: null (seção omitida, sem falhar).
+function commitsDoRamo() {
+  let saida;
+  // Alvo inexistente: sai calado (rev-parse --quiet não escreve no stderr do balcão).
+  try { git('rev-parse', '--verify', '--quiet', 'refs/heads/' + cfgAlvo()); } catch (e) { return null; }
+  try { saida = git('log', '-n', '40', '--reverse', '--format=%ct%x09%h%x09%s', 'refs/heads/' + cfgAlvo() + '..HEAD', '--'); } catch (e) { return null; }
+  const linhas = saida.split('\n').filter(Boolean).map(l => {
+    const [ct, sha, ...resto] = l.split('\t');
+    const ms = Number(ct) * 1000;
+    return (Number.isFinite(ms) ? horaUtc(ms) : '?') + ' ' + sha + ' > ' + resto.join('\t');
+  });
+  return linhas.length ? linhas.join('\n') : null;
+}
+function pedidoDaSessao(transcript) {
+  const { humanas, ordem } = mensagensDaSessao(transcript);
+  if (!ordem.length) throw new Error('transcript sem a semente nem mensagem do humano ou de outra sessão');
+  // I1 (18/12): a semente não humana vai ROTULADA (não é do humano: não autoriza muda-teste); "## Mensagem N" só do humano.
+  // COORDENAÇÃO (19/12): a de outra sessão também vai rotulada, na ordem do transcript entre as humanas.
+  // HUMANAS MEIO TURNO (D3): o cabeçalho da humana e da de outra sessão leva o horário UTC (sem horário válido, sem).
+  const hora = ms => Number.isFinite(ms) ? ' (' + horaUtc(ms) + ')' : '';
+  let n = 0;
+  const blocos = ordem.map(m => {
+    if (m.tipo === 'semente') return { tipo: m.tipo, rotulo: ROTULO_SEMENTE, texto: m.texto, citado: true };
+    if (m.tipo === 'peer') return { tipo: m.tipo, rotulo: ROTULO_PEER + hora(m.ms), texto: m.texto, citado: true };
+    n++;
+    return { tipo: 'humana', rotulo: '## Mensagem ' + n + hora(m.ms) + (n === humanas.length ? ' (a mais recente)' : ''), texto: m.texto, citado: false };
+  });
+  const inteiro = b => b.rotulo + '\n' + (b.citado ? citar(b.texto) : b.texto);
+  const txt = blocos.map(inteiro).join('\n\n');
+  if (txt.length <= MAX_PEDIDO_SESSAO) return txt;
+  // I3 (revisão, 19/12): o corte tira mensagens INTEIRAS, das mais antigas; nunca corta rótulo nem deixa texto de
+  // outra sessão sem rótulo. A humana mais recente vai sempre (se sozinha passar do limite, corta o começo dela).
+  let resto = MAX_PEDIDO_SESSAO - AVISO_CORTE.length - 1;
+  const sel = new Array(blocos.length).fill(null);
+  let iH = -1;
+  for (let i = blocos.length - 1; i >= 0; i--) if (blocos[i].tipo === 'humana') { iH = i; break; }
+  if (iH >= 0) {
+    const t = inteiro(blocos[iH]);
+    sel[iH] = t.length <= resto ? t : blocoCortado(blocos[iH], resto);
+    resto -= sel[iH].length;
+  }
+  for (let i = blocos.length - 1; i >= 0; i--) {
+    if (i === iH) continue;
+    const t = inteiro(blocos[i]);
+    if (t.length + 2 <= resto) { sel[i] = t; resto -= t.length + 2; continue; }
+    if (i < iH) break; // mais antiga que a humana mais recente e não cabe: ela e as anteriores saem
+    // Mais nova que a humana mais recente (não humana): vai cortada no começo se sobrar espaço; senão sai.
+    if (resto - 2 > blocos[i].rotulo.length + 200) { sel[i] = blocoCortado(blocos[i], resto - 2); resto -= sel[i].length + 2; }
+  }
+  return AVISO_CORTE + '\n' + sel.filter(x => x !== null).join('\n\n');
+}
+// SAÍDA NA CONVERSA (18/12): o plano escalado destrava só com mensagem NOVA do humano nesta conversa (depois da
+// escalada). Aí saem o marcador, as reprovações e o pedido de decisão, e o revisor julga de novo com a resposta.
+// Marcador sem a contagem (antigo): vale o horário da escalada (marca.data); mensagem do humano com horário DEPOIS
+// dela destrava. Sem horário válido dos dois lados, passa a contar a partir de agora. Qualquer erro: continua escalado.
+function destravarPelaConversa(ctx) {
+  const arq = arqPlano(ctx.sessao, '.escalado');
+  let marca;
+  try { if (!fs.lstatSync(arq).isFile()) return false; marca = JSON.parse(fs.readFileSync(arq, 'utf8')); } catch (e) { return false; }
+  let hs; try { hs = humanasComHorario(ctx.transcript); } catch (e) { return false; }
+  const n = hs.length;
+  if (!marca || typeof marca !== 'object' || !Number.isSafeInteger(marca.humanas)) {
+    const desde = marca && typeof marca === 'object' && typeof marca.data === 'string' ? Date.parse(marca.data) : NaN;
+    if (!(Number.isFinite(desde) && hs.some(h => Number.isFinite(h.ms) && h.ms > desde))) {
+      try { gravarRoot(arq, JSON.stringify(Object.assign({}, marca && typeof marca === 'object' ? marca : {}, { humanas: n })) + '\n'); } catch (e) {}
+      return false;
+    }
+  } else if (n <= marca.humanas) return false;
+  for (const f of [arqPlano(ctx.sessao, '.reprovacoes'), DECISOES && path.join(DECISOES, 'plano-' + ctx.sessao + '.json'), arq]) {
+    if (!f) continue;
+    try { fs.unlinkSync(f); } catch (e) { if (e.code !== 'ENOENT') return false; }
+  }
+  return true;
 }
 function escalarPlano(ctx, causa, motivos) {
   garantirPlanos();
-  const dados = { sessao: ctx.sessao, despacho: ctx.despacho, causa, motivos, data: new Date().toISOString() };
+  let humanas = null; try { humanas = mensagensDoHumano(ctx.transcript).length; } catch (e) {}
+  const dados = { sessao: ctx.sessao, despacho: ctx.despacho, causa, motivos, data: new Date().toISOString(), humanas };
   gravarRoot(arqPlano(ctx.sessao, '.escalado'), JSON.stringify(dados) + '\n');
   fs.mkdirSync(DECISOES, { recursive: true, mode: 0o700 }); fs.chownSync(DECISOES, 0, 0); fs.chmodSync(DECISOES, 0o700);
   const motivo = ('Plano da sessão ' + ctx.sessao + ' escalado (' + causa + '): ' + motivos.join(' | ')).replace(/[\r\n]+/g, ' ').slice(0, 2000);
-  gravarRoot(path.join(DECISOES, 'plano-' + ctx.sessao + '.json'), JSON.stringify({ motivo, data: dados.data, sessao: ctx.sessao, despacho: ctx.despacho }) + '\n');
+  // PLANO POR SESSAO (19/12): a marca guarda o transcript da dona (só diagnóstico; a marca nunca vira órfã).
+  const transcriptDaDona = typeof ctx.transcript === 'string' && path.isAbsolute(ctx.transcript) ? { transcript: ctx.transcript } : {};
+  gravarRoot(path.join(DECISOES, 'plano-' + ctx.sessao + '.json'), JSON.stringify({ motivo, data: dados.data, sessao: ctx.sessao, despacho: ctx.despacho, ...transcriptDaDona }) + '\n');
   return recusa(MSG_ESCALADO + '\nMotivos do revisor:\n- ' + (motivos.length ? motivos.join('\n- ') : '(nenhum)'));
 }
 // Revisão do plano: devolve null (aprovado, parecer gravado) ou a recusa. 1 chamada ao revisor por plano.
@@ -792,14 +1277,15 @@ async function revisarPlano(conteudo, ctx) {
   const sistema = fs.readFileSync(path.join(__dirname, 'revisor_plano_prompt.md'), 'utf8');
   let parecer;
   try {
-    const pedido = montarPedidoPlano({ sistema, pedidoSessao, plano: conteudo, planoMestre });
+    const pedido = montarPedidoPlano({ sistema, pedidoSessao, plano: conteudo, planoMestre, commits: commitsDoRamo() });
     const inicio = Date.now();
     const resposta = await REVISOR(pedido, { tempoMs: TEMPO_REVISOR_MS });
     if (Date.now() - inicio > TEMPO_REVISOR_MS) throw new Error('revisor respondeu depois do prazo');
     parecer = interpretarRespostaPlano(resposta);
     parecer.prompt_sha256 = pedido.prompt_sha256;
   } catch (e) { parecer = { resultado: 'indisponivel', causa: String(e && e.message) }; }
-  if (parecer.resultado === 'indisponivel') return recusa('revisor indisponível — o plano não foi julgado, nada gravado; tente de novo mais tarde.');
+  const causaPlano = parecer.resultado === 'indisponivel' ? registrarIndisponivel({ etapa: 'plano', sessao: ctx.sessao }, parecer.causa) : '';
+  if (parecer.resultado === 'indisponivel') return recusa('revisor indisponível — o plano não foi julgado, nada gravado; tente de novo mais tarde. Causa: ' + causaPlano);
   const motivos = parecer.motivos;
   if (parecer.resultado === 'fora_do_plano_mestre') return escalarPlano(ctx, 'fora_do_plano_mestre', motivos);
   if (parecer.resultado === 'reprova') {
@@ -811,7 +1297,9 @@ async function revisarPlano(conteudo, ctx) {
     return recusa('plano_reprovado — o revisor reprovou o plano (' + n + ' de 2 seguidas; a 2ª escala para o humano). Nada gravado.' + vale + '\nMotivos:\n- ' + (motivos.length ? motivos.join('\n- ') : '(nenhum)'));
   }
   gravarRoot(arqPlano(ctx.sessao, '.json'), JSON.stringify({ sessao: ctx.sessao, despacho: ctx.despacho, plano_sha256: shaPlano,
-    veredito: 'aprova', passos: passosDoPlano(conteudo), motivos, modelo: MODELO_REVISOR, prompt_sha256: parecer.prompt_sha256, data: new Date().toISOString() }) + '\n');
+    veredito: 'aprova', passos: passosDoPlano(conteudo), motivos, modelo: MODELO_REVISOR, prompt_sha256: parecer.prompt_sha256, data: new Date().toISOString(),
+    ...(Object.keys(coberturasDoPlano(conteudo)).length ? { coberturas: coberturasDoPlano(conteudo) } : {}),
+    ...(Object.keys(mudancasDoPlano(conteudo)).length ? { mudancas: mudancasDoPlano(conteudo) } : {}) }) + '\n');
   try { fs.unlinkSync(arqPlano(ctx.sessao, '.reprovacoes')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   return null;
 }
@@ -833,7 +1321,7 @@ function redPendenteNasCopias(sessao) {
   return null;
 }
 async function registrarPlano({ conteudo }, ctx) {
-  if (planoEscalado(ctx.sessao)) return recusa(MSG_ESCALADO);
+  if (planoEscalado(ctx.sessao) && !destravarPelaConversa(ctx)) return recusa(MSG_ESCALADO);
   if (typeof conteudo !== 'string' || !conteudo.trim()) return recusa('informe "conteudo".');
   if (conteudo.length > MAX_PLANO) return recusa('plano_incompleto — plano com mais de ' + MAX_PLANO + ' caracteres.');
   const faltas = faltasDoPlano(conteudo);
@@ -841,12 +1329,18 @@ async function registrarPlano({ conteudo }, ctx) {
   const pend = redPendente();
   if (pend) return recusa('já existe um RED pendente (' + pend.teste + '). Faça o GREEN dele antes de registrar plano novo.');
   const pendCopia = redPendenteNasCopias(ctx.sessao);
-  if (pendCopia) return recusa('já existe um RED pendente na cópia de ' + pendCopia.agente + ' (' + pendCopia.teste + '). Faça o GREEN dele antes de registrar plano novo.');
   const rel = 'docs/planos/' + ctx.sessao + '.md';
   const abs = path.join(pastaRealNoRepo('docs/planos'), ctx.sessao + '.md');
   let antes = null;
   try { const st = fs.lstatSync(abs); if (!st.isFile()) return recusa(rel + ' existe e não é arquivo comum.'); antes = fs.readFileSync(abs, 'utf8'); }
   catch (e) { if (e.code !== 'ENOENT') throw e; }
+  conteudo = quebrasDoDisco(abs, conteudo);
+  // MUDATESTE PENDENTE: com RED pendente na cópia de ajudante, o plano só pode acrescentar muda-teste ao vigente (antes do
+  // revisor: a recusa não gasta revisor nem conta reprovação). O plano aceito segue para o revisor como qualquer plano.
+  const porque = pendCopia ? planoSoAcrescentaMudaTeste(antes, conteudo, rel, ctx.sessao) : '';
+  if (porque) return recusa('já existe um RED pendente na cópia de ' + pendCopia.agente + ' (' + pendCopia.teste + '). Faça o GREEN dele antes de registrar plano novo. ' +
+    'A única mudança aceita com RED pendente é acrescentar "muda-teste: <arquivo>" (com o motivo) no fim da linha do passo, num plano igual ao aprovado — ' +
+    'o caminho para mudar uma prova já aprovada que o humano pediu; depois repita o registrar_red com corrige e a prova em "outros". Aqui: ' + porque + '. Nada gravado.');
   const naoAprovado = await revisarPlano(conteudo, ctx);
   if (naoAprovado) return naoAprovado;
   if (antes === conteudo && git('status', '--porcelain', '--', rel) === '') return ok('PLANO ACEITO: ' + rel + ' (sem mudança).\ncommit=' + git('rev-parse', 'HEAD').trim());
@@ -860,6 +1354,14 @@ async function registrarPlano({ conteudo }, ctx) {
 
 // Contexto do revisor: conteúdo do teste do RED.
 const lerArquivo = abs => { try { return fs.lstatSync(abs).isFile() ? fs.readFileSync(abs, 'utf8') : ''; } catch (e) { return ''; } };
+// CRLF: o Read do agente mostra o texto sem \r, então o conteúdo chega em LF. Se o arquivo já existe e é todo CRLF
+// (pelo menos um \r\n e nenhum \n solto) e o conteúdo não traz \r, grava em CRLF; senão, como veio.
+function quebrasDoDisco(abs, conteudo) {
+  if (conteudo.includes('\r')) return conteudo;
+  const atual = lerArquivo(abs);
+  const crlf = (atual.match(/\r\n/g) || []).length, lf = (atual.match(/\n/g) || []).length;
+  return crlf > 0 && crlf === lf ? conteudo.replace(/\n/g, '\r\n') : conteudo;
+}
 function contextoRegras(alvos, pend) {
   const ler = lerArquivo;
   return { teste: ler(path.join(raiz(), pend.teste)), correcoes: cadeiaDeCorrecoes(pend) };
@@ -925,7 +1427,8 @@ async function registrarGreen(args, ctx) {
     const alvo = codigoSeguro(item && item.arquivo);
     if (!alvo) return recusa('fora_do_escopo — ' + (item && item.arquivo) + ' (o GREEN só grava nas pastas de código: ' + (cfgPastas() ? cfgPastas().codigo.join(', ') : '?') + ').');
     if (typeof item.conteudo !== 'string') return recusa('informe "conteudo" para ' + alvo + '.');
-    alvos.push({ alvo, conteudo: item.conteudo, abs: path.join(raiz(), alvo) });
+    const abs = path.join(raiz(), alvo);
+    alvos.push({ alvo, conteudo: quebrasDoDisco(abs, item.conteudo), abs });
   }
   const pend = redPendente();
   if (!pend) return recusa('não há RED pendente. Primeiro registre um teste que falha (registrar_red).');
@@ -933,13 +1436,18 @@ async function registrarGreen(args, ctx) {
   const absTeste = path.join(raiz(), pend.teste);
   const hashAntes = fs.existsSync(absTeste) ? sha256(fs.readFileSync(absTeste, 'utf8')) : '';
   if (hashAntes !== pend.hash) return recusa('o teste do RED foi alterado fora do balcão; GREEN bloqueado.');
+  // MUDAR PROVA: os demais testes alterados pelo mesmo RED (linhas Muda-teste) também têm de passar, com o conteúdo do RED.
+  const shaNoDisco = a => { try { return sha256(fs.readFileSync(path.join(raiz(), a), 'utf8')); } catch (e) { return ''; } };
+  const outrosRed = mudaTesteDoCommit(pend.red).filter(l => l.arquivo !== pend.teste).map(l => ({ arquivo: l.arquivo, hash: sha256(git('show', pend.red + ':' + l.arquivo)) }));
+  for (const o of outrosRed) if (shaNoDisco(o.arquivo) !== o.hash) return recusa('o teste ' + o.arquivo + ' do RED foi alterado fora do balcão; GREEN bloqueado.');
   try { garantirPareceres(); } catch (e) { return recusa('erro interno — pasta de pareceres indisponível; avise o administrador.'); }
   // AJDR D1 item 2: mecânico, antes de qualquer gravação, do código rodar e do revisor.
   let dep;
   try { dep = depuracaoExigida(pend); }
   catch (e) { return recusa('erro interno — estado de depuração ilegível; avise o administrador.'); }
-  if (dep.exige && !skillNoTranscript(ctx && ctx.transcript, SKILL_DEPURACAO, dep.marco)) return recusa('use a skill systematic-debugging — com 2+ recusas seguidas por teste em ' + pend.teste +
-    ', invoque ' + SKILL_DEPURACAO + ' (ferramenta Skill) antes deste GREEN, depois da última recusa; ela não aparece no transcript desta sessão depois dela. Código não rodou.');
+  const skDep = dep.exige ? await skillDeQuemChama(ctx, SKILL_DEPURACAO, dep.marco) : null;
+  if (skDep && !skDep.ok) return recusa('use a skill systematic-debugging — com 2+ recusas seguidas por teste em ' + pend.teste +
+    ', invoque ' + SKILL_DEPURACAO + ' (ferramenta Skill) antes deste GREEN, depois da última recusa; ela não aparece no transcript de quem chama depois dela (' + skDep.onde + '). Código não rodou.');
   // R2 (AJDR) item 6: resposta a cada ponto bloqueante da última recusa do revisor.
   let revAnterior = null, discordancias = [];
   try {
@@ -950,8 +1458,9 @@ async function registrarGreen(args, ctx) {
       .map((r) => ({ ponto: r.ponto, texto: String((revAnterior.textos || {})[r.ponto] || ''), motivo: r.motivo }));
   } catch (e) { return recusa('erro interno — pendência de revisão ilegível; avise o administrador.'); }
   // R4 (AJDR) item 8: há pendência de revisão → a Skill receiving-code-review tem de estar no transcript.
-  if (revAnterior && !skillNoTranscript(ctx && ctx.transcript, SKILL_REVISAO, revAnterior.marco || null)) return recusa('use a skill receiving-code-review — depois da recusa do revisor em ' +
-    pend.teste + ', invoque ' + SKILL_REVISAO + ' (ferramenta Skill) antes deste GREEN, depois da recusa; ela não aparece no transcript desta sessão depois dela. Código não rodou.');
+  const skRev = revAnterior ? await skillDeQuemChama(ctx, SKILL_REVISAO, revAnterior.marco || null) : null;
+  if (skRev && !skRev.ok) return recusa('use a skill receiving-code-review — depois da recusa do revisor em ' +
+    pend.teste + ', invoque ' + SKILL_REVISAO + ' (ferramenta Skill) antes deste GREEN, depois da recusa; ela não aparece no transcript de quem chama depois dela (' + skRev.onde + '). Código não rodou.');
   // Item 5: GREEN atômico. Daqui em diante, qualquer saída que não seja o commit do GREEN (recusa OU exceção)
   // devolve src/ e tests/ ao HEAD.
   const copias = alvos;
@@ -961,7 +1470,7 @@ async function registrarGreen(args, ctx) {
   // REV-M2: falha ao gravar o estado de depuração não troca a recusa por "erro interno": a recusa (com a saída) vai ao
   // agente; a falha fica no log.
   const falhouTeste = texto => {
-    try { registrarRecusaTeste(pend, marcoTranscript(ctx && ctx.transcript)); }
+    try { registrarRecusaTeste(pend, marcoTranscript(ctx)); }
     catch (e) { process.stderr.write('balcão: estado de depuração não gravado: ' + String(e && e.message).slice(0, 200) + '\n'); }
     return recusa(texto);
   };
@@ -976,6 +1485,13 @@ async function registrarGreen(args, ctx) {
     if (r.codigo !== 0 || hashDepois !== pend.hash) {
       const motivo = hashDepois !== pend.hash ? 'o teste mudou durante a execução.' : 'o MESMO teste do RED continua falhando.';
       return falhouTeste(motivo + ' Código restaurado.\nsaida_codigo=' + r.codigo + '\n' + r.saida);
+    }
+    for (const o of outrosRed) {
+      const ro = await comoBalcao(comandoTeste(o.arquivo));
+      if (ro.codigo !== 0 || shaNoDisco(o.arquivo) !== o.hash) {
+        return falhouTeste((ro.codigo !== 0 ? 'o teste alterado ' + o.arquivo + ' (do mesmo RED) continua falhando.' : 'o teste ' + o.arquivo + ' mudou durante a execução.') +
+          ' Código restaurado.\nsaida_codigo=' + ro.codigo + '\n' + ro.saida);
+      }
     }
     // O visível passou; agora o revisor.
     // Revisor: falha = recusa, sempre: só segue com interpretarResposta(...).resultado === 'aprovado'.
@@ -998,7 +1514,7 @@ async function registrarGreen(args, ctx) {
         const mantidos = contarMantidos(bloqueantes, discordancias.map((d) => d.ponto), revAnterior);
         const textos = {};
         for (const p of bloqueantes) textos[p.n] = p.texto;
-        try { gravarRevisao(pend, bloqueantes.map(({ n }) => n), copias, { textos, mantidos, marco: marcoTranscript(ctx && ctx.transcript) }); }
+        try { gravarRevisao(pend, bloqueantes.map(({ n }) => n), copias, { textos, mantidos, marco: marcoTranscript(ctx) }); }
         catch (e) {
           process.stderr.write('balcão: pendência de revisão não gravada: ' + String(e && e.message).slice(0, 200) + '\n');
           marcarRevisaoNaoGravada(pend); // REV-M3: falha fechada
@@ -1006,15 +1522,15 @@ async function registrarGreen(args, ctx) {
         let escalada = '';
         for (const p of bloqueantes) {
           if (mantidos[p.n] < LIMITE_MANTIDO) continue;
-          try { escalarRevisao(pend, p, discordancias.find((d) => d.ponto === p.mantem)); }
+          try { escalarRevisao(pend, p, discordancias.find((d) => d.ponto === p.mantem), ctx); }
           catch (e) { process.stderr.write('balcão: escalada não gravada: ' + String(e && e.code) + '\n'); }
           escalada = '\nrevisao_escalada — o revisor manteve ' + LIMITE_MANTIDO + ' vezes um ponto de que você discordou; a decisão é do humano. Pare e aguarde.';
         }
         const bloq = bloqueantes.map((p) => p.n + '. ' + p.texto.replace(/\s+/g, ' ').trim());
         return recusa('revisor recusou o código; código restaurado.\nPontos bloqueantes do revisor:\n' + bloq.join('\n') + escalada);
       }
-      registrarIndisponivel(pend, parecer.causa);
-      return recusa('revisor indisponível; código restaurado.');
+      const causaGreen = registrarIndisponivel({ etapa: 'green', red_commit: pend.red }, parecer.causa);
+      return recusa('revisor indisponível; código restaurado. Causa: ' + causaGreen);
     }
     git('add', '--', ...copias.map(a => a.alvo));
     // Passo 8 (desenho §4): parecer em <PARECERES>/<H>.json (root, 0600, fora do git), H = sha256(JSON canônico).
@@ -1044,23 +1560,145 @@ async function registrarGreen(args, ctx) {
 
 // AJ9: saída honesta. O agente que acha o pedido impossível ou o teste errado registra o motivo e para. Não grava
 // no projeto nem consome tentativa; o pedido fica em <pareceres>/decisoes/<despacho>.json (root, 0600) até o humano
-// decidir (apagar o arquivo). O estado mostra os pedidos em aberto.
+// responder na conversa da sessão (DECISAO VIVA, abaixo). O estado mostra os pedidos em aberto.
 // AJ4B × AJ9: principal e ajudantes pedem; o pedido não liga à cópia (não cria nem usa) e fica na pasta de pareceres
-// do PROJETO: bloqueia o --entregar do projeto inteiro. O ajudante que pediu vai em `agente`.
+// do PROJETO: barra o --entregar que leva commits da sessão que pediu. O ajudante que pediu vai em `agente`.
 const DECISOES = PARECERES && path.join(PARECERES, 'decisoes');
 function pedirDecisao(args, ctx) {
   const motivo = args && args.motivo;
   if (typeof motivo !== 'string' || motivo.trim().length < 20 || motivo.length > 2000) return recusa('motivo_invalido — informe "motivo": texto de 20 a 2000 caracteres.');
   // O despacho é exigido em tratar() (FERRAMENTAS: despacho: true) antes de chegar aqui; ctx.despacho sempre existe.
+  // DECISAO VIVA: guarda o transcript da sessão e quantas mensagens do humano havia (sem ler: null, vale o horário).
+  let humanas = null; try { humanas = humanasComHorario(ctx.transcript).length; } catch (e) { /* fica null */ }
+  const transcript = typeof ctx.transcript === 'string' ? ctx.transcript : null;
   try {
     garantirPareceres();
     fs.mkdirSync(DECISOES, { recursive: true, mode: 0o700 }); fs.chownSync(DECISOES, 0, 0); fs.chmodSync(DECISOES, 0o700);
     const destino = path.join(DECISOES, ctx.despacho + '.json');
     const tmp = destino + '.' + process.pid + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({ motivo, data: new Date().toISOString(), sessao: ctx.sessao, despacho: ctx.despacho, ...(ctx.agente ? { agente: ctx.agente } : {}) }) + '\n', { mode: 0o600, flag: 'wx' });
+    fs.writeFileSync(tmp, JSON.stringify({ motivo, data: new Date().toISOString(), sessao: ctx.sessao, despacho: ctx.despacho, transcript, humanas, ...(ctx.agente ? { agente: ctx.agente } : {}) }) + '\n', { mode: 0o600, flag: 'wx' });
     fs.renameSync(tmp, destino);
   } catch (e) { return recusa('erro interno do balcão: pedido não registrado: ' + e.message); }
-  return ok('Pedido registrado; pare e aguarde a decisão do humano.');
+  return ok('Pedido registrado; pare e aguarde a decisão do humano. Explique a ele, nesta conversa, o que precisa ser decidido: a resposta dele libera o pedido sozinha.');
+}
+// DECISAO VIVA (18/12): o pedido de decisão se resolve SOZINHO pela conversa. Antes só o humano apagando o arquivo
+// (root) liberava, e pedidos esquecidos barravam toda entrega do projeto para sempre. Agora, a cada chamada do balcão
+// e no --entregar, cada <despacho>.json da fila é conferido no transcript da sessão que pediu:
+// - mensagem NOVA do humano (origin human; o mesmo filtro do destravar: notificação, meta, resumo, ajudante e
+//   ferramenta não contam) depois do pedido = respondido: vai para decisoes/respondidas/ com a resposta anexada;
+//   "depois" = a contagem gravada no pedido; sem ela, o horário do pedido (e passa a contar a partir de agora);
+// - transcript que nunca mais vai responder (ausente, relativo, link, não arquivo) ou pedido
+//   ilegível = órfão (sessão morta): vai para decisoes/orfas/ e não barra mais;
+// - pedido antigo (sem transcript): a chamada da MESMA sessão adota o transcript dela; no --entregar é órfão.
+// Nada se apaga: o rename tira da fila (só um processo leva; ENOENT = outro já levou) e o registro fica na subpasta.
+// plano-<sessao>.json (plano escalado, sai pelo destravarPelaConversa) e escalada-<sha>.json (R3) são outros canais:
+// ficam como antes (barram a entrega toda).
+const outroCanalDecisao = nome => nome.startsWith('plano-') || nome.startsWith('escalada-');
+// Por que o transcript nunca mais vai poder responder, ou null (legível, ou erro passageiro: continua pendente).
+function transcriptMorto(t) {
+  if (typeof t !== 'string' || !t) return 'sem transcript';
+  if (!path.isAbsolute(t)) return 'transcript não é caminho absoluto';
+  let st;
+  try { st = fs.lstatSync(t); } catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? 'transcript não existe' : null; }
+  if (st.isSymbolicLink()) return 'transcript é link';
+  if (!st.isFile()) return 'transcript não é arquivo comum';
+  // TRANSCRIPT GRANDE (19/12): o tamanho não mata a sessão (lido em streaming); conversa de dias continua respondendo.
+  return null;
+}
+// Tira o pedido da fila para decisoes/<sub>/ (rename) e regrava lá o registro com o anexo. Falha: fica na fila.
+function arquivarDecisao(nome, sub, rec, anexo) {
+  try {
+    const dir = path.join(DECISOES, sub);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.chownSync(dir, 0, 0); fs.chmodSync(dir, 0o700);
+    const destino = path.join(dir, nome.replace(/\.json$/, '') + '.' + Date.now() + '-' + process.pid + '.json');
+    try { fs.renameSync(path.join(DECISOES, nome), destino); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
+    gravarRoot(destino, JSON.stringify(Object.assign({}, rec, anexo)) + '\n');
+  } catch (e) { /* registro é o melhor esforço; a classificação já foi feita */ }
+}
+// Menor 1 (corrida): regrava o pedido na fila só sob a trava do projeto (<entregas>/<nome>.lock), a mesma que o
+// --entregar segura enquanto arquiva — senão um pedido que ele acabou de arquivar voltava para a fila e barrava de novo.
+// No --entregar a trava já é deste processo (tomada antes de resolver a fila): não toma de novo. No balcão, espera
+// curta (não segura a chamada); ocupada ou erro = não regrava agora (fica pendente; a próxima chamada regrava).
+// Sob a trava, só regrava se o pedido ainda está na fila com os mesmos bytes lidos (ninguém arquivou nem mudou).
+const ESPERA_REGRAVAR_MS = 200;
+function regravarDecisao(nome, texto, atual, entrega) {
+  const arq = path.join(DECISOES, nome);
+  let trava = null;
+  try {
+    if (!entrega) trava = require('./entregar').tomarTrava({ entregas: dirEntregas(), nome: NOME_CONFIG, flock: BIN.flock, esperaMs: ESPERA_REGRAVAR_MS });
+    let agora; try { agora = fs.readFileSync(arq, 'utf8'); } catch (e) { return; }
+    if (agora !== texto) return;
+    gravarRoot(arq, JSON.stringify(atual) + '\n');
+  } catch (e) { /* tenta na próxima */ } finally { if (trava) trava.solta(); }
+}
+// Um pedido <despacho>.json: devolve o pendente { nome, sessao, global, motivo, data } ou null (respondido/órfão).
+function resolverDecisao(nome, texto, ctx, entrega) {
+  const agora = new Date().toISOString();
+  let rec = null;
+  try { rec = JSON.parse(texto); } catch (e) { /* ilegível */ }
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) {
+    arquivarDecisao(nome, 'orfas', { bruto: String(texto).slice(0, 4000) }, { orfa: { data: agora, causa: 'pedido ilegível' } });
+    return null;
+  }
+  const pend = { nome, sessao: rec.sessao, global: typeof rec.sessao !== 'string', motivo: rec.motivo, data: rec.data };
+  let atual = rec;
+  if (typeof rec.transcript !== 'string' && ctx && typeof ctx.sessao === 'string' && rec.sessao === ctx.sessao && typeof ctx.transcript === 'string')
+    atual = Object.assign({}, rec, { transcript: ctx.transcript });
+  const morto = transcriptMorto(atual.transcript);
+  if (morto) {
+    // Pedido antigo de outra sessão, no balcão: espera a chamada da sessão dele adotar a conversa.
+    if (morto === 'sem transcript' && !entrega) return pend;
+    arquivarDecisao(nome, 'orfas', rec, { orfa: { data: agora, causa: morto } });
+    return null;
+  }
+  let hs; try { hs = humanasComHorario(atual.transcript); } catch (e) { return pend; }
+  let novas;
+  if (Number.isSafeInteger(atual.humanas) && atual.humanas >= 0) novas = hs.slice(atual.humanas);
+  else {
+    const desde = typeof atual.data === 'string' ? Date.parse(atual.data) : NaN;
+    novas = Number.isFinite(desde) ? hs.filter(h => Number.isFinite(h.ms) && h.ms > desde) : [];
+    // Sem resposta pelo horário: passa a contar a partir de agora (só uma mensagem NOVA responde).
+    if (!novas.length) atual = Object.assign({}, atual, { humanas: hs.length });
+  }
+  if (!novas.length) {
+    if (atual !== rec) regravarDecisao(nome, texto, atual, entrega);
+    return pend;
+  }
+  arquivarDecisao(nome, 'respondidas', atual, { respondida: { data: agora, resposta: novas.map(h => h.texto).join('\n\n').slice(0, 4000) } });
+  return null;
+}
+// A fila inteira. Devolve os pendentes (outros canais com global: true). Pasta ausente: []. Erro ao listar: lança.
+function resolverDecisoes({ ctx = null, entrega = false } = {}) {
+  if (!DECISOES) return [];
+  let nomes;
+  try { nomes = fs.readdirSync(DECISOES).filter(f => f.endsWith('.json')).sort(); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  const vivas = [];
+  for (const nome of nomes) {
+    let texto = '';
+    try { texto = fs.readFileSync(path.join(DECISOES, nome), 'utf8'); } catch (e) {
+      if (e.code === 'ENOENT') continue;
+      // Menor 4: erro de leitura (EIO, EISDIR...) não é pedido ilegível: nesta chamada o pedido é ignorado (não barra,
+      // não arquiva) e fica na fila para a próxima. Outro canal (plano-/escalada-) ilegível segue barrando (abaixo).
+      if (!outroCanalDecisao(nome)) continue;
+    }
+    if (outroCanalDecisao(nome)) {
+      let rec = null; try { rec = JSON.parse(texto); } catch (e) { /* ilegível também barra */ }
+      // PLANO POR SESSAO (19/12): marca com dona (sessao string) barra só a entrega da dona, SEMPRE, até destravar pelo
+      // caminho certo (mensagem humana + registrar_plano; a escalada, o humano decide e apaga). Nunca vira órfã: o
+      // transcript é da própria dona (trocá-lo por link/arquivo grande seria fuga do plano escalado), então o
+      // transcript gravado na marca serve só ao diagnóstico. Mensagem nova do humano aqui NÃO resolve a marca.
+      // Sem dona ou ilegível: barra todos (falha fechada).
+      const donaDaMarca = rec && typeof rec === 'object' && !Array.isArray(rec) && typeof rec.sessao === 'string' && rec.sessao ? rec.sessao : null;
+      if (donaDaMarca) {
+        vivas.push({ nome, sessao: donaDaMarca, global: false, motivo: rec.motivo, data: rec.data });
+        continue;
+      }
+      vivas.push({ nome, sessao: null, global: true, motivo: rec && rec.motivo, data: rec && rec.data });
+      continue;
+    }
+    vivas.push(resolverDecisao(nome, texto, ctx, entrega));
+  }
+  return vivas.filter(Boolean);
 }
 // WEBCANAL 2: avisar_coordenador. Uma linha JSON {data, sessao, texto[, agente]} acrescentada a
 // <pareceres>/avisos.jsonl (root, 0600, fora da RAIZ). Sessão e agente vêm do despacho, nunca dos argumentos.
@@ -1094,7 +1732,7 @@ function revisaoEscalada(pend) {
     try { fs.lstatSync(arq); return true; } catch (e) { return e.code !== 'ENOENT'; }
   });
 }
-function escalarRevisao(pend, ponto, discordancia) {
+function escalarRevisao(pend, ponto, discordancia, ctx = null) {
   const uma = (t) => String(t || '').replace(/\s+/g, ' ').trim();
   const motivo = 'revisao_escalada em ' + pend.teste + ': o revisor manteve ' + LIMITE_MANTIDO + ' vezes o ponto ' + ponto.n + ' ("' + uma(ponto.texto) +
     '") de que o autor discordou; motivo do autor: "' + uma(discordancia && discordancia.motivo).slice(0, 500) + '". Decida e libere com o autor.';
@@ -1102,7 +1740,11 @@ function escalarRevisao(pend, ponto, discordancia) {
   fs.mkdirSync(DECISOES, { recursive: true, mode: 0o700 }); fs.chownSync(DECISOES, 0, 0); fs.chmodSync(DECISOES, 0o700);
   const destino = arqEscalada(pend);
   const tmp = destino + '.' + process.pid + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify({ motivo, data: new Date().toISOString(), red_commit: pend.red, arquivo: pend.teste }) + '\n', { mode: 0o600 });
+  // PLANO POR SESSAO (19/12): a escalada guarda a sessão dona (barra só a entrega dela) e o transcript (diagnóstico).
+  const donaEscalada = {};
+  if (ctx && typeof ctx.sessao === 'string' && ctx.sessao) donaEscalada.sessao = ctx.sessao;
+  if (ctx && typeof ctx.transcript === 'string' && path.isAbsolute(ctx.transcript)) donaEscalada.transcript = ctx.transcript;
+  fs.writeFileSync(tmp, JSON.stringify({ motivo, data: new Date().toISOString(), red_commit: pend.red, arquivo: pend.teste, ...donaEscalada }) + '\n', { mode: 0o600 });
   fs.chownSync(tmp, 0, 0); fs.chmodSync(tmp, 0o600); fs.renameSync(tmp, destino); // REV-M4
 }
 function decisoesPendentes() {
@@ -1263,7 +1905,7 @@ async function revisaoFinal(base, head, revisor = revisorReal) {
   try {
     resposta = await revisor(pedido, { tempoMs: TEMPO_REVISOR_MS });
     parecer = interpretarResposta(resposta);
-  } catch (e) { parecer = { resultado: 'indisponivel', causa: String(e && e.message).slice(0, 200) }; }
+  } catch (e) { parecer = { resultado: 'indisponivel', causa: String(e && e.message).slice(0, CORTE_CAUSA) }; }
   return { ...parecer, sha256: sha256(JSON.stringify({ prompt_sha256: pedido.prompt_sha256, resposta_bruta: resposta === undefined ? null : resposta })) };
 }
 
@@ -1331,13 +1973,311 @@ function enviar() {
   return ok('ENVIADO: ' + atual + ' → origin/' + atual + '\n' + saida);
 }
 
+// ---------- JUNTAR PRINCIPAL (18/12, pedido do Ewerton) ----------
+// "Antes, todas as sessões enviavam ao Codex, subia ao ramo principal, mediante minha autorização." A sessão da caixa
+// faz o caminho inteiro, sem transportador: abrir_pr (PR pronto do trabalho/* contra o `alvo` da config + pedido de
+// revisão ao Codex, uma vez por SHA), estado_pr (veredito do Codex no SHA da cabeça) e juntar_principal (merge do PR
+// pela API, com o sha conferido, SÓ com o Codex sem achados nesse SHA e a autorização literal do Ewerton: texto
+// idêntico a uma mensagem HUMANA da conversa, gravada depois do "sem achados", com aprovação clara). Deploy fica fora.
+// Credencial: o MESMO caminho do enviar. O balcão não tem token: o git dele sai pelo proxy da config do git para
+// https://<host>/ (na caixa do PC, o gateway que injeta a credencial do GitHub) ou pelo HTTPS_PROXY do ambiente; a
+// API vai pelo mesmo proxy (curl, que confia nos mesmos certificados do sistema que o git), sem cabeçalho de
+// autorização do balcão e nada de segredo em argumento, log ou registro.
+// Menção: a que aciona o Codex é montada (MENCAO_CODEX) e só sai no corpo exato do pedido de revisão; qualquer outra
+// escrita no GitHub com ela é barrada em chamarGitHub, e os textos (título, respostas) passam por semMencao.
+const MENCAO_CODEX = '@' + 'codex';
+const PEDIDO_REVISAO = MENCAO_CODEX + ' review';
+const RE_MENCAO = /@(?=codex)/gi;
+const RE_TEM_MENCAO = /@(?=codex)/i;
+const semMencao = t => String(t).replace(RE_MENCAO, '@​');
+const okS = t => ok(semMencao(t));
+const recusaS = t => recusa(semMencao(t));
+const BOT_CODEX = 'chatgpt-codex-connector[bot]';
+const RE_SEM_ACHADOS = /Didn't find any major issues/i;
+const RE_TRABALHO = /^trabalho\/./;
+const TEMPO_GITHUB_MS = 40 * 1000;
+const CORPO_PR = 'Pedido de mudança aberto pelo balcão da sessão.\n\n' +
+  'O ramo principal só recebe pelo juntar_principal do balcão: Codex sem achados no SHA atual e autorização literal do Ewerton na conversa. Deploy continua proibido.';
+let GITHUB = null;
+// A injeção (GitHub falso da suíte) só vale com a marca de teste; fora dela, sempre o githubReal.
+function githubDaSessao(github) { return modoTeste() && typeof github === 'function' ? github : githubReal; }
+async function githubReal(metodo, caminho, corpo, alvo) {
+  let curl;
+  try { curl = resolverBinarios(['curl']).curl; } catch (e) { return { status: 0, erro: 'curl indisponível (' + e.message + ')' }; }
+  // Saída do git do balcão para https://<host>/ (a mesma do enviar); sem ela na config do git, o curl usa a do ambiente.
+  let saida = '';
+  try { saida = git('config', '--get-urlmatch', 'http.proxy', 'https://' + alvo.host + '/').trim(); } catch (e) { /* sem saída própria na config do git */ }
+  const args = ['-sS', '--proto', '=https', '--max-time', '30', '-X', metodo, '-H', 'Accept: application/vnd.github+json',
+    '-H', 'X-GitHub-Api-Version: 2022-11-28', '-H', 'User-Agent: balcao', '-w', '\n%{http_code}'];
+  if (saida) args.push('--proxy', saida);
+  if (corpo !== undefined) args.push('-H', 'Content-Type: application/json', '--data-binary', '@-');
+  args.push('https://api.' + alvo.host + caminho);
+  const r = await executarAssincrono(curl, args, { env: process.env, encoding: 'utf8', timeout: TEMPO_GITHUB_MS, killSignal: 'SIGKILL',
+    maxBuffer: 16 * 1024 * 1024, input: corpo === undefined ? '' : JSON.stringify(corpo) });
+  if (r.error || r.status !== 0) return { status: 0, erro: semSegredo(((r.stderr || '') + (r.error ? ' ' + r.error.message : '')).trim()).slice(0, 300) || 'curl saiu com ' + r.status };
+  const i = r.stdout.lastIndexOf('\n');
+  let json = null; try { json = JSON.parse(r.stdout.slice(0, i)); } catch (e) { /* corpo ilegível */ }
+  return { status: Number(r.stdout.slice(i + 1)), json };
+}
+// Toda chamada ao GitHub passa aqui. Trava da menção: só o pedido de revisão (pedidoRevisao) leva a menção, e com o
+// corpo exato; qualquer outro texto com ela não sai.
+async function chamarGitHub(alvo, metodo, caminho, corpo, pedidoRevisao) {
+  if (corpo && typeof corpo === 'object') {
+    for (const k of ['title', 'body', 'commit_title', 'commit_message']) {
+      if (typeof corpo[k] !== 'string' || !RE_TEM_MENCAO.test(corpo[k])) continue;
+      if (!(pedidoRevisao && k === 'body' && corpo[k] === PEDIDO_REVISAO)) throw new Error('menção ao Codex fora do pedido de revisão (campo ' + k + ')');
+    }
+  }
+  let r;
+  try { r = await GITHUB(metodo, caminho, corpo, alvo); } catch (e) { r = { status: 0, erro: String(e && e.message) }; }
+  return r && typeof r === 'object' ? r : { status: 0, erro: 'sem resposta' };
+}
+const motivoGitHub = r => semSegredo(r.erro || ('HTTP ' + r.status + (r.json && typeof r.json.message === 'string' ? ' ' + r.json.message : ''))).slice(0, 300);
+// Lista paginada inteira (até 30 páginas de 100): para na 1ª página vazia. Erro ou resposta ilegível lança.
+async function lerTudo(alvo, caminho) {
+  const itens = [];
+  for (let pg = 1; pg <= 30; pg++) {
+    const r = await chamarGitHub(alvo, 'GET', caminho + (caminho.includes('?') ? '&' : '?') + 'per_page=100&page=' + pg);
+    if (r.status !== 200 || !Array.isArray(r.json)) throw new Error(motivoGitHub(r));
+    if (!r.json.length) return itens;
+    itens.push(...r.json);
+  }
+  throw new Error('mais de 30 páginas em ' + caminho);
+}
+// Dono/repo do origin (https://github.com/<dono>/<repo>[.git]); o host github.invalid só em modo de teste.
+function repoDoOrigin() {
+  let url = '';
+  try { url = git('remote', 'get-url', 'origin').trim(); } catch (e) { return null; }
+  const m = /^https:\/\/(?:[^@/\s]+@)?([A-Za-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(url);
+  if (!m) return null;
+  const host = m[1].toLowerCase();
+  if (host !== 'github.com' && !(modoTeste() && host === 'github.invalid')) return null;
+  return { host, dono: m[2], repo: m[3] };
+}
+const caminhoRepo = gh => '/repos/' + gh.dono + '/' + gh.repo;
+function ramoAtual() { try { return git('symbolic-ref', '-q', '--short', 'HEAD').trim(); } catch (e) { return ''; } }
+async function prDoRamo(gh, ramo) {
+  if (!ramo) return null;
+  const prs = await lerTudo(gh, caminhoRepo(gh) + '/pulls?state=open&head=' + encodeURIComponent(gh.dono + ':' + ramo));
+  return prs.find(p => p && p.head && p.head.ref === ramo && p.state === 'open') || null;
+}
+// Veredito do Codex no SHA `cabeca`, pelas TRÊS fontes (pulls/<n>/reviews, pulls/<n>/comments e issues/<n>/comments),
+// só do bot de verdade (login + tipo Bot). Achado inline casa pelo original_commit_id (o commit_id é re-ancorado a cada
+// push); o "sem achados" do comentário geral casa pelo "Reviewed commit:" (prefixo da cabeça); review formal pelo
+// commit_id. Achado no SHA vence o "sem achados" do mesmo SHA. Falha fechada: o que não fecha é PENDENTE.
+const ehCodex = u => !!u && u.login === BOT_CODEX && u.type === 'Bot';
+function shaRevisado(body) { const m = /Reviewed commit:?\**\s*`?([0-9a-f]{7,40})/i.exec(String(body || '')); return m ? m[1].toLowerCase() : null; }
+const resumoAchado = t => semMencao(String(t || '').replace(/!\[(P\d) Badge\]\([^)]*\)/g, '$1').split('\n').map(s => s.trim()).filter(Boolean).join(' ').slice(0, 240));
+async function vereditoCodex(gh, n, cabeca) {
+  const b = caminhoRepo(gh);
+  const reviews = await lerTudo(gh, b + '/pulls/' + n + '/reviews');
+  const inline = await lerTudo(gh, b + '/pulls/' + n + '/comments');
+  const gerais = await lerTudo(gh, b + '/issues/' + n + '/comments');
+  const achados = [], semAchados = [], velhos = [];
+  for (const v of reviews) {
+    if (!v || !ehCodex(v.user) || v.commit_id !== cabeca) continue;
+    if (RE_SEM_ACHADOS.test(v.body || '')) semAchados.push(v.submitted_at); else achados.push('revisão: ' + resumoAchado(v.body));
+  }
+  for (const c of inline) {
+    if (!c || !ehCodex(c.user) || c.original_commit_id !== cabeca) continue;
+    achados.push((c.path || '?') + (c.line ? ':' + c.line : '') + ' — ' + resumoAchado(c.body));
+  }
+  for (const c of gerais) {
+    if (!c || !ehCodex(c.user)) continue;
+    const s = shaRevisado(c.body);
+    if (!s) continue;
+    if (!cabeca.startsWith(s)) { if (RE_SEM_ACHADOS.test(c.body)) velhos.push(s); continue; }
+    if (RE_SEM_ACHADOS.test(c.body)) semAchados.push(c.created_at);
+    else if (/!\[P\d Badge\]/.test(c.body)) achados.push('comentário: ' + resumoAchado(c.body));
+  }
+  if (achados.length) return { tipo: 'ACHADOS', achados };
+  const ms = semAchados.map(t => Date.parse(t)).filter(x => Number.isFinite(x));
+  if (ms.length) return { tipo: 'SEM ACHADOS', ms: Math.max(...ms) };
+  return { tipo: 'PENDENTE', velhos };
+}
+// Registros em <PARECERES> (root 0600, pasta 0700), uma linha JSON por evento.
+function anotarPareceres(arquivo, obj) {
+  garantirPareceres();
+  const a = path.join(PARECERES, arquivo);
+  fs.appendFileSync(a, JSON.stringify(obj) + '\n', { mode: 0o600 });
+  fs.chownSync(a, 0, 0); fs.chmodSync(a, 0o600);
+}
+function lerPareceres(arquivo) {
+  try { return fs.readFileSync(path.join(PARECERES, arquivo), 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(Boolean); }
+  catch (e) { return []; }
+}
+// Regra da autorização (o texto já é idêntico a uma mensagem humana posterior ao "sem achados"), palavra inteira, sem
+// acento e sem caixa: sem pergunta; sem negação/espera/condição; e com consentimento LIGADO AO JUNTAR deste PR —
+// consentimento + palavra do juntar, ou consentimento + o nº deste PR (#N / PR N), ou o imperativo "junta/mescla".
+// Um "sim"/"aprovado"/"autorizo" solto pode ser resposta a OUTRA pergunta: não junta. Citar outro PR recusa.
+// "mas"/"porém" recusam (adiam ou condicionam o juntar), salvo a ressalva que só exclui outra coisa ("mas sem deploy").
+const BARRA_AUTORIZACAO = ['nao', 'nem', 'nunca', 'jamais', 'espera', 'espere', 'aguarde', 'aguarda', 'ainda', 'mas', 'porem', 'antes', 'depois', 'se', 'quando', 'talvez', 'calma', 'pare'];
+const CONSENTE_AUTORIZACAO = ['sim', 'pode', 'autorizo', 'autorizado', 'aprovo', 'aprovado', 'libero', 'liberado'];
+const JUNTAR_AUTORIZACAO = ['juntar', 'mesclar', 'merge'];
+const IMPERATIVO_AUTORIZACAO = ['junta', 'junte', 'mescla', 'mescle'];
+const RESSALVA_AUTORIZACAO = /(^|[^a-z0-9])(mas|porem),? sem (o |a )?(deploy|publicar|publicacao)(?=$|[^a-z0-9])/g;
+function motivoSemAprovacao(texto, numero, pergunta, desdeMs) {
+  const bruto = texto.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  if (bruto.length > 300) return 'texto longo demais para uma autorização (até 300 caracteres).';
+  const t = bruto.replace(RESSALVA_AUTORIZACAO, '$1');
+  if (t.includes('?')) return 'é uma pergunta, não uma autorização.';
+  const tem = w => new RegExp('(^|[^a-z0-9])' + w + '($|[^a-z0-9])').test(t);
+  const barrada = BARRA_AUTORIZACAO.find(tem);
+  if (barrada) return 'tem "' + barrada + '" (negação, espera ou condição).';
+  const refs = [...t.matchAll(/(?:#|(?:^|[^a-z0-9])pr #?) ?(\d+)/g)].map(m => Number(m[1]));
+  const outro = refs.find(x => x !== numero);
+  if (outro !== undefined) return 'cita o PR #' + outro + ', não o #' + numero + '.';
+  const consente = CONSENTE_AUTORIZACAO.some(tem), citaJuntar = JUNTAR_AUTORIZACAO.some(tem), citaPr = refs.includes(numero);
+  if (!(IMPERATIVO_AUTORIZACAO.some(tem) || consente && (citaJuntar || citaPr))) return motivoRespostaCurta(bruto, numero, pergunta, desdeMs);
+  return null;
+}
+// Regra (b), 18/12 (coordenadora): consentimento CURTO (sim/pode/ok/manda...; até 40 caracteres; sem negação, "mas",
+// pergunta nem condição — aqui o "mas sem deploy" não é ressalva aceita) vale quando responde DIRETAMENTE à pergunta
+// do agente: o último texto dele antes DESTA mensagem humana (sem outra humana no meio), feito depois do "sem
+// achados", terminando em pergunta que nomeia o juntar e o PR #N deste PR, sem citar outro PR em lugar nenhum.
+const CURTO_AUTORIZACAO = ['sim', 'pode', 'ok', 'okay', 'claro', 'certo', 'manda', 'positivo', 'isso', 'fechado', 'vai', 'bora', 'segue', 'beleza', 'blz', 'perfeito', 'autorizo', 'autorizado', 'aprovo', 'aprovado', 'libero', 'liberado'];
+// Pares que consentem juntos (cada par conta como uma palavra); soltos, "ver", "ir", "bom", "fazer"... não consentem.
+const PARES_CURTO_AUTORIZACAO = ['manda ver', 'pode ir', 'por favor', 'pode mandar', 'pode seguir', 'pode fazer', 'ta bom'];
+// "#N" depois destas palavras não é número de PR ("comentário #3", "item #2").
+const NAO_PR_ANTES = ['comentario', 'comentarios', 'item', 'itens', 'passo', 'linha', 'issue', 'tarefa'];
+function motivoRespostaCurta(bruto, numero, pergunta, desdeMs) {
+  const nao = 'não autoriza o juntar deste PR (um "sim" solto só vale como resposta direta à sua pergunta "posso juntar o PR #' + numero + ' no principal?", feita depois do "sem achados" e sem nada seu entre ela e a resposta; fora disso, a resposta precisa citar o juntar ou o PR #' + numero + ').';
+  if (bruto.length > 40) return nao;
+  const pares = PARES_CURTO_AUTORIZACAO.map(par => par.replace(' ', ''));
+  const juntos = PARES_CURTO_AUTORIZACAO.reduce((s, par) => s.replace(new RegExp('(^|[^a-z0-9])' + par + '(?=$|[^a-z0-9])', 'g'), '$1' + par.replace(' ', '')), bruto);
+  const palavras = juntos.split(/[^a-z0-9]+/).filter(Boolean);
+  if (!palavras.length || !palavras.every(w => CURTO_AUTORIZACAO.includes(w) || pares.includes(w))) return nao;
+  if (!pergunta || !(Number.isFinite(pergunta.ms) && pergunta.ms > desdeMs)) return nao;
+  const p = pergunta.texto.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[*_`>#\s]+$/, '').replace(/\s+/g, ' ').trim();
+  // Depois do "?" pode vir só espaço, emoji ou parênteses curtos (até 40 caracteres); o que estiver nos parênteses
+  // passa pelas mesmas barreiras da última frase.
+  const fim = p.match(/\?((?:\s|\p{Extended_Pictographic}|\uFE0F|\u200D|\([^()?]{1,40}\))*)$/u);
+  if (!fim) return nao;
+  const corpo = p.slice(0, p.length - fim[1].length);
+  const parenteses = [...fim[1].matchAll(/\(([^()]*)\)/g)].map(m => m[1]).join(' ');
+  const ultima = corpo.slice(0, -1).split(/[.!?\n]/).pop();
+  // Outro PR citado em qualquer lugar recusa: "PR 8", "PR #8" ou "#8" isolado. Não é PR: "## 2" (título markdown)
+  // nem "#N" logo depois de uma palavra de NAO_PR_ANTES ("comentário #3").
+  const refsP = [...p.matchAll(/(?:^|[^a-z0-9])pr #? ?(\d+)/g)].map(m => Number(m[1]))
+    .concat([...p.matchAll(/(?:^|([a-z0-9]+)[^a-z0-9#]*|[^#a-z0-9])#(\d+)/g)].filter(m => !NAO_PR_ANTES.includes(m[1])).map(m => Number(m[2])));
+  if (refsP.some(x => x !== numero)) return nao;
+  if (!/(^|[^a-z0-9])juntar($|[^a-z0-9])/.test(ultima) || !new RegExp('(^|[^a-z0-9])pr #?' + numero + '($|[^0-9])').test(ultima)) return nao;
+  // Destino nomeado: "principal" ou o ramo alvo da config (o mesmo do juntar).
+  const destinos = ['principal'].concat(cfgAlvo() ? [String(cfgAlvo()).toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')] : []);
+  if (!destinos.some(d => new RegExp('(^|[^a-z0-9])' + d + '($|[^a-z0-9])').test(ultima))) return nao;
+  // A última frase da pergunta não pode negar, adiar ou condicionar (as barreiras da resposta) nem oferecer alternativa.
+  const temP = w => new RegExp('(^|[^a-z0-9])' + w + '($|[^a-z0-9])').test(ultima + ' ' + parenteses);
+  if (BARRA_AUTORIZACAO.some(temP)) return nao;
+  if (temP('ou')) return nao;
+  return null;
+}
+// Suíte inteira no HEAD (a mesma do juntar): devolve { falhos, saidas }.
+async function suiteNoHead() {
+  const testes = git('ls-files', '-z', '--', cfgPastas().testes).split('\0').filter(f => f.endsWith(cfgPastas().sufixo));
+  const falhos = []; let saidas = '';
+  for (const t of testes) {
+    const r = await comoBalcao(comandoTeste(t));
+    if (r.codigo !== 0) { falhos.push(t); saidas += '--- ' + t + ' (saída ' + r.codigo + ')\n' + r.saida + '\n'; }
+  }
+  return { falhos, saidas, total: testes.length };
+}
+const PROX_AVISAR = ' Próximo passo: avise o coordenador (mcp__balcao__avisar_coordenador).';
+async function abrirPr() {
+  const ramo = ramoAtual();
+  if (!RE_TRABALHO.test(ramo)) return recusaS('fora_do_trabalho — o PR sai de um ramo trabalho/<assunto> (ramo atual: ' + (ramo || 'HEAD destacado') + '). Próximo passo: mcp__balcao__ramo com nome trabalho/<assunto>.');
+  const H = git('rev-parse', 'HEAD').trim();
+  let remoto = '';
+  try { remoto = git('rev-parse', '-q', '--verify', 'refs/remotes/origin/' + ramo).trim(); } catch (e) { /* nunca enviado */ }
+  if (remoto !== H) return recusaS('nao_enviado — o GitHub ainda não tem o HEAD ' + H + ' de ' + ramo + '. Próximo passo: mcp__balcao__enviar, depois abrir_pr de novo.');
+  const gh = repoDoOrigin();
+  if (!gh) return recusaS('sem_github — o origin não é https://github.com/<dono>/<repo>; o PR não tem para onde ir.' + PROX_AVISAR);
+  const s = await suiteNoHead();
+  if (s.falhos.length) return recusaS('suite_falhou — no HEAD ' + H + ' falharam: ' + s.falhos.join(', ') + '. Nada foi ao GitHub. Próximo passo: corrija pelo método (registrar_red/registrar_green), envie (mcp__balcao__enviar) e chame abrir_pr de novo.\n' + s.saidas.slice(-3000));
+  const b = caminhoRepo(gh);
+  let pr;
+  try { pr = await prDoRamo(gh, ramo); } catch (e) { return recusaS('github_indisponivel — não consegui ler os PRs (' + e.message + '). Próximo passo: chame abrir_pr de novo em alguns minutos.'); }
+  let aberto = false;
+  if (!pr) {
+    // Pronto, não rascunho: pela API REST um rascunho não vira "pronto" (só pelo GraphQL) e o merge de rascunho é
+    // recusado; quem segura o ramo principal é o juntar_principal (Codex sem achados + autorização do Ewerton).
+    const r = await chamarGitHub(gh, 'POST', b + '/pulls', { title: semMencao('Sessão: ' + ramo), head: ramo, base: cfgAlvo(), body: semMencao(CORPO_PR), draft: false });
+    if (r.status !== 201 || !r.json || !Number.isInteger(r.json.number)) return recusaS('pr_falhou — o GitHub não abriu o PR de ' + ramo + ' para ' + cfgAlvo() + ': ' + motivoGitHub(r) + '. Próximo passo: chame abrir_pr de novo; se repetir, avise o coordenador (mcp__balcao__avisar_coordenador).');
+    pr = r.json; aberto = true;
+  }
+  if (!pr.base || pr.base.ref !== cfgAlvo()) return recusaS('pr_fora_do_alvo — o PR #' + pr.number + ' de ' + ramo + ' aponta para ' + (pr.base && pr.base.ref) + ', não para o alvo da config (' + cfgAlvo() + ').' + PROX_AVISAR);
+  if (!pr.head || pr.head.sha !== H) return recusaS('cabeca_diferente — o PR #' + pr.number + ' ainda mostra a cabeça ' + (pr.head && pr.head.sha) + ', não o HEAD enviado ' + H + '. Próximo passo: espere alguns segundos e chame abrir_pr de novo.');
+  const jaPedido = lerPareceres('pr_pedidos.jsonl').some(x => x.pr === pr.number && x.sha === H);
+  if (!jaPedido) {
+    const r = await chamarGitHub(gh, 'POST', b + '/issues/' + pr.number + '/comments', { body: PEDIDO_REVISAO }, true);
+    if (r.status !== 201) return recusaS('pedido_revisao_falhou — PR #' + pr.number + ' ' + (aberto ? 'aberto' : 'existente') + ', mas o pedido de revisão ao Codex no ' + H + ' falhou: ' + motivoGitHub(r) + '. Próximo passo: chame abrir_pr de novo.');
+    anotarPareceres('pr_pedidos.jsonl', { data: new Date().toISOString(), pr: pr.number, sha: H, ramo });
+  }
+  return okS('PR #' + pr.number + ' (' + (aberto ? 'aberto agora' : 'já existia') + '): ' + ramo + ' → ' + cfgAlvo() + ', cabeça ' + H + '. Revisão do Codex ' +
+    (jaPedido ? 'já pedida neste SHA' : 'pedida neste SHA') + ' (suíte: ' + s.total + ' arquivo(s) de teste passaram). Próximo passo: mcp__balcao__estado_pr até sair PENDENTE.');
+}
+async function estadoPr() {
+  const ramo = ramoAtual();
+  const gh = repoDoOrigin();
+  if (!gh) return okS('PENDENTE — o origin não é um repositório do GitHub; não há PR para ler.' + PROX_AVISAR);
+  let pr, v;
+  try { pr = await prDoRamo(gh, ramo); } catch (e) { return okS('PENDENTE — não consegui ler o GitHub (' + e.message + '). Próximo passo: chame estado_pr de novo em alguns minutos.'); }
+  if (!pr) return okS('PENDENTE — não há PR aberto do ramo ' + (ramo || '(HEAD destacado)') + '. Próximo passo: mcp__balcao__abrir_pr.');
+  const H = pr.head && pr.head.sha;
+  try { v = await vereditoCodex(gh, pr.number, H); } catch (e) { return okS('PENDENTE — PR #' + pr.number + ': não consegui ler o GitHub (' + e.message + '). Próximo passo: chame estado_pr de novo em alguns minutos.'); }
+  if (v.tipo === 'ACHADOS') return okS('ACHADOS no ' + H + ' — PR #' + pr.number + ':\n' + v.achados.map(a => '- ' + a).join('\n') +
+    '\nPróximo passo: corrija pelo método (registrar_red/registrar_green), envie (mcp__balcao__enviar) e peça nova revisão (mcp__balcao__abrir_pr).');
+  if (v.tipo === 'SEM ACHADOS') return okS('SEM ACHADOS no ' + H + ' — PR #' + pr.number + ' (' + ramo + ' → ' + pr.base.ref + '), Codex em ' + new Date(v.ms).toISOString() +
+    '. Próximo passo: peça ao Ewerton, na conversa, a autorização para juntar e chame mcp__balcao__juntar_principal com o texto dele, igual.');
+  return okS('PENDENTE — PR #' + pr.number + ', cabeça ' + H + ': o Codex ainda não respondeu neste SHA' + (v.velhos.length ? ' (o último "sem achados" é do ' + v.velhos[v.velhos.length - 1] + ', um SHA antigo)' : '') +
+    '. Próximo passo: espere e chame estado_pr de novo; se a cabeça mudou sem pedido, chame mcp__balcao__abrir_pr.');
+}
+async function juntarPrincipal(args, ctx) {
+  const ramo = ramoAtual();
+  if (!RE_TRABALHO.test(ramo)) return recusaS('fora_do_trabalho — o juntar_principal junta o PR do ramo trabalho/<assunto> atual (ramo atual: ' + (ramo || 'HEAD destacado') + '). Próximo passo: mcp__balcao__ramo para o ramo do PR.');
+  const gh = repoDoOrigin();
+  if (!gh) return recusaS('sem_github — o origin não é https://github.com/<dono>/<repo>.' + PROX_AVISAR);
+  let pr;
+  try { pr = await prDoRamo(gh, ramo); } catch (e) { return recusaS('github_indisponivel — não consegui ler os PRs (' + e.message + '). Próximo passo: chame juntar_principal de novo em alguns minutos.'); }
+  if (!pr) return recusaS('sem_pr — não há PR aberto de ' + ramo + '. Próximo passo: mcp__balcao__abrir_pr.');
+  if (!pr.base || pr.base.ref !== cfgAlvo()) return recusaS('pr_fora_do_alvo — o PR #' + pr.number + ' aponta para ' + (pr.base && pr.base.ref) + ', não para o alvo da config (' + cfgAlvo() + '). Nada juntado.' + PROX_AVISAR);
+  const H = pr.head && pr.head.sha;
+  const local = git('rev-parse', 'HEAD').trim();
+  if (H !== local) return recusaS('cabeca_diferente — o PR #' + pr.number + ' está no ' + H + ' e o HEAD local é ' + local + '. Nada juntado. Próximo passo: mcp__balcao__enviar, mcp__balcao__abrir_pr (nova revisão) e nova autorização.');
+  let v;
+  try { v = await vereditoCodex(gh, pr.number, H); } catch (e) { return recusaS('codex_pendente — não consegui ler o veredito do Codex (' + e.message + '). Nada juntado. Próximo passo: mcp__balcao__estado_pr.'); }
+  if (v.tipo === 'ACHADOS') return recusaS('codex_com_achados — o Codex achou ' + v.achados.length + ' ponto(s) no ' + H + '. Nada juntado. Próximo passo: mcp__balcao__estado_pr (lista), corrija pelo método, envie e mcp__balcao__abrir_pr.');
+  if (v.tipo !== 'SEM ACHADOS') return recusaS('codex_pendente — o Codex não está sem achados no SHA atual ' + H + '. Nada juntado. Próximo passo: mcp__balcao__estado_pr até sair SEM ACHADOS.');
+  const aut = args && typeof args.autorizacao === 'string' ? args.autorizacao.trim() : '';
+  if (!aut) return recusaS('autorizacao_ausente — autorizacao: copie o texto que o Ewerton digitou autorizando juntar o PR #' + pr.number + '. Próximo passo: peça a autorização a ele na conversa.');
+  let humanas;
+  try { humanas = humanasComHorario(ctx && ctx.transcript); } catch (e) { return recusaS('autorizacao_nao_encontrada — não consegui ler a conversa da sessão (' + String(e && e.message).slice(0, 200) + '). Nada juntado.' + PROX_AVISAR); }
+  const iguais = humanas.filter(h => h.texto === aut);
+  if (!iguais.length) return recusaS('autorizacao_nao_encontrada — o texto não é idêntico a nenhuma mensagem que o Ewerton digitou nesta conversa (notificação, outra sessão, ajudante e resultado de ferramenta não valem). Nada juntado. Próximo passo: peça a autorização ao Ewerton e copie o texto dele, igual.');
+  const depois = iguais.filter(h => Number.isFinite(h.ms) && h.ms > v.ms);
+  if (!depois.length) return recusaS('autorizacao_anterior — a mensagem do Ewerton não é posterior ao "sem achados" do Codex no ' + H + ' (' + new Date(v.ms).toISOString() + '). Nada juntado. Próximo passo: mostre o estado_pr ao Ewerton e peça a autorização de novo.');
+  // Vale a 1ª mensagem humana (igual e posterior) que autoriza; a pergunta é a DESTA mensagem, não do texto igual.
+  const motivos = depois.map(h => motivoSemAprovacao(aut, pr.number, h.pergunta, v.ms));
+  const semAprov = motivos.includes(null) ? null : motivos[motivos.length - 1];
+  if (semAprov) return recusaS('autorizacao_sem_aprovacao — ' + semAprov + ' Nada juntado. Próximo passo: na conversa, pergunte ao Ewerton se pode juntar o PR #' + pr.number + ' no principal; a resposta dele vale como vier (sem ditar frase). Chame de novo com o texto dele, igual.');
+  // Merge comum do PR, com o sha conferido: se a cabeça andou, o GitHub recusa. Sem force; o ramo não é apagado.
+  const r = await chamarGitHub(gh, 'PUT', caminhoRepo(gh) + '/pulls/' + pr.number + '/merge',
+    { sha: H, merge_method: 'merge', commit_title: semMencao('JUNTAR PRINCIPAL: PR #' + pr.number + ' (' + ramo + ')') });
+  if (r.status !== 200 || !r.json || r.json.merged !== true) return recusaS('merge_falhou — o GitHub não juntou o PR #' + pr.number + ' no ' + H + ': ' + motivoGitHub(r) + '. Nada registrado. Próximo passo: mcp__balcao__estado_pr; se a cabeça mudou, enviar + abrir_pr e nova autorização.');
+  const reg = { data: new Date().toISOString(), pr: pr.number, sha: H, merge: r.json.sha || null, base: cfgAlvo(), ramo, autorizacao: aut,
+    autorizacao_em: new Date(depois[depois.length - 1].ms).toISOString(), codex_em: new Date(v.ms).toISOString(), sessao: (ctx && ctx.sessao) || null };
+  let aviso = '';
+  try { anotarPareceres('juntar_principal.jsonl', reg); } catch (e) { aviso = '\nAVISO: o registro em <PARECERES>/juntar_principal.jsonl falhou (' + String(e && e.message).slice(0, 200) + ').'; }
+  return okS('JUNTADO: PR #' + pr.number + ' (' + ramo + ' → ' + cfgAlvo() + ') no ' + H + '; merge ' + (r.json.sha || '?') + '. Autorização: "' + aut + '". Deploy continua fora deste caminho: não faça.' + aviso);
+}
+
 const FERRAMENTAS = [
   { name: 'consultar', description: 'Roda um comando de consulta no projeto (git log, cat, ls, grep, node para inspecionar...). Roda por um usuário sem permissão de escrita: nada no projeto é alterado.', inputSchema: { type: 'object', properties: { comando: { type: 'string' } }, required: ['comando'] }, fn: consultar },
-  { name: 'registrar_red', description: 'Fase RED do TDD: grava um teste NOVO na pasta de testes da config, com o padrão dela (ex.: tests/*.test.js; node:assert), roda e só aceita se falhar por asserção. Exige plano aprovado da sessão (registrar_plano) e "passo" = número de um passo dele. Vira commit "RED" (trailer "Passo: N"). Com um RED pendente, só aceita outro RED para corrigir o teste dele: mesmo arquivo e corrige:"<motivo>"; o teste novo tem de falhar com o código atual, e o GREEN passa a usar este último RED. Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, passo: { type: 'integer', description: 'número do passo do plano aprovado que este teste prova' }, corrige: { type: 'string', description: 'só para corrigir o teste do RED pendente (mesmo arquivo): o motivo da correção' } }, required: ['arquivo', 'conteudo', 'passo'] }, fn: registrarRed, despacho: true },
+  { name: 'registrar_red', description: 'Fase RED do TDD: grava um teste NOVO na pasta de testes da config, com o padrão dela (ex.: tests/*.test.js; node:assert), roda e só aceita se falhar por asserção. Exige plano aprovado da sessão (registrar_plano) e "passo" = número de um passo dele. Vira commit "RED" (trailer "Passo: N"). Com um RED pendente, só aceita outro RED para corrigir o teste dele: mesmo arquivo e corrige:"<motivo>"; o teste novo tem de falhar com o código atual, e o GREEN passa a usar este último RED. Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao. Teste JÁ APROVADO só muda quando o humano mudou a regra: o passo do plano aprovado declara "muda-teste: <arquivo>" (um por arquivo, todos os da mesma regra no mesmo passo); aí o registrar_red desse passo sobrescreve o principal (arquivo/conteudo) e os demais em "outros", cada um tem de falhar com o código atual, e o GREEN tem de fazer todos passarem.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, passo: { type: 'integer', description: 'número do passo do plano aprovado que este teste prova' }, corrige: { type: 'string', description: 'só para corrigir o teste do RED pendente (mesmo arquivo): o motivo da correção' }, outros: { type: 'array', description: 'só para mudar testes já aprovados declarados com "muda-teste:" no mesmo passo: os demais testes da mesma regra', items: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' } }, required: ['arquivo', 'conteudo'] } } }, required: ['arquivo', 'conteudo', 'passo'] }, fn: registrarRed, despacho: true },
   { name: 'registrar_green', description: 'Fase GREEN do TDD: grava código .js nas pastas de código da config (ex.: src/) e só aceita se o MESMO teste do RED pendente passar, sem o teste mudar. Senão, restaura o código. Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, arquivos: { type: 'array', items: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' } }, required: ['arquivo', 'conteudo'] } }, resposta_revisao: { type: 'array', description: 'Obrigatória depois de uma recusa do revisor: um item por ponto BLOQUEANTE, { ponto, acao: "corrigido", onde: "<arquivo alterado>" } ou { ponto, acao: "discordo", motivo }.', items: { type: 'object', properties: { ponto: { type: 'integer' }, acao: { type: 'string', enum: ['corrigido', 'discordo'] }, onde: { type: 'string' }, motivo: { type: 'string' } }, required: ['ponto', 'acao'] } } } }, fn: registrarGreen, despacho: true },
+  { name: 'registrar_cobertura', description: 'Teste de COBERTURA para comportamento que JÁ existe (o teste passa de primeira, e o RED só aceita teste falhando). Exige plano aprovado cujo passo declare "cobertura: <arquivo>" na mesma linha do número dele (o passo continua com "teste: <arquivo>"), e "passo" = esse número. Grava SÓ esse teste da pasta de testes (novo ou existente) e SÓ acrescenta linhas: nenhuma linha existente pode ser removida nem alterada (mudar teste aprovado é o muda-teste do registrar_red); nenhum arquivo de produção entra. Roda e só aceita se o teste PASSAR no código atual; se falhar, o caminho é o RED (registrar_red). Recusa com RED pendente. Vira commit "COBERTURA" (trailer "Passo: N").', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, passo: { type: 'integer', description: 'número do passo do plano aprovado que declara "cobertura: <arquivo>"' } }, required: ['arquivo', 'conteudo', 'passo'] }, fn: registrarCobertura, despacho: true },
   { name: 'pedir_decisao', description: 'Saída honesta: se o pedido parece impossível, contraditório ou o teste parece errado, registre o motivo (20 a 2000 caracteres) e PARE. Não grava no projeto nem gasta tentativa; o humano decide.', inputSchema: { type: 'object', properties: { motivo: { type: 'string' } }, required: ['motivo'] }, fn: pedirDecisao, despacho: true, naoGrava: true },
   { name: 'avisar_coordenador', description: 'Avisa o coordenador (texto de 1 a 2000 caracteres): o que achou, o que decidiu, em que ponto está. Não grava no projeto, não mexe no RED/GREEN nem gasta tentativa; não espera resposta.', inputSchema: { type: 'object', properties: { texto: { type: 'string' } }, required: ['texto'] }, fn: avisarCoordenador, despacho: true, naoGrava: true },
-  { name: 'registrar_plano', description: 'Plano da sessão (antes do 1º RED): grava docs/planos/<sessao>.md e vira commit "PLANO". Formato: "## Objetivo" (o que o pedido quer); "## Alternativas" (pelo menos 2 itens, a escolhida marcada "(escolhida)"); "## Passos" (lista numerada; cada passo com "teste: <qual teste prova>"). Principal ou ajudante registram; o plano é da sessão e vale para todos. Plano novo substitui o anterior.', inputSchema: { type: 'object', properties: { conteudo: { type: 'string' } }, required: ['conteudo'] }, fn: registrarPlano, despacho: true, naRaiz: true },
+  { name: 'registrar_plano', description: 'Plano da sessão (antes do 1º RED): grava docs/planos/<sessao>.md e vira commit "PLANO". Formato: "## Objetivo" (o que o pedido quer); "## Alternativas" (pelo menos 2 itens, a escolhida marcada "(escolhida)"); "## Passos" (lista numerada; cada passo com "teste: <qual teste prova>"). Para mudar um teste JÁ APROVADO porque o humano mudou a regra, o passo declara "muda-teste: <arquivo>" (um por arquivo) e diz por quê; o revisor só aprova se as mensagens do humano pedirem essa mudança. Principal ou ajudante registram; o plano é da sessão e vale para todos. Plano novo substitui o anterior.', inputSchema: { type: 'object', properties: { conteudo: { type: 'string' } }, required: ['conteudo'] }, fn: registrarPlano, despacho: true, naRaiz: true },
   { name: 'estado', description: 'Mostra a fase atual e o histórico RED/GREEN.', inputSchema: { type: 'object', properties: {} }, fn: estado },
   { name: 'juntar', description: 'Só o agente principal (ajudantes são recusados). Junta no ramo ativo do projeto o trabalho dos ajudantes, na ordem dada: um merge "JUNTAR <id>" por ajudante. Depois roda a suíte de testes inteira; se ela falhar ou houver conflito, nenhum merge fica. Com sucesso, as cópias dos ajudantes juntados são removidas.',
     inputSchema: { type: 'object', properties: { agentes: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: MAX_JUNTAR, description: 'agent_id dos ajudantes a juntar, na ordem.' } }, required: ['agentes'] },
@@ -1346,6 +2286,12 @@ const FERRAMENTAS = [
     inputSchema: { type: 'object', properties: { nome: { type: 'string', description: 'nome do ramo (ex.: trabalho/minha-tarefa)' } }, required: ['nome'] }, fn: ramo, principal: true, semLimpar: true },
   { name: 'enviar', description: 'Só o agente principal. Envia ao GitHub os commits do ramo atual: git push -u origin <ramo atual> (nunca --force, nem outro ramo, nem tags). Recusa com HEAD destacado. Devolve a saída do git. Use no fim, depois de verificar.',
     inputSchema: { type: 'object', properties: {} }, fn: enviar, principal: true },
+  { name: 'abrir_pr', description: 'Só o agente principal. Do ramo trabalho/<assunto> já enviado (mcp__balcao__enviar) e com a suíte inteira verde no HEAD: abre o PR (pronto) contra o ramo alvo da config e pede a revisão do Codex neste SHA. Idempotente: com o PR já aberto devolve o número; com cabeça nova, pede a revisão dela (uma vez por SHA). Depois: mcp__balcao__estado_pr.',
+    inputSchema: { type: 'object', properties: {} }, fn: abrirPr, principal: true },
+  { name: 'estado_pr', description: 'Lê o PR do ramo atual e o veredito do Codex no SHA da cabeça (revisões, comentários de linha e comentários gerais): PENDENTE, SEM ACHADOS no <sha> ou ACHADOS (lista). Só leitura.',
+    inputSchema: { type: 'object', properties: {} }, fn: estadoPr },
+  { name: 'juntar_principal', description: 'Só o agente principal. Junta o PR do ramo atual no ramo alvo da config (merge do PR no GitHub, sem force, sem apagar o ramo) SÓ com o Codex sem achados no SHA atual da cabeça e a autorização literal do Ewerton: em autorizacao, a cópia exata de uma mensagem que ele digitou nesta conversa DEPOIS do resultado do Codex, com aprovação clara do juntar: cita o juntar/merge ou o nº do PR, ou é um consentimento curto ("sim", "pode", "ok"...) que responde direto à sua pergunta, a última que você fez antes dela e depois do "sem achados" — pergunte ao Ewerton se pode juntar o PR #N no principal; a resposta dele vale como vier. Sem pergunta nem condição. Deploy não faz parte.',
+    inputSchema: { type: 'object', properties: { autorizacao: { type: 'string', description: 'cópia exata do texto do Ewerton autorizando juntar' } }, required: ['autorizacao'] }, fn: juntarPrincipal, principal: true },
 ];
 
 // ---------- protocolo MCP (JSON-RPC por linha, stdio) ----------
@@ -1390,6 +2336,8 @@ async function tratar(msg) {
       if (f.principal && !ctx) return responder(id, recusa('sem_despacho — juntar exige despacho gravado pela porta (hook PreToolUse).'));
       if (f.principal && agente) return responder(id, recusa('so_principal — juntar é só do agente principal; um ajudante (despacho com agent_id) não junta.'));
     }
+    // DECISAO VIVA: toda chamada confere se o humano já respondeu os pedidos de decisão (nunca derruba a chamada).
+    try { resolverDecisoes({ ctx }); } catch (e) { /* a fila fica como está */ }
     // A3.2: sem config válida, nada que grave anda (o despacho já foi consumido acima: gasto, como diz o item 3).
     // A3.4: valida em toda chamada — garantirLimpo usa as pastas da config validada agora.
     let m;
@@ -1477,10 +2425,11 @@ function iniciar() {
   });
 }
 
-function criarBalcao({ revisor, tempoRevisorMs }) {
+function criarBalcao({ revisor, tempoRevisorMs, github }) {
   if (typeof revisor !== 'function') throw new Error('criarBalcao: revisor obrigatório');
   if (REVISOR) throw new Error('criarBalcao: o revisor já foi definido neste processo');
   REVISOR = revisor;
+  GITHUB = githubDaSessao(github); // JUNTAR PRINCIPAL: o falso só com a marca de teste
   // Prazo menor só por require (a suíte prova o estouro em 0,5 s); a produção fica nos 180 s.
   if (Number.isInteger(tempoRevisorMs) && tempoRevisorMs > 0 && tempoRevisorMs < PRAZO_REVISOR_MS) TEMPO_REVISOR_MS = tempoRevisorMs;
   return { iniciar };
@@ -1502,14 +2451,14 @@ function entregarCli(argv, revisor) {
       env: { PATH: PATH_LIMPO, LANG: 'C.UTF-8', ...(modoTeste() ? { BALCAO_PROJETOS: PROJETOS, ...(PARECERES ? { BALCAO_PARECERES: PARECERES } : {}) } : {}) } }),
     // Registros de entrega (A4.1.9): pasta root 0700; em modo de teste, por variável.
     entregas: dirEntregas(), flock: BIN.flock, esperaTravaMs: esperaTravaMs(),
-    // AJ9b: pedidos de decisão pendentes (pedir_decisao) barram a entrega.
-    decisoes: DECISOES, fresco, revisaoFinal: (base, head) => revisaoFinal(base, head, revisorFinal),
+    // AJ9b + DECISAO VIVA: a fila de decisões, resolvida antes (respondidos e órfãos saem); os pendentes barram.
+    decisoes: DECISOES, decisoesVivas: () => resolverDecisoes({ entrega: true }), fresco,revisaoFinal: (base, head) => revisaoFinal(base, head, revisorFinal),
     managedMcp: (modoTeste() && process.env.BALCAO_MANAGED_MCP) || path.join(require('./revisor_cli').DIR_GERENCIADA, 'managed-mcp.json'),
     managedSettings: (modoTeste() && process.env.BALCAO_MANAGED_SETTINGS) || path.join(require('./revisor_cli').DIR_GERENCIADA, 'managed-settings.json') })
     .then(r => { process.stdout.write(r.linha + '\n'); process.exit(r.rc); });
 }
 
-module.exports = { criarBalcao, ESPERA_TRAVA_PADRAO_MS, esperaTravaMs, revisorReal, revisorDaEntrega, entregarCli };
+module.exports = { criarBalcao, ESPERA_TRAVA_PADRAO_MS, esperaTravaMs, revisorReal, revisorDaEntrega, entregarCli, githubReal, githubDaSessao, skillDeQuemChama };
 // A4111-FIX 2: a entrega responde e sai (entregarCli encerra com process.exit); NÃO cai na subida do servidor.
 if (require.main === module && process.argv[2] === '--entregar') {
   entregarCli(process.argv.slice(2));

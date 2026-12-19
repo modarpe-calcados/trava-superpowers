@@ -10,6 +10,7 @@ export TRAVA_TESTE=1  # a raiz falsa (TRAVA_RAIZ_TESTE, sob /tmp/) só vale com 
 AQUI=$(cd "$(dirname "$0")" && pwd)
 INSTALAR_VERSAO=${INSTALAR_VERSAO:-$AQUI/../instalar_versao.sh}
 PASSOU=0; FALHOU=0
+TMPS=(); trap 'rm -rf "${TMPS[@]}"' EXIT   # cada cenario() registra o seu $T (TAG_TMPLIMPO)
 ok()    { PASSOU=$((PASSOU+1)); echo "ok    $1"; }
 falha() { FALHOU=$((FALHOU+1)); echo "FALHA $1: $2"; }
 
@@ -26,7 +27,7 @@ process.stdout.write(c.createHash("sha256").update(t).digest("hex"));' "$1"
 
 # monta um cenário novo: raiz falsa, plugin-fonte, claude e npm falsos, versao_fixada.json e canário
 cenario() {
-  T=$(mktemp -d)
+  T=$(mktemp -d); TMPS+=("$T")
   export TRAVA_RAIZ_TESTE=$T/raiz HOME_ALVO=/root
   mkdir -p "$TRAVA_RAIZ_TESTE/root" "$T/bin" "$T/npmroot"
   FONTE=$T/sp_fonte
@@ -295,6 +296,12 @@ FAKE_SEM_PLUGIN=1 HOME=$VAZIO PATH=$T/soclaude:/usr/bin:/bin "$CC" -p oi > "$T/o
 if [ "$RC" = 3 ] && grep -q "RECUSADO: Superpowers não instalado" "$T/out" && ! grep -q pxpipe "$FAKE_LOG"; then ok comprimido_sem_plugin
 else falha comprimido_sem_plugin "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
 
+# --- comprimido_certificado: o lançador gravado é o do ambiente Default — fixa o HOME e exporta o certificado da
+# rede (quem chama com ambiente enxuto, o revisor da trava, não o traz; sem ele o Pxpipe falha e o revisor fica indisponível)
+if grep -qxF ': "${HOME:=/root}"; export HOME' "$CC" \
+   && grep -qxF '[ -n "${NODE_EXTRA_CA_CERTS:-}" ] || { [ -r /root/.ccr/ca-bundle.crt ] && export NODE_EXTRA_CA_CERTS=/root/.ccr/ca-bundle.crt; }' "$CC"; then ok comprimido_certificado
+else falha comprimido_certificado "lançador sem a linha do HOME ou do NODE_EXTRA_CA_CERTS: $CC"; fi
+
 # --- canario_executavel: o canário padrão do kit (verificar_instalacao.sh) é executável como sai do git, senão
 # conferir_claude_versao o dá por "ausente" e toda versão nova do Claude bloqueia (achado no ensaio real, 13/12)
 CAN_PADRAO=$(dirname "$INSTALAR_VERSAO")/verificar_instalacao.sh
@@ -305,7 +312,7 @@ else falha canario_executavel "kit_nuvem/verificar_instalacao.sh sem bit de exec
 # exe real do Claude (aqui CLAUDE_EXE = uma cópia do bash, que faz o papel do binário), dev/ino/tamanho/ctime_ns/
 # sha256 dele e a árvore do Superpowers instalado. Prova de que bate: o porta_versao.mjs DO KIT, rodando com um
 # ancestral cujo /proc/<pid>/exe é esse exe, libera o SessionStart SEM aviso (a conferência do Claude só avisa, REA
-# 16/12) e o UserPromptSubmit (árvore do Superpowers).
+# 16/12). A árvore do Superpowers é conferida nos campos (não há mais gancho UserPromptSubmit, 18/12).
 export PORTA_VERSAO_MJS=$AQUI/../../tools/porta/porta_versao.mjs
 fluxo() { # o que o instalar_nuvem.sh faz no passo 8
   rodar bash -c '. "$1"; sp=$(instalar_superpowers_pxpipe) && cl=$(conferir_claude_versao) && printf "%s\n" "$sp" "$cl" && gravar_versao_json "$sp" "$cl"' x "$INSTALAR_VERSAO"
@@ -326,7 +333,6 @@ if [ "$RC" != 0 ] || [ ! -f "$(VJ)" ]; then falha versao_json_grava "rc=$RC sem 
 elif [ "$(stat -c '%u %a' "$(VJ)")" != "0 644" ]; then falha versao_json_grava "dono/modo $(stat -c '%u %a' "$(VJ)")"
 elif [ "$(campos)" != "2.1.337 (Claude Code)|$CLAUDE_EXE|$(real "$CLAUDE_EXE")|7.0.1|$SPD|$ARV" ]; then falha versao_json_grava "campos: $(campos)"
 elif [ "$(porta_libera SessionStart)" != "rc=0" ]; then falha versao_json_grava "porta_versao avisa/nega no SessionStart: $(porta_libera SessionStart)"
-elif ! porta_libera UserPromptSubmit | grep -qx 'rc=0'; then falha versao_json_grava "porta_versao nega UserPromptSubmit: $(porta_libera UserPromptSubmit)"
 else ok versao_json_grava; fi
 
 # --- versao_json_aprovacao_regrava: Claude novo (outro binário, outra versão) aprovado sozinho pelo canário ⇒ o
@@ -335,7 +341,6 @@ cp "$CLAUDE_EXE" "$T/bin/claude-velho"; printf 'x' >> "$CLAUDE_EXE"; export FAKE
 if [ "$RC" != 0 ]; then falha versao_json_aprovacao_regrava "rc=$RC $(tr '\n' ' ' < "$T/out")"
 elif ! grep -q "aprovada sozinha" "$T/out"; then falha versao_json_aprovacao_regrava "não passou pela aprovação sozinha"
 elif [ "$(campos | cut -d'|' -f1,3)" != "2.1.400 (Claude Code)|$(real "$CLAUDE_EXE" | cut -d'|' -f1)" ]; then falha versao_json_aprovacao_regrava "não regravou: $(campos)"
-elif ! porta_libera UserPromptSubmit | grep -qx 'rc=0'; then falha versao_json_aprovacao_regrava "porta_versao nega o novo: $(porta_libera UserPromptSubmit)"
 elif [ "$(porta_libera SessionStart)" != "rc=0" ]; then falha versao_json_aprovacao_regrava "porta_versao avisa do novo: $(porta_libera SessionStart)"
 elif ! CLAUDE_EXE=$T/bin/claude-velho porta_libera SessionStart | grep -q '^AVISO VERSAO: claude em execução não é o fixado 2.1.400'; then falha versao_json_aprovacao_regrava "porta_versao não avisa do velho"
 else ok versao_json_aprovacao_regrava; fi

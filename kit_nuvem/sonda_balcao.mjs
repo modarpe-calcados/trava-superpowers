@@ -93,7 +93,7 @@ function cliente (f) {
   const ferramenta = async (nome, args) => {
     const id = 'toolu_sonda' + crypto.randomBytes(8).toString('hex')
     const h = spawnSync(process.execPath, [f.balcao, '--despacho'], { env: f.env, encoding: 'utf8', timeout: PRAZO_MS,
-      input: JSON.stringify({ tool_use_id: id, session_id: 'sonda', transcript_path: path.join(f.T, 'transcript.jsonl'),
+      input: JSON.stringify({ tool_use_id: id, session_id: 'sonda', transcript_path: path.join(f.T, 'sonda.jsonl'),
         agent_id: 'sonda', hook_event_name: 'PreToolUse', tool_name: 'mcp__balcao__' + nome, tool_input: args }) })
     if (h.status !== 0) throw new Error('despacho de ' + nome + ' recusado: ' + String(h.stderr || h.error).trim().slice(0, 300))
     const t0 = process.hrtime.bigint()

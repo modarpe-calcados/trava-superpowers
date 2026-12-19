@@ -103,3 +103,77 @@ export function raizDoArgv(args) {
   if (args.length === 2 && args[0] === '--raiz-gerenciada' && path.isAbsolute(args[1])) return args[1]
   return null
 }
+
+// TRANSCRIPT GRANDE (19/12): leitura do transcript em blocos, sem teto de tamanho (sessão de dias passa de 64 MB;
+// acima de ~512 MB o readFileSync em texto nem cabe numa string). linhasDoArquivo(arq, op) abre já (erro de abertura
+// sobe na hora) e devolve um iterável das linhas, em ordem, até o tamanho visto na abertura (o que for gravado depois
+// fica para a próxima chamada). A linha que atravessa a borda de um bloco é juntada em bytes antes de virar texto
+// (caractere de vários bytes partido ao meio chega inteiro). O fim sem "\n" sai como está: quem chama faz o
+// JSON.parse, e a linha parcial (gravação em andamento) continua ignorada lá. op.desde: começa nesse byte (além do
+// fim, arquivo que encolheu: nada). op.quer(buffer): só as linhas que ele aceita viram texto (o buffer é emprestado:
+// não guardar). op.flags: somados ao O_RDONLY. op.exigeArquivo: o que não é arquivo comum dá erro ENAOARQUIVO.
+const BLOCO = 1024 * 1024
+export function linhasDoArquivo(arq, op = {}) {
+  const fd = fs.openSync(arq, fs.constants.O_RDONLY | (op.flags || 0))
+  let fim
+  try {
+    const st = fs.fstatSync(fd)
+    if (op.exigeArquivo && !st.isFile()) throw Object.assign(new Error('não é arquivo comum: ' + arq), { code: 'ENAOARQUIVO' })
+    fim = st.size
+  } catch (e) { fs.closeSync(fd); throw e }
+  const desde = Number.isSafeInteger(op.desde) && op.desde > 0 ? Math.min(op.desde, fim) : 0
+  return gerarLinhas(fd, desde, fim, op.quer || null)
+}
+function* gerarLinhas(fd, pos, fim, quer) {
+  const buf = Buffer.allocUnsafe(BLOCO)
+  let resto = []
+  try {
+    while (pos < fim) {
+      const n = fs.readSync(fd, buf, 0, Math.min(BLOCO, fim - pos), pos)
+      if (n <= 0) break
+      pos += n
+      const b = buf.subarray(0, n)
+      let ini = 0, f
+      while ((f = b.indexOf(10, ini)) !== -1) {
+        const linha = resto.length ? Buffer.concat([...resto, b.subarray(ini, f)]) : b.subarray(ini, f)
+        resto = []
+        ini = f + 1
+        if (!quer || quer(linha)) yield linha.toString('utf8')
+      }
+      if (ini < n) resto.push(Buffer.from(b.subarray(ini)))
+    }
+    if (resto.length) { const linha = Buffer.concat(resto); if (!quer || quer(linha)) yield linha.toString('utf8') }
+  } finally { fs.closeSync(fd) }
+}
+
+// Filtro em bytes para as portas: deixa passar só a linha que pode contar — a que tem um dos <trechos> (ex. '"Skill"',
+// o nome de uma ferramenta entre aspas, o tool_use_id do próprio chamado), a frase de base da Skill (basesDeSkill) ou
+// o tool_result de um tool_use já anotado (anota(o) guarda o id de todo tool_use das linhas que passaram; o
+// tool_result vem depois do tool_use no arquivo). O Claude Code grava o JSONL com JSON.stringify (nomes e ids sem
+// escape); id com "\" no meio passa (sobra, nunca falta). As linhas que passam são julgadas pela regra de sempre.
+const CHAVE_RESULTADO = Buffer.from('"tool_use_id":"')
+export function filtroDeLinhas(trechos) {
+  const pads = [...trechos, FRASE_BASE].filter(t => typeof t === 'string' && t).map(t => Buffer.from(t))
+  const ids = new Set()
+  return {
+    quer(l) {
+      for (const p of pads) if (l.indexOf(p) !== -1) return true
+      if (!ids.size) return false
+      let i = 0
+      while ((i = l.indexOf(CHAVE_RESULTADO, i)) !== -1) {
+        i += CHAVE_RESULTADO.length
+        const f = l.indexOf(34, i)
+        if (f === -1) return true
+        const id = l.toString('utf8', i, f)
+        if (id.includes('\\') || ids.has(id)) return true
+        i = f
+      }
+      return false
+    },
+    anota(o) {
+      const c = o && o.message && o.message.content
+      if (!Array.isArray(c)) return
+      for (const b of c) if (b && typeof b === 'object' && b.type === 'tool_use' && typeof b.id === 'string') ids.add(b.id)
+    },
+  }
+}

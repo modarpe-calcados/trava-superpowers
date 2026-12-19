@@ -18,9 +18,38 @@ for u in balcao; do
   id -u "$u" >/dev/null 2>&1 || { echo "FALHOU ambiente: usuário $u não existe — este teste é só na nuvem (Tarefa 9)"; exit 1; }
 done
 
-# A raiz fica em /tmp (1777), não no $TMPDIR: os testes rodam outros usuários (balcao, nobody) com runuser,
-# e um $TMPDIR dentro de diretórios 0700 os barraria na travessia, antes de qualquer permissão do projeto.
-nova_raiz() { R=$(mktemp -d /tmp/t3_raiz.XXXXXX) || exit 1; chmod 0755 "$R"; mkdir -p "$R/home/user"; }
+# TAG_TMPLIMPO: tudo o que a suíte cria nasce numa pasta só, $BASE, criada com o trap EXIT já armado; o trap leva
+# $BASE inteira (raízes, cópias do kit, stubs, o os.tmpdir() do node), seja qual for o ponto da saída.
+# Sinais: sem trap de TERM, o bash morto pelo TERM enquanto espera um filho NÃO roda o trap EXIT (medido: 4 de 4
+# sobras). Por isso TERM/INT/HUP têm trap próprio, que vira exit 143 (e esse exit roda o EXIT). O GNU timeout manda
+# o TERM duas vezes (ao filho e ao grupo) e quem insiste manda mais: depois do 1º, os seguintes viram ':' (não
+# 'trap ""', que com um TERM pendente faz o bash reclamar "bad value in trap_list"). O rm roda num subshell que
+# ignora TERM/INT/HUP (o rm herda o ignorar); se um TERM o pega antes disso, o laço tenta de novo até $BASE sumir.
+BASE=
+# A limpeza ignora TERM/INT/HUP no PRÓPRIO shell antes de criar o rm: o filho herda o "ignorado" desde o fork. (Com
+# o trap '' dentro de um subshell havia uma janela, entre o fork e o trap, em que o subshell ainda morria pelo TERM:
+# medido sob TERM martelado, 1000 de 1000 tentativas mortas.) Com um TERM pendente o bash avisa "bad value in
+# trap_list" no stderr: inofensivo.
+limpa_base() {
+  local n=0
+  trap '' TERM INT HUP
+  while [ -n "$BASE" ] && [ -e "$BASE" ] && [ $((n += 1)) -le 1000 ]; do rm -rf "$BASE"; done
+}
+trap limpa_base EXIT
+trap 'trap : TERM INT HUP; exit 143' TERM INT HUP
+# $BASE fica no $TMPDIR se ele resolve sob /tmp/ (regra da raiz falsa: raiz_teste.sh) e os outros usuários (balcao,
+# nobody, via runuser) o atravessam; senão direto em /tmp (1777). Nome com mktemp -u e depois mkdir: o trap já
+# conhece o $BASE quando a pasta nasce (com BASE=$(mktemp -d) um TERM entre criar e atribuir a deixaria para trás).
+pai=${TMPDIR:-/tmp}
+case "$(readlink -f "$pai" 2>/dev/null)" in
+  /tmp|/tmp/?*) runuser -u nobody -- test -x "$pai" 2>/dev/null || pai=/tmp ;;
+  *) pai=/tmp ;;
+esac
+BASE=$(mktemp -u "$pai/t3_suite.XXXXXX") && mkdir -m 0755 "$BASE" \
+  || { BASE=; echo "FALHOU ambiente: não criei a pasta da suíte em $pai"; exit 1; }
+# qualquer outro temporário (git, sort, node sem TMPDIR próprio) também nasce dentro de $BASE
+export TMPDIR="$BASE/tmp"; mkdir -m 1777 "$TMPDIR" || exit 1
+nova_raiz() { R=$(mktemp -d "$BASE/t3_raiz.XXXXXX") || exit 1; chmod 0755 "$R"; mkdir -p "$R/home/user"; }
 # repo_falso <dir> <url do remoto>: um clone falso em $R/home/user/<dir>, com um balcao.js "do agente"
 repo_falso() {
   local d="$R/home/user/$1"
@@ -33,8 +62,9 @@ repo_falso() {
 # viram stubs (só com raiz falsa o instalar aceita KN_TESTE_VERSAO/KN_TESTE_VERIFICAR): cada chamada vira uma
 # linha no $KN_LOG com o que a peça via naquele momento (trava.json e managed-mcp.json já existiam? SETUP_T0 veio? não deve).
 # KN_FALHA_VERSAO / KN_FALHA_VERIFICAR fazem a peça falhar.
-STUBS=$(mktemp -d "${TMPDIR:-/tmp}/t3_stubs.XXXXXX") || exit 1
-trap 'rm -rf "$STUBS"' EXIT
+STUBS=$(mktemp -d "$BASE/t3_stubs.XXXXXX") || exit 1
+# NODE_TMP: o os.tmpdir() do balcao.js, que deixa um balcao-git-* lá (0755: o balcao lê o gitconfig dele)
+NODE_TMP=$(mktemp -d "$BASE/t3_node.XXXXXX") || exit 1; chmod 0755 "$NODE_TMP"
 export KN_LOG="$STUBS/log"
 cat > "$STUBS/versao.sh" <<'EOF'
 _tem() { [ -e "$TRAVA_RAIZ_TESTE/etc/claude-code/$1" ] && echo sim || echo nao; }
@@ -63,6 +93,17 @@ instalar() { # instalar [args...] → $SAIDA e $RC (o $KN_LOG recomeça vazio a 
 }
 ok() { echo "OK $1"; }
 falhou() { echo "FALHOU $1: $2"; printf '%s\n' "$SAIDA" | sed 's/^/    | /' | tail -n 25; falhas=$((falhas+1)); }
+# lista fechada do kit (kit_nuvem/tools_execucao.txt): só ela vai para <clone>/tools (TAG_SEMTESTES)
+lista_kit() { grep -v -e '^#' -e '^[[:space:]]*$' "$KIT/kit_nuvem/tools_execucao.txt" | LC_ALL=C sort; }
+# difere_da_lista <tools do clone> [arquivos do projeto...]: imprime a diferença se o tools/ não tem exatamente a
+# lista do kit (cada um idêntico ao kit) mais os arquivos do projeto dados; nada impresso = confere
+difere_da_lista() {
+  local t="$1" f; shift
+  local esperado achado; esperado=$({ lista_kit; printf '%s\n' "$@"; } | grep -v '^$' | LC_ALL=C sort)
+  achado=$(cd "$t" 2>/dev/null && find . -type f -printf '%P\n' | LC_ALL=C sort)
+  [ "$esperado" = "$achado" ] || { diff <(echo "$esperado") <(echo "$achado") | grep '^[<>]' | head -3 | tr '\n' ' '; return; }
+  while IFS= read -r f; do cmp -s "$KIT/tools/$f" "$t/$f" || { echo "tools/$f difere do kit"; return; }; done < <(lista_kit)
+}
 # retrato da raiz falsa: caminho, modo, dono e sha256 de cada arquivo
 retrato() { (cd "$R" && find . -printf '%p %m %u %g\n' | sort && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
 
@@ -95,7 +136,7 @@ elif ! printf '%s\n' "$SAIDA" | grep -q "nome de projeto inválido"; then falhou
 elif [ -e "$R/opt" ] || [ -e "$R/etc" ] || [ -e "$R/srv" ]; then falhou nome_invalido "instalou algo apesar da recusa"
 else ok nome_invalido; fi
 # nome_divergente: o kit (cópia) tem config para "outro-projeto", mas o repo anexado é o fixture-balcao
-KCOP=$(mktemp -d /tmp/t3_kit.XXXXXX) || exit 1
+KCOP=$(mktemp -d "$BASE/t3_kit.XXXXXX") || exit 1
 cp -R "$KIT/kit_nuvem" "$KIT/tools" "$KCOP/" || exit 1
 printf '{"repo":"fulano/outro","esquema":1,"claude":"/root/.claude","alvo":"main","testes":{"pasta":"testes","padrao":"*.test.mjs"},"codigo":["src"],"teste":["node","--test"]}\n' \
   > "$KCOP/kit_nuvem/projetos/outro-projeto.json"
@@ -178,16 +219,17 @@ elif printf '%s\n' "$SAIDA" | grep -qiE 'instalar\.sh\||jaula|juiz|ocultos'; the
 else ok sem_ocultos_nem_jaula; fi
 
 # sem_juiz: sem o usuário juiz na máquina a instalação passa (só o balcao é exigido)
-IDF=$(mktemp -d /tmp/t3_id.XXXXXX) || exit 1
+IDF=$(mktemp -d "$BASE/t3_id.XXXXXX") || exit 1
 printf '#!/bin/sh\nfor a; do [ "$a" = juiz ] && exit 1; done\nexec /usr/bin/id "$@"\n' > "$IDF/id"; chmod 0755 "$IDF/id"
 PATH_ORIG=$PATH; PATH="$IDF:$PATH"; instalar fixture-balcao; PATH=$PATH_ORIG; rm -rf "$IDF"
 if [ "$RC" != 0 ]; then falhou sem_juiz "rc=$RC sem o usuário juiz (esperado 0)"
 else ok sem_juiz; fi
 
-# balcao_do_kit: <clone>/tools é cópia exata do tools/ do KIT (cmp arquivo a arquivo; o balcao.js "do agente" que
+# balcao_do_kit: <clone>/tools é cópia exata da lista fechada do tools/ do KIT (cmp arquivo a arquivo; o balcao.js "do agente" que
 # o repo trazia foi sobrescrito), root:root, sem escrita de grupo/outros; /opt/balcao não é mais usado
 P="$R/home/user/fixture-balcao"
-if ! diff -rq "$KIT/tools" "$P/tools" >/dev/null 2>&1; then falhou balcao_do_kit "$P/tools difere do kit: $(diff -rq "$KIT/tools" "$P/tools" 2>&1 | head -2 | tr '\n' ' ')"
+dif=$(difere_da_lista "$P/tools")
+if [ -n "$dif" ]; then falhou balcao_do_kit "$P/tools difere da lista do kit: $dif"
 elif [ -n "$(find "$P/tools" \( ! -user root -o ! -group root -o -perm /022 \) -print -quit)" ]; then falhou balcao_do_kit "há arquivo em $P/tools que não é root:root ou é gravável por grupo/outros"
 elif [ -e "$R/opt/balcao" ]; then falhou balcao_do_kit "ainda instala em /opt/balcao (o balcão roda de <clone>/tools, como no PC)"
 else ok balcao_do_kit; fi
@@ -250,8 +292,8 @@ SAIDA=$(printf '%s\n' \
   '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"estado","arguments":{}}}' \
   | (cd / && BALCAO_PROJETOS="$R/etc/balcao/projetos" \
        BALCAO_PARECERES="$R/srv/balcao-pareceres/fixture-balcao" BALCAO_LOG_SUBIDA="$R/var/log/balcao" \
-       BALCAO_DESPACHOS="$R/var/lib/balcao-sessoes" BALCAO_ENTREGAS="$R/var/lib/balcao-entregas" BALCAO_COPIAS="$R/srv/balcao-copias" \
-       timeout 30 node "$O/balcao.js" --projeto fixture-balcao) 2>&1)
+       BALCAO_DESPACHOS="$R/var/lib/balcao-sessoes" BALCAO_ENTREGAS="$R/var/lib/balcao-entregas" BALCAO_COPIAS="$R/srv/balcao-copias" TMPDIR="$NODE_TMP" \
+       timeout --foreground 30 node "$O/balcao.js" --projeto fixture-balcao) 2>&1)
 rm -f "$O/balcao.modo-teste.json"
 if ! printf '%s\n' "$SAIDA" | grep -q '"id":1,"result"'; then falhou servidor_real "o servidor não respondeu ao initialize"
 elif ! printf '%s\n' "$SAIDA" | grep -q '"id":2,"result"'; then falhou servidor_real "consultar não respondeu"
@@ -432,7 +474,7 @@ else ok pecas_so_no_teste; fi
 # --- nome_do_clone: o clone tem nome diferente do projeto (estoque em /home/user/estoque-app). Os pareceres
 # vão pelo NOME da config (o --projeto, que o balcao.js usa: NOME_CONFIG), não pelo basename do clone ---
 rm -rf "$R"; nova_raiz; repo_falso estoque-app "https://github.com/modarpe-calcados/estoque.git"
-KCOP=$(mktemp -d /tmp/t3_kit.XXXXXX) || exit 1
+KCOP=$(mktemp -d "$BASE/t3_kit.XXXXXX") || exit 1
 cp -R "$KIT/kit_nuvem" "$KIT/tools" "$KCOP/" || exit 1
 printf '%s\n' '{"repo":"modarpe-calcados/estoque","esquema":1,"raiz":"/home/user/estoque-app","claude":"/root/.claude","alvo":"main","testes":{"pasta":"testes","padrao":"*.test.mjs"},"codigo":["src"],"teste":["node","--test"]}' \
   > "$KCOP/kit_nuvem/projetos/estoque.json"
@@ -455,7 +497,7 @@ echo "// adulterado" >> "$T/entregar.js"
 instalar fixture-balcao; RC3=$RC
 if [ "$RC1$RC2$RC3" != 000 ]; then falhou tools_adulterado "rc=$RC1/$RC2/$RC3 (esperado 0/0/0)"
 elif [ "$M1" != "$M2" ]; then falhou tools_adulterado "a 2ª rodada recopiou um tools/ que já conferia: $(diff <(echo "$M1") <(echo "$M2") | head -2 | tr '\n' ' ')"
-elif ! diff -rq "$KIT/tools" "$T" >/dev/null 2>&1; then falhou tools_adulterado "tools/ adulterado não foi recopiado: $(diff -rq "$KIT/tools" "$T" 2>&1 | head -2 | tr '\n' ' ')"
+elif [ -n "$(difere_da_lista "$T")" ]; then falhou tools_adulterado "tools/ adulterado não foi recopiado: $(difere_da_lista "$T")"
 elif [ -n "$(find "$T" \( ! -user root -o -perm /022 \) -print -quit)" ]; then falhou tools_adulterado "tools/ recopiado com dono/modo errado"
 else ok tools_adulterado; fi
 rm -rf "$R"
@@ -480,8 +522,8 @@ projeto_com_tools_proprio() {
     && G -c user.name=t -c user.email=t@t commit -qm "tools próprio do projeto" || exit 1
   chown -R nobody "$P"
 }
-# kit_inteiro_em <tools do clone>: cada arquivo do tools/ do kit está lá, idêntico; imprime o primeiro que não
-kit_inteiro_em() { (cd "$KIT/tools" && find . -type f -printf '%P\n') | while IFS= read -r f; do cmp -s "$KIT/tools/$f" "$1/$f" || { echo "$f"; break; }; done; }
+# kit_inteiro_em <tools do clone>: cada arquivo da lista do kit está lá, idêntico; imprime o primeiro que não
+kit_inteiro_em() { lista_kit | while IFS= read -r f; do cmp -s "$KIT/tools/$f" "$1/$f" || { echo "$f"; break; }; done; }
 nova_raiz; projeto_com_tools_proprio
 P="$R/home/user/fixture-balcao"
 echo "echo meu" > "$P/tools/meu_script.sh"
@@ -520,16 +562,16 @@ mkdir -p "$R/var/lib/balcao-sessoes" "$R/var/lib/balcao-entregas" "$R/srv/balcao
 echo '{}' > "$O/balcao.modo-teste.json"; chmod 0644 "$O/balcao.modo-teste.json"
 ENV_BALCAO=(BALCAO_PROJETOS="$R/etc/balcao/projetos"
   BALCAO_PARECERES="$R/srv/balcao-pareceres/fixture-balcao" BALCAO_LOG_SUBIDA="$R/var/log/balcao"
-  BALCAO_DESPACHOS="$R/var/lib/balcao-sessoes" BALCAO_ENTREGAS="$R/var/lib/balcao-entregas" BALCAO_COPIAS="$R/srv/balcao-copias")
+  BALCAO_DESPACHOS="$R/var/lib/balcao-sessoes" BALCAO_ENTREGAS="$R/var/lib/balcao-entregas" BALCAO_COPIAS="$R/srv/balcao-copias" TMPDIR="$NODE_TMP")
 SAIDA_MCP=$(printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t3","version":"1"}}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
   '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"consultar","arguments":{"comando":"cat a.js"}}}' \
   '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"estado","arguments":{}}}' \
-  | (cd / && env "${ENV_BALCAO[@]}" timeout 30 node "$O/balcao.js" --projeto fixture-balcao) 2>&1)
+  | (cd / && env "${ENV_BALCAO[@]}" timeout --foreground 30 node "$O/balcao.js" --projeto fixture-balcao) 2>&1)
 SAIDA_HOOK=$(printf '%s' '{"session_id":"s1","tool_name":"mcp__balcao__estado","tool_input":{}}' \
-  | (cd "$P" && env "${ENV_BALCAO[@]}" timeout 30 node "$O/balcao.js" --despacho) 2>&1)
+  | (cd "$P" && env "${ENV_BALCAO[@]}" timeout --foreground 30 node "$O/balcao.js" --despacho) 2>&1)
 rm -f "$O/balcao.modo-teste.json"
 SAIDA="$SAIDA_MCP
 $SAIDA_HOOK"
@@ -537,6 +579,47 @@ if [ "$RC1" != 0 ]; then falhou tools_proprio_inerte "instalar com tools/x.js do
 elif ! printf '%s\n' "$SAIDA_MCP" | grep -q '"id":4,"result"'; then falhou tools_proprio_inerte "o balcão instalado não respondeu (não dá para provar nada)"
 elif [ -e "$MARCA" ]; then falhou tools_proprio_inerte "tools/x.js ou x.mjs do projeto foi carregado/executado pelo balcão"
 else ok tools_proprio_inerte; fi
+rm -rf "$R"
+
+# --- tools_cjs (medido no fichas, 17/12): projeto com "type": "module" no package.json da raiz (versionado, como o
+# worker-fichas-producao) ⇒ o node trataria os .js CommonJS do kit em <clone>/tools como ESM e o balcão morria na
+# subida ("require is not defined in ES module scope"). O kit leva tools/package.json = {"type":"commonjs"}: é
+# copiado root:root sem escrita, fica fora do git do projeto (exclude) e o balcão não o acusa como execução fora
+# do git. Prova: o balcão instalado sobe com stdin vazio e, em modo de teste, responde a consultar ---
+nova_raiz; repo_falso fixture-balcao "$URL_FIXTURE"; P="$R/home/user/fixture-balcao"
+printf '{"name":"fichas","type":"module"}\n' > "$P/package.json"
+G add package.json a.js && G -c user.name=t -c user.email=t@t commit -qm "projeto ESM" || exit 1
+chown -R nobody "$P"
+instalar fixture-balcao; RC1=$RC; SAIDA1=$SAIDA
+PJ="$P/tools/package.json"
+SAIDA_VAZIO=$( (cd "$P" && timeout --foreground 10 node "$P/tools/balcao.js" --projeto fixture-balcao </dev/null) 2>&1); RC_VAZIO=$?
+O="$P/tools"
+mkdir -p "$R/var/lib/balcao-sessoes" "$R/var/lib/balcao-entregas" "$R/srv/balcao-copias" "$R/var/log/balcao"; chmod 0700 "$R/var/lib/balcao-sessoes" "$R/var/lib/balcao-entregas"
+echo '{}' > "$O/balcao.modo-teste.json"; chmod 0644 "$O/balcao.modo-teste.json"
+ENV_BALCAO=(BALCAO_PROJETOS="$R/etc/balcao/projetos"
+  BALCAO_PARECERES="$R/srv/balcao-pareceres/fixture-balcao" BALCAO_LOG_SUBIDA="$R/var/log/balcao"
+  BALCAO_DESPACHOS="$R/var/lib/balcao-sessoes" BALCAO_ENTREGAS="$R/var/lib/balcao-entregas" BALCAO_COPIAS="$R/srv/balcao-copias" TMPDIR="$NODE_TMP")
+SAIDA_MCP=$(printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t3","version":"1"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"consultar","arguments":{"comando":"cat a.js"}}}' \
+  | (cd / && env "${ENV_BALCAO[@]}" timeout --foreground 30 node "$O/balcao.js" --projeto fixture-balcao) 2>&1)
+rm -f "$O/balcao.modo-teste.json"
+SAIDA="$SAIDA1
+--- stdin vazio (rc $RC_VAZIO) ---
+$SAIDA_VAZIO
+--- MCP ---
+$SAIDA_MCP"
+if [ "$RC1" != 0 ]; then falhou tools_cjs "instalar projeto \"type\": \"module\": rc=$RC1 (esperado 0)"
+elif printf '%s\n' "$SAIDA_VAZIO$SAIDA_MCP" | grep -qE 'require is not defined|ES module scope|ERR_REQUIRE_ESM'; then falhou tools_cjs "o balcão instalado foi carregado como ES module (rc $RC_VAZIO)"
+elif [ "$RC_VAZIO" = 1 ]; then falhou tools_cjs "o balcão instalado morreu com rc 1 com stdin vazio"
+elif [ "$(cat "$PJ" 2>/dev/null)" != '{"type":"commonjs"}' ]; then falhou tools_cjs "$PJ ausente ou não é {\"type\":\"commonjs\"}"
+elif [ "$(stat -c '%U %G' "$PJ")" != "root root" ] || [ -n "$(find "$PJ" -perm /022)" ]; then falhou tools_cjs "$PJ não é root:root sem escrita de grupo/outros"
+elif [ -n "$(G status --porcelain --untracked-files=all 2>&1)" ]; then falhou tools_cjs "git status do clone não está limpo: $(G status --porcelain --untracked-files=all 2>&1 | head -1)"
+elif printf '%s\n' "$SAIDA_MCP" | grep -q 'execucao_fora_do_git'; then falhou tools_cjs "o balcão acusou tools/package.json como execução fora do git"
+elif ! printf '%s\n' "$SAIDA_MCP" | grep -q '"id":3,"result"'; then falhou tools_cjs "o balcão instalado não respondeu ao consultar"
+elif printf '%s\n' "$SAIDA_MCP" | grep '"id":3,' | grep -q '"isError":true'; then falhou tools_cjs "consultar recusado: $(printf '%s\n' "$SAIDA_MCP" | grep '"id":3,' | cut -c1-300)"
+else ok tools_cjs; fi
 rm -rf "$R"
 
 # --- tools_colisao: continua BLOQUEIO (rc 3), nada instalado, tools/ do projeto intacto, quando o tools/ do projeto
@@ -556,16 +639,19 @@ colide() {
   fi
   rm -rf "$R"
 }
-# um arquivo do tools/ do kit que não é o balcao.js nem o despacho.js (o primeiro em ordem): sem âncora num nome que pode sair
-ARQ_KIT=$(cd "$KIT/tools" && find . -maxdepth 1 -type f ! -name balcao.js ! -name despacho.js -printf '%P\n' | LC_ALL=C sort | head -1)
+# um arquivo da lista do kit na raiz de tools/ que não é o balcao.js nem o despacho.js (o primeiro em ordem): sem
+# âncora num nome que pode sair
+ARQ_KIT=$(lista_kit | grep -v / | grep -vx -e balcao.js -e despacho.js | head -1)
 colide "tools/balcao.js versionado e diferente do kit" "tools/balcao.js" \
   'git -c safe.directory="*" add tools/balcao.js && git -c safe.directory="*" -c user.name=t -c user.email=t@t commit -qm b' \
 && colide "tools/despacho.js do projeto, versionado, com outro conteúdo" "tools/despacho.js" \
   'echo "// do projeto" > tools/despacho.js && git -c safe.directory="*" add tools/despacho.js && git -c safe.directory="*" -c user.name=t -c user.email=t@t commit -qm d' \
+&& colide "tools/package.json do projeto, versionado, com outro conteúdo" "tools/package.json" \
+  'echo "{\"type\":\"module\"}" > tools/package.json && git -c safe.directory="*" add tools/package.json && git -c safe.directory="*" -c user.name=t -c user.email=t@t commit -qm p' \
 && colide "pasta do projeto onde o kit tem arquivo" "tools/$ARQ_KIT" \
   "mkdir tools/$ARQ_KIT && echo x > tools/$ARQ_KIT/a.txt" \
-&& colide "arquivo do projeto onde o kit tem pasta" "tools/sp_congelados" \
-  'echo x > tools/sp_congelados' \
+&& colide "arquivo do projeto onde o kit tem pasta" "tools/porta" \
+  'echo x > tools/porta' \
 && colide "link simbólico dentro de tools/" "tools/planilha_definitiva/link" \
   'ln -s /etc/passwd tools/planilha_definitiva/link' \
 && colide "tools é link simbólico" "tools" \

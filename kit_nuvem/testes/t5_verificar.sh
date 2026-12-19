@@ -127,6 +127,9 @@ confere_quebra() {
   else ok "$1"; fi
 }
 
+# carregado com T5_SO_FUNCOES=1 (por outro teste, ex.: t13_sem_testes.sh): só as funções acima, nenhum caso roda
+[ -n "${T5_SO_FUNCOES:-}" ] && return 0
+
 # ---------- tudo certo: troca feita, instalacao.ok com managed_sha256 do managed FINAL ----------
 cenario; TRAVA_BYTES=$(cat "$CC/trava.json"); roda
 GRAVADO=$(sed -n 's/^managed_sha256=//p' "$OK_ARQ" 2>/dev/null)
@@ -208,10 +211,14 @@ cenario; tools_do_projeto; roda
 if [ "$RC" -ne 0 ]; then falha tools_proprio_convive "rc=$RC com tools/ próprio do projeto sem colisão: $(printf '%s\n' "$SAIDA" | tail -3 | tr '\n' ' ')"
 elif [ ! -f "$OK_ARQ" ]; then falha tools_proprio_convive "instalacao.ok ausente"
 else ok tools_proprio_convive; fi
-# um arquivo do tools/ do kit que não é o balcao.js (o primeiro em ordem): sem âncora num nome que pode sair do kit
-ARQ_KIT=$(cd "$K/tools" && find . -maxdepth 1 -type f ! -name balcao.js -printf '%P\n' | LC_ALL=C sort | head -1)
-cenario; tools_do_projeto; rm "$R/home/user/fx/tools/$ARQ_KIT"; roda; confere_quebra tools_falta_arquivo_do_kit "tools/$ARQ_KIT"
-cenario; tools_do_projeto; rm "$R/home/user/fx/tools/sp_congelados/involucro_prova.mjs"; roda; confere_quebra tools_falta_arquivo_do_kit_em_subpasta "tools/sp_congelados/involucro_prova.mjs"
+# um arquivo da lista fechada do kit (kit_nuvem/tools_execucao.txt; só ela vai para o clone) na raiz de tools/ que
+# não é o balcao.js, e um numa subpasta (os primeiros em ordem): sem âncora num nome que pode sair do kit. Exige a mensagem da
+# checagem do kit: todo arquivo da lista é carregado pelo balcão, então a sonda também cai e não pode mascarar a checagem
+_lista_t5() { grep -v -e '^#' -e '^[[:space:]]*$' "$K/kit_nuvem/tools_execucao.txt" | LC_ALL=C sort; }
+ARQ_KIT=$(_lista_t5 | grep -v / | grep -vx balcao.js | head -1)
+ARQ_SUB=$(_lista_t5 | grep / | head -1)
+cenario; tools_do_projeto; rm "$R/home/user/fx/tools/$ARQ_KIT"; roda; confere_quebra tools_falta_arquivo_do_kit "não é o tools/ do kit: tools/$ARQ_KIT ausente"
+cenario; tools_do_projeto; rm "$R/home/user/fx/tools/$ARQ_SUB"; roda; confere_quebra tools_falta_arquivo_do_kit_em_subpasta "não é o tools/ do kit: tools/$ARQ_SUB ausente"
 cenario; tools_do_projeto; ln -s /etc/passwd "$R/home/user/fx/tools/planilha_definitiva/link"; roda; confere_quebra tools_com_link "link simbólico"
 cenario; tools_do_projeto; rm "$R/home/user/fx/tools/$ARQ_KIT"; ln -s "$K/tools/$ARQ_KIT" "$R/home/user/fx/tools/$ARQ_KIT"; roda; confere_quebra tools_arquivo_do_kit_e_link "link simbólico"
 cenario; rm "$CC/trava.json"; roda; confere_quebra sem_trava "trava.json"
@@ -277,15 +284,15 @@ elif [ "$RC" -ne 0 ]; then falha sonda_sem_assinador "rc=$RC: $(printf '%s\n' "$
 else ok sonda_sem_assinador; fi
 
 # ---------- ganchos da porta: cada gancho do trava.json existe e, rodado uma vez com uma entrada mínima válida do
-# seu evento (PreToolUse de Read, SessionStart startup, UserPromptSubmit, Stop sem trabalho), libera; o de versão no
-# SessionStart, sem Claude ancestral, só avisa (nunca nega); no UserPromptSubmit confere a árvore e libera; e o
-# versao.json tem de bater com o binário do Claude e com a árvore do Superpowers ----------
+# seu evento (PreToolUse de Read, SessionStart startup, Stop sem trabalho), libera; o de versão no SessionStart, sem
+# Claude ancestral, só avisa (nunca nega); e o versao.json tem de bater com o binário do Claude e com a árvore do
+# Superpowers. Nenhum gancho no UserPromptSubmit (18/12: morto por tempo, bloqueava o prompt e descartava a mensagem
+# do humano) ----------
 cenario; roda
 if [ "$RC" -ne 0 ]; then falha ganchos_rodados "rc=$RC: $(printf '%s\n' "$SAIDA" | tail -3 | tr '\n' ' ')"
 elif ! { printf '%s\n' "$SAIDA" | grep -q 'gancho PreToolUse porta.mjs: liberou' \
     && printf '%s\n' "$SAIDA" | grep -q 'gancho PreToolUse porta_agent.mjs: liberou' \
     && printf '%s\n' "$SAIDA" | grep -q 'gancho Stop porta_stop.mjs: liberou' \
-    && printf '%s\n' "$SAIDA" | grep -q 'gancho UserPromptSubmit porta_versao.mjs: versao.json bate' \
     && printf '%s\n' "$SAIDA" | grep -q 'gancho SessionStart porta_versao.mjs: versao.json bate; sem Claude fixado acima, só avisou'; }; then
   falha ganchos_rodados "saída sem as linhas dos ganchos: $(printf '%s\n' "$SAIDA" | grep gancho | tr '\n' ' ')"
 else ok ganchos_rodados; fi
@@ -311,12 +318,14 @@ cenario; vj_muda 'j.superpowers.arvore_sha256="0".repeat(64)'; roda; confere_que
 cenario; vj_muda 'delete j.claude.exe'; roda; confere_quebra versao_json_malformado "porta_versao.mjs"
 cenario; gancho_vira porta_versao.mjs 'process.exit(0)'; roda   # liberou sem Claude fixado acima: a porta não confere
 confere_quebra versao_libera_sem_claude "porta_versao.mjs"
-# ganchos VIVOS, não verde vazio (REA 16/12): o SessionStart sem Claude acima tem de AVISAR, e o UserPromptSubmit tem
-# de conferir de fato a árvore do Superpowers (contraprova: com a árvore errada no versao.json, nega)
+# ganchos VIVOS, não verde vazio (REA 16/12): o SessionStart sem Claude acima tem de AVISAR
 cenario; sed -i 's/^function avisa(motivo) {$/function avisa(motivo) { return;/' "$CC/porta/porta_versao.mjs"; roda
 confere_quebra versao_sessionstart_sem_aviso "porta_versao.mjs"
-cenario; sed -i 's/^  else conferirSuperpowers(v.superpowers);$/  else {}/' "$CC/porta/porta_versao.mjs"; roda
-confere_quebra versao_ups_sem_arvore "porta_versao.mjs"
+# gancho por mensagem recolocado (qualquer comando) no trava.json: recusa (bloqueio descarta a mensagem do humano)
+cenario; trava_sem 'j.hooks.UserPromptSubmit=[{hooks:[{...j.hooks.SessionStart[0].hooks[0],onFailure:"block"}]}]'; roda
+confere_quebra gancho_por_mensagem "UserPromptSubmit"
+cenario; trava_sem 'j.hooks.UserPromptSubmit=[{hooks:[{type:"command",command:"true",timeout:5}]}]'; roda
+confere_quebra gancho_por_mensagem_qualquer "UserPromptSubmit"
 
 # ---------- modo canário (CLAUDE_VERSAO_NOVA, chamado pelo instalar_versao.sh): só a sonda; nunca troca nem grava ok;
 # falhou ⇒ apaga o instalacao.ok como qualquer falha ----------

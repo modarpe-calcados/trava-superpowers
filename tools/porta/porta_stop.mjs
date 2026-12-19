@@ -1,6 +1,6 @@
 // porta_stop.mjs - hook Stop "porta do Stop".
-// Única regra: se a sessão gravou trabalho pelo balcão (tool_use de mcp__balcao__registrar_green ou
-// mcp__balcao__juntar com tool_result sem erro, do principal OU de um ajudante da sessão), o principal só
+// Única regra: se a sessão gravou trabalho pelo balcão (tool_use de mcp__balcao__registrar_green,
+// mcp__balcao__registrar_cobertura ou mcp__balcao__juntar com tool_result sem erro, do principal OU de um ajudante da sessão), o principal só
 // encerra depois de invocar a Skill superpowers:verification-before-completion (tool_use + tool_result sem
 // erro, nas linhas do principal) DEPOIS do último trabalho. Sem trabalho, libera.
 // Ordem: pelo timestamp das linhas (principal e ajudantes ficam em arquivos diferentes). Linha de trabalho
@@ -10,21 +10,24 @@
 // exit 2 (o Stop ignora onFailure). Libera: exit 0 sem saída.
 // Nome da Skill: o prefixado ou o curto da skill gerenciada (porta_skill_aceita.mjs; raiz por argv só em teste);
 // o curto precisa da mensagem de diretório base desse tool_use, nas linhas do principal.
+// TRANSCRIPT GRANDE (19/12): transcript lido em streaming, sem teto de tamanho (sessão de dias passa de 64 MB); só
+// as linhas que podem contar viram objeto (filtroDeLinhas). Só a recusa que a Skill resolve (a verificação não veio
+// depois do último trabalho) manda invocar a Skill; as outras (entrada, arquivo, pasta, timestamp, erro) dizem o
+// motivo real e nada mais: a Skill não as resolve.
 import fs from 'node:fs'
 import path from 'node:path'
-import { aceitaSkill, basesDeSkill, raizDoArgv } from './porta_skill_aceita.mjs'
+import { aceitaSkill, basesDeSkill, raizDoArgv, linhasDoArquivo, filtroDeLinhas } from './porta_skill_aceita.mjs'
 
 const SKILL = 'superpowers:verification-before-completion'
 const RAIZ = raizDoArgv(process.argv.slice(2))
-const TRABALHO = new Set(['mcp__balcao__registrar_green', 'mcp__balcao__juntar'])
+const TRABALHO = new Set(['mcp__balcao__registrar_green', 'mcp__balcao__registrar_cobertura', 'mcp__balcao__juntar'])
 const INSTRUCAO = 'Invoque a Skill ' + SKILL + ' antes de encerrar.'
-const MAX_TRANSCRIPT = 64 * 1024 * 1024
 
 class Bloqueio extends Error {}
-const bloqueia = motivo => { throw new Bloqueio(motivo) }
+const bloqueia = (motivo, pedeSkill = false) => { throw Object.assign(new Bloqueio(motivo), { pedeSkill }) }
 
-function sai(motivo) {
-  const texto = Buffer.from(JSON.stringify({ decision: 'block', reason: 'porta do Stop: ' + motivo + '. ' + INSTRUCAO }) + '\n', 'utf8')
+function sai(motivo, pedeSkill) {
+  const texto = Buffer.from(JSON.stringify({ decision: 'block', reason: 'porta do Stop: ' + motivo + '.' + (pedeSkill ? ' ' + INSTRUCAO : '') }) + '\n', 'utf8')
   try {
     let feito = 0
     while (feito < texto.length) feito += fs.writeSync(1, texto, feito, texto.length - feito)
@@ -35,24 +38,21 @@ function sai(motivo) {
   process.exit(0)
 }
 
-// Só arquivo comum e até MAX_TRANSCRIPT bytes: FIFO, /dev/zero ou arquivo gigante bloqueiam na hora.
+// Só arquivo comum (FIFO, /dev/zero bloqueiam na hora), de qualquer tamanho, em streaming até o tamanho da abertura.
+// Guarda só as linhas que o filtro deixa passar: ferramenta do balcão (cobre TRABALHO), Skill, a frase de base e os
+// tool_result deles. Poucos trechos = poucas varreduras por linha (a porta tem 20 s para ler principal e ajudantes).
+const TRECHOS = ['"Skill"', '"mcp__balcao__']
 function lerLinhas(arq) {
-  const fd = fs.openSync(arq, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0))
-  let texto
-  try {
-    const st = fs.fstatSync(fd)
-    if (!st.isFile()) bloqueia('transcript não é arquivo comum: ' + arq)
-    if (st.size > MAX_TRANSCRIPT) bloqueia('transcript grande demais: ' + arq)
-    texto = fs.readFileSync(fd, 'utf8')
-  } finally {
-    fs.closeSync(fd)
-  }
+  const filtro = filtroDeLinhas(TRECHOS)
+  let fonte
+  try { fonte = linhasDoArquivo(arq, { flags: fs.constants.O_NONBLOCK || 0, exigeArquivo: true, quer: filtro.quer }) }
+  catch (e) { if (e.code === 'ENAOARQUIVO') bloqueia('transcript não é arquivo comum: ' + arq); throw e }
   const linhas = []
-  for (const bruta of texto.split('\n')) {
+  for (const bruta of fonte) {
     if (!bruta.trim()) continue
     let o
     try { o = JSON.parse(bruta) } catch { continue } // linha parcial (gravação em andamento)
-    if (o && typeof o === 'object' && o.message && Array.isArray(o.message.content)) linhas.push(o)
+    if (o && typeof o === 'object' && o.message && Array.isArray(o.message.content)) { linhas.push(o); filtro.anota(o) }
   }
   return linhas
 }
@@ -100,16 +100,27 @@ function principal() {
     if (!/^agent-[A-Za-z0-9_-]+\.jsonl$/.test(n)) continue
     trabalho.push(...resultados(lerLinhas(path.join(sub, n)), daSessao, b => TRABALHO.has(b.name)))
   }
+  // SKILL AJUDANTE (d) (19/12): ajudantes de workflow gravam em subagents/workflows/<wf>/agent-<id>.jsonl.
+  let wfs = []
+  try { wfs = fs.readdirSync(path.join(sub, 'workflows')) } catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') bloqueia('pasta dos workflows ilegível') }
+  for (const w of wfs) {
+    let ns = []
+    try { ns = fs.readdirSync(path.join(sub, 'workflows', w)) } catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') bloqueia('pasta de workflow ilegível') }
+    for (const n of ns) {
+      if (!/^agent-[A-Za-z0-9_-]+\.jsonl$/.test(n)) continue
+      trabalho.push(...resultados(lerLinhas(path.join(sub, 'workflows', w, n)), daSessao, b => TRABALHO.has(b.name)))
+    }
+  }
   if (!trabalho.length) return
   const ultimo = Math.max(...trabalho)
   const bases = basesDeSkill(ePrincipal.filter(doPrincipal))
   const verif = resultados(ePrincipal, doPrincipal, b => b.name === 'Skill' && b.input && aceitaSkill(b.input.skill, SKILL, { raiz: RAIZ, bases: bases.get(b.id) }))
-  if (!verif.some(t => t > ultimo)) bloqueia('a sessão gravou trabalho pelo balcão (registrar_green/juntar) e a verificação não veio depois do último')
+  if (!verif.some(t => t > ultimo)) bloqueia('a sessão gravou trabalho pelo balcão (registrar_green/registrar_cobertura/juntar) e a verificação não veio depois do último', true)
 }
 
 try {
   principal()
   process.exit(0)
 } catch (e) {
-  sai(e instanceof Bloqueio ? e.message : 'erro na conferência (falha fechado): ' + (e && e.message))
+  sai(e instanceof Bloqueio ? e.message : 'erro na conferência (falha fechado): ' + (e && e.message), e instanceof Bloqueio && e.pedeSkill)
 }
