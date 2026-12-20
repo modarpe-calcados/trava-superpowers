@@ -165,6 +165,61 @@ try {
     confere('(+) pino com sha errado → claudeAncestral null', r === null, r);
   }
 
+  // ---------- DESPACHO LEVE (19/12): o sha do binário do pino é lido em blocos, nunca inteiro na memória ----------
+  // O binário real tem 428 MB; o readFileSync inteiro fazia 8 portas juntas passarem de 20 s (KILL do gancho).
+  // Arquivo grande de teste: 50 MB + 12345 bytes (não é múltiplo de nenhum bloco de 1–4 MB), conteúdo variado.
+  {
+    const GRANDE = path.join(base, 'binario-grande');
+    const TAM = 50 * 1024 * 1024 + 12345;
+    fs.writeFileSync(GRANDE, crypto.randomBytes(TAM)); fs.chmodSync(GRANDE, 0o755);
+    const SHA_GRANDE = sha256Arq(GRANDE);
+    const PINO_GRANDE = gravaPino('pino-grande.json', { exe: GRANDE, sha256: SHA_GRANDE });
+    // (L1) o hash por blocos é o sha256 de referência (inclusive o último bloco, parcial).
+    const h = filho('return d.sha256Arquivo(A.arq);', { arq: GRANDE });
+    confere('DESPACHO LEVE (L1) sha256Arquivo de 50 MB + 12345 bytes = sha256 de referência', h === SHA_GRANDE, h);
+    const ok = filho('const p = d.carregarPino(A.pino); return p && p.exe;', { pino: PINO_GRANDE });
+    confere('DESPACHO LEVE (L1) pino de binário grande com o sha certo carrega', ok === GRANDE, ok);
+    // (L2) binário adulterado (1 byte no meio; 1 byte no ÚLTIMO) → pino recusado (null). Restaura entre os casos.
+    const troca = pos => {
+      const fd = fs.openSync(GRANDE, 'r+');
+      try { const um = Buffer.alloc(1); fs.readSync(fd, um, 0, 1, pos); um[0] ^= 0x01; fs.writeSync(fd, um, 0, 1, pos); } finally { fs.closeSync(fd); }
+    };
+    for (const [nome, pos] of [['no meio', Math.floor(TAM / 2)], ['no último byte', TAM - 1]]) {
+      troca(pos);
+      const r = filho('return d.carregarPino(A.pino);', { pino: PINO_GRANDE });
+      confere('DESPACHO LEVE (L2) binário adulterado ' + nome + ' → pino recusado (null)', r === null, r);
+      const s = filho('return d.sha256Arquivo(A.arq);', { arq: GRANDE });
+      confere('DESPACHO LEVE (L2) binário adulterado ' + nome + ' → sha256Arquivo muda', typeof s === 'string' && s !== SHA_GRANDE && s === sha256Arq(GRANDE), s);
+      troca(pos);
+    }
+    confere('DESPACHO LEVE (L2) restaurado: sha de volta ao original', sha256Arq(GRANDE) === SHA_GRANDE);
+    // (L3) o exe NÃO é lido inteiro. Espião no filho: nenhuma chamada a fs.readFileSync no caminho do exe (nem por fd),
+    // e nenhum fs.readSync pedindo mais de 4 MiB de uma vez. (Medir RSS foi descartado: ruidoso com o GC.)
+    const esp = filho(
+      'const fs = require("fs"); const lidos = []; let maior = 0; const rfs = fs.readFileSync, rs = fs.readSync;' +
+      'fs.readFileSync = function (p, ...x) { if (p !== A.pino) lidos.push(typeof p === "number" ? "fd" : String(p)); return rfs.call(this, p, ...x); };' +
+      'fs.readSync = function (fd, buf, a, b, c) { const n = (typeof a === "number" && typeof b === "number") ? b : (a && typeof a === "object" && typeof a.length === "number") ? a.length : buf.length - ((a && a.offset) || 0); if (n > maior) maior = n; return rs.apply(this, arguments); };' +
+      'const p = d.carregarPino(A.pino); return { ok: !!p, lidos, maior };', { pino: PINO_GRANDE });
+    confere('DESPACHO LEVE (L3) carregarPino não lê o exe com readFileSync (lê em blocos)', esp && esp.ok === true && Array.isArray(esp.lidos) && esp.lidos.length === 0, esp);
+    confere('DESPACHO LEVE (L3) nenhum bloco lido passa de 4 MiB', esp && esp.maior > 0 && esp.maior <= 4 * 1024 * 1024, esp);
+    // (L4) leitura que falha → fechado: exe que é pasta (realpath bate, a leitura lança) → null.
+    const PASTA = path.join(base, 'exe-pasta'); fs.mkdirSync(PASTA);
+    const rp = filho('return d.carregarPino(A.pino);', { pino: gravaPino('pino-exe-pasta.json', { exe: PASTA, sha256: SHA_GRANDE }) });
+    confere('DESPACHO LEVE (L4) exe ilegível (pasta) → pino null (fechado)', rp === null, rp);
+    // (L5) validarEntrada: a validação barata da entrada do hook, sem pino (a porta a chama ANTES de pagar o hash).
+    const ve = filho('return [d.validarEntrada({ tool_use_id: "nao-toolu" }), d.validarEntrada(null), ' +
+      'd.validarEntrada({ tool_use_id: "toolu_a1", session_id: "s-1", transcript_path: "/t/s-1.jsonl", tool_name: "mcp__balcao__registrar_red", tool_input: {} })];');
+    confere('DESPACHO LEVE (L5) validarEntrada recusa id inválido e entrada nula com o MESMO motivo do gravarDespacho; aceita a válida (null)',
+      Array.isArray(ve) && ve[0] && ve[0].ok === false && ve[0].motivo === 'tool_use_id inválido' &&
+      ve[1] && ve[1].motivo === 'entrada do hook inválida' && ve[2] === null, ve);
+    // (L6) gravarDespacho continua validando sozinho (outros chamadores): entrada inválida com pino BOM → o motivo da
+    // validação, não o da pasta (que viria depois, se a validação sumisse).
+    const gv = filho('return [d.gravarDespacho({ tool_use_id: "nao-toolu" }, { dir: "relativa", pino: d.carregarPino(A.pino) }), ' +
+      'd.gravarDespacho({ tool_use_id: "toolu_a1", session_id: "s-1", transcript_path: "/t", tool_name: "Bash", tool_input: {} }, { dir: "relativa", pino: d.carregarPino(A.pino) })];', { pino: PINO_OK });
+    confere('DESPACHO LEVE (L6) gravarDespacho ainda recusa entrada inválida pelo motivo da validação',
+      Array.isArray(gv) && gv[0] && gv[0].motivo === 'tool_use_id inválido' && gv[1] && gv[1].motivo === 'tool_name fora do despacho: "Bash"', gv);
+  }
+
   // ---------- hashChamada ----------
   {
     const d = require(DESPACHO_JS);
@@ -260,6 +315,25 @@ try {
     grava(entrada(id, { agent_id: 'agente-7' }));
     let reg = null; try { reg = JSON.parse(fs.readFileSync(arqDesp(id), 'utf8')); } catch (e) {}
     confere('gravar: agent_id vai junto quando o hook traz', reg && reg.agent_id === 'agente-7', reg);
+  }
+  // SKILL AJUDANTE (19/12): o agent_id vira caminho (subagents/agent-<id>.jsonl) no balcão; inválido = erro, nada gravado.
+  for (const ag of ['../x', 'a/b', 'a b', '', 7]) {
+    const id = novoId();
+    const g = grava(entrada(id, { agent_id: ag }));
+    confere('gravar: agent_id inválido ' + JSON.stringify(ag) + ' → erro, sem registro', g && g.ok === false && /agent_id/.test(String(g.erro || g.motivo || '')) && !fs.existsSync(arqDesp(id)), g);
+  }
+  // SKILL AJUDANTE (c) (19/12): o balcão monta caminhos a partir de transcript_path (o do ajudante é
+  // <dir>/<session_id>/subagents/...): só absoluto, normalizado e com nome <session_id>.jsonl, como as portas.
+  for (const tp of ['relativo/' + SESSAO + '.jsonl', '/root/.claude/projects/x/../p/' + SESSAO + '.jsonl', '/root/.claude/projects/p//' + SESSAO + '.jsonl',
+    '/root/.claude/projects/p/./' + SESSAO + '.jsonl', '/root/.claude/projects/p/outra-sessao.jsonl', '/root/.claude/projects/p/' + SESSAO + '.json']) {
+    const id = novoId();
+    const g = grava(entrada(id, { transcript_path: tp }));
+    confere('gravar: transcript_path ' + JSON.stringify(tp) + ' → erro, sem registro', g && g.ok === false && /transcript_path/.test(String(g.motivo || '')) && !fs.existsSync(arqDesp(id)), g);
+  }
+  {
+    const id = novoId();
+    const g = grava(entrada(id));
+    confere('gravar: controle — transcript_path absoluto, normalizado, <session_id>.jsonl → gravado', g && g.ok === true && fs.existsSync(arqDesp(id)), g);
   }
   // Recusas que NÃO gastam o despacho: o controle seguinte (consumo certo) passa, provando que a recusa veio da regra.
   const recusaEDepoisPassa = (nome, id, o) => {

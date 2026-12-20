@@ -37,6 +37,23 @@ function claudeAncestral(pid, pino) {
   return null;
 }
 
+// DESPACHO LEVE (19/12): sha256 de um arquivo lido em blocos de 1 MiB, nunca inteiro na memória (o binário do claude
+// tem ~428 MB; o readFileSync inteiro fazia 8 portas juntas passarem de 20 s). Síncrona; lança se a leitura falhar.
+const BLOCO_HASH = 1024 * 1024;
+function sha256Arquivo(caminho) {
+  const h = crypto.createHash('sha256');
+  const buf = Buffer.allocUnsafe(BLOCO_HASH);
+  const fd = fs.openSync(caminho, 'r');
+  try {
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, BLOCO_HASH, null);
+      if (n === 0) break;
+      h.update(buf.subarray(0, n));
+    }
+  } finally { fs.closeSync(fd); }
+  return h.digest('hex');
+}
+
 // Pino: {"exe": "/caminho/real/do/binario", "sha256": "<hex>", "ccd_dir"?: "/pasta/absoluta"} num arquivo comum (não link) de root, sem escrita
 // para grupo/outros. O sha do binário é conferido ao carregar, UMA vez por processo (cache por caminho).
 // Qualquer defeito → null (e quem usa recusa tudo: fechado).
@@ -49,7 +66,7 @@ function carregarPino(caminho) {
     if (st.isFile() && st.uid === 0 && (st.mode & 0o022) === 0) {
       const o = JSON.parse(fs.readFileSync(caminho, 'utf8'));
       if (o && typeof o.exe === 'string' && o.exe.startsWith('/') && typeof o.sha256 === 'string' && /^[0-9a-f]{64}$/.test(o.sha256) &&
-          fs.realpathSync(o.exe) === o.exe && sha256(fs.readFileSync(o.exe)) === o.sha256) {
+          fs.realpathSync(o.exe) === o.exe && sha256Arquivo(o.exe) === o.sha256) {
         const c = o.ccd_dir;
         const ccdOk = c === undefined || (typeof c === 'string' && path.isAbsolute(c) && path.normalize(c) === c && !c.endsWith('/'));
         if (ccdOk) pino = Object.freeze(c === undefined ? { exe: o.exe, sha256: o.sha256 } : { exe: o.exe, sha256: o.sha256, ccd_dir: c });
@@ -67,7 +84,7 @@ const RE_ID = /^toolu_[A-Za-z0-9]{1,128}$/;
 const RE_SESSAO = /^[A-Za-z0-9-]{1,128}$/;
 // AJ4B.1: consultar/estado também passam pela porta, para o balcão saber se quem chama é um ajudante (agent_id)
 // e operar na cópia dele. Para essas duas o despacho é opcional no balcão (sem ele, a RAIZ).
-const FERRAMENTAS_DESPACHO = new Set(['mcp__balcao__registrar_red', 'mcp__balcao__registrar_green', 'mcp__balcao__consultar', 'mcp__balcao__estado', 'mcp__balcao__juntar', 'mcp__balcao__pedir_decisao', 'mcp__balcao__avisar_coordenador', 'mcp__balcao__registrar_plano', 'mcp__balcao__ramo', 'mcp__balcao__enviar', 'mcp__balcao__abrir_pr', 'mcp__balcao__juntar_principal']);
+const FERRAMENTAS_DESPACHO = new Set(['mcp__balcao__registrar_red', 'mcp__balcao__registrar_green', 'mcp__balcao__registrar_cobertura', 'mcp__balcao__consultar', 'mcp__balcao__estado', 'mcp__balcao__juntar', 'mcp__balcao__pedir_decisao', 'mcp__balcao__avisar_coordenador', 'mcp__balcao__registrar_plano', 'mcp__balcao__ramo', 'mcp__balcao__enviar', 'mcp__balcao__abrir_pr', 'mcp__balcao__juntar_principal']);
 const TETO_MS = 600000;
 const ESPERA_MS = 2000;
 const PASSO_MS = 50;
@@ -109,16 +126,28 @@ function limparOrfaos(pasta, agora) {
   return n;
 }
 
+// DESPACHO LEVE (19/12): a validação barata da entrada do hook (sem pino, sem disco). null = válida; senão o erro.
+// A porta (balcao.js --despacho) a chama ANTES de carregar o pino; gravarDespacho a repete (mesmos motivos).
+function validarEntrada(entrada) {
+  if (!entrada || typeof entrada !== 'object' || Array.isArray(entrada)) return erro('entrada do hook inválida');
+  const { tool_use_id: id, session_id: sessao, transcript_path: transcript, agent_id: agente, tool_name: nome, tool_input: input } = entrada;
+  if (typeof id !== 'string' || !RE_ID.test(id)) return erro('tool_use_id inválido');
+  if (typeof sessao !== 'string' || !RE_SESSAO.test(sessao)) return erro('session_id inválido');
+  if (typeof nome !== 'string' || !FERRAMENTAS_DESPACHO.has(nome)) return erro('tool_name fora do despacho: ' + JSON.stringify(nome));
+  // SKILL AJUDANTE (c): o balcão monta caminhos a partir dele (o do ajudante é <dir>/<session_id>/subagents/...):
+  // só absoluto, normalizado e com nome <session_id>.jsonl, como as portas (porta.mjs).
+  if (typeof transcript !== 'string' || !path.isAbsolute(transcript) || path.normalize(transcript) !== transcript ||
+    path.basename(transcript) !== sessao + '.jsonl') return erro('transcript_path inválido');
+  if (agente !== undefined && (typeof agente !== 'string' || !RE_SESSAO.test(agente))) return erro('agent_id inválido');
+  if (input === undefined) return erro('tool_input ausente');
+  return null;
+}
+
 function gravarDespacho(entrada, { dir, agora = Date.now(), pino } = {}) {
   try {
-    if (!entrada || typeof entrada !== 'object' || Array.isArray(entrada)) return erro('entrada do hook inválida');
+    const invalida = validarEntrada(entrada);
+    if (invalida) return invalida;
     const { tool_use_id: id, session_id: sessao, transcript_path: transcript, agent_id: agente, tool_name: nome, tool_input: input } = entrada;
-    if (typeof id !== 'string' || !RE_ID.test(id)) return erro('tool_use_id inválido');
-    if (typeof sessao !== 'string' || !RE_SESSAO.test(sessao)) return erro('session_id inválido');
-    if (typeof nome !== 'string' || !FERRAMENTAS_DESPACHO.has(nome)) return erro('tool_name fora do despacho: ' + JSON.stringify(nome));
-    if (typeof transcript !== 'string' || !transcript) return erro('transcript_path inválido');
-    if (agente !== undefined && (typeof agente !== 'string' || !RE_SESSAO.test(agente))) return erro('agent_id inválido');
-    if (input === undefined) return erro('tool_input ausente');
     if (!pino) return erro('pino do claude inválido ou ausente');
     const claude = claudeAncestral(process.pid, pino);
     if (!claude) return erro('a porta não roda sob o claude do pino');
@@ -224,4 +253,4 @@ async function consumirDespachoAssincrono({ toolUseId, toolName, args, dir, agor
   }
 }
 
-module.exports = { claudeAncestral, carregarPino, hashChamada, gravarDespacho, consumirDespacho, consumirDespachoAssincrono, lerDespacho, limparOrfaos, ORFAO_MS, TETO_MS, ESPERA_MS, RE_ID, RE_SESSAO };
+module.exports = { claudeAncestral, carregarPino, sha256Arquivo, validarEntrada, hashChamada, gravarDespacho, consumirDespacho, consumirDespachoAssincrono, lerDespacho, limparOrfaos, ORFAO_MS, TETO_MS, ESPERA_MS, RE_ID, RE_SESSAO };

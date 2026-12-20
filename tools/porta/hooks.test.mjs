@@ -70,3 +70,18 @@ test('o matcher da porta do balcão é FERRAMENTAS_DESPACHO (com abrir_pr e junt
   for (const t of ['abrir_pr', 'juntar_principal']) assert.ok(lista.includes('mcp__balcao__' + t), 'FERRAMENTAS_DESPACHO sem ' + t)
   assert.deepEqual([...g.matcher.split('|')].sort(), [...lista].sort())
 })
+
+// TRANSCRIPT GRANDE (19/12): se a porta do Stop travar, quebrar ou faltar, a Skill não resolve; o texto de queda do
+// gancho diz o motivo real e nunca manda invocar a Skill (senão a sessão fica presa em todo fim de turno).
+test('o texto de queda da porta do Stop não manda invocar a Skill', (t) => {
+  const stop = todos().filter(x => x.cmd.includes('/porta_stop.mjs'))
+  assert.ok(stop.length >= 1, 'gancho do Stop ausente')
+  for (const { cmd } of stop) { assert.ok(!/Invoque a Skill/i.test(cmd), cmd); assert.match(cmd, /porta do Stop: /) }
+  // o modelo da trava da nuvem (kit_nuvem/managed/trava.modelo.json) chama a mesma porta: mesma regra
+  const arqModelo = path.join(AQUI, '..', '..', 'kit_nuvem', 'managed', 'trava.modelo.json')
+  if (!fs.existsSync(arqModelo)) { t.diagnostic('kit_nuvem ausente (cópia só com tools/): modelo da nuvem não conferido aqui'); return }
+  const modelo = JSON.parse(fs.readFileSync(arqModelo, 'utf8'))
+  const nuvem = comandos(modelo).filter(x => x.cmd.includes('/porta_stop.mjs'))
+  assert.ok(nuvem.length >= 1, 'gancho do Stop ausente no modelo da nuvem')
+  for (const { cmd } of nuvem) { assert.ok(!/Invoque a Skill/i.test(cmd), cmd); assert.match(cmd, /porta do Stop: /) }
+})

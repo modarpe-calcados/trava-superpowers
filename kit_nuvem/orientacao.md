@@ -14,7 +14,10 @@ Toda gravação no projeto passa pelas ferramentas do balcão, assim:
    - `mcp__balcao__registrar_red`: grava um teste NOVO na pasta de testes da config, roda e só aceita se falhar por
      asserção (informe o número do passo);
    - `mcp__balcao__registrar_green`: grava o código (pastas de código da config, inclusive apoio de teste dessas
-     pastas) e só aceita se o teste do RED pendente passar, sem o teste mudar.
+     pastas) e só aceita se o teste do RED pendente passar, sem o teste mudar;
+   - `mcp__balcao__registrar_cobertura`: acrescenta teste de cobertura para comportamento que JÁ existe (passa de
+     primeira, então não cabe no RED): o passo do plano declara `cobertura: <arquivo>`; grava só esse teste, só
+     acrescentando linhas (nenhuma removida nem alterada), e só aceita se ele passar (se falhar, o caminho é o RED).
    Usar ajudante é opcional: se quiser, despache ajudantes (ferramenta Agent, sem isolation) para passos
    independentes, em paralelo. Cada ajudante faz o RED/GREEN na cópia dele.
 3. Se usou ajudantes, no fim chame `mcp__balcao__juntar` com os agent_id deles, na ordem: o balcão junta o trabalho

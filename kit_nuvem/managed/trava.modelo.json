@@ -47,7 +47,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__balcao__registrar_red|mcp__balcao__registrar_green|mcp__balcao__consultar|mcp__balcao__estado|mcp__balcao__juntar|mcp__balcao__pedir_decisao|mcp__balcao__avisar_coordenador|mcp__balcao__registrar_plano|mcp__balcao__ramo|mcp__balcao__enviar|mcp__balcao__abrir_pr|mcp__balcao__juntar_principal",
+        "matcher": "mcp__balcao__registrar_red|mcp__balcao__registrar_green|mcp__balcao__registrar_cobertura|mcp__balcao__consultar|mcp__balcao__estado|mcp__balcao__juntar|mcp__balcao__pedir_decisao|mcp__balcao__avisar_coordenador|mcp__balcao__registrar_plano|mcp__balcao__ramo|mcp__balcao__enviar|mcp__balcao__abrir_pr|mcp__balcao__juntar_principal",
         "hooks": [
           { "type": "command", "command": "/usr/bin/timeout -s KILL 20 @NODE@ /etc/claude-code/porta/porta.mjs || exit 2", "timeout": 30, "onFailure": "block" },
           { "type": "command", "command": "/usr/bin/timeout -s KILL 20 @NODE@ @RAIZ@/tools/balcao.js --despacho || exit 2", "timeout": 30, "onFailure": "block" }
@@ -77,7 +77,7 @@
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "/usr/bin/timeout -s KILL 20 @NODE@ /etc/claude-code/porta/porta_stop.mjs || { echo 'porta do Stop: verificação não concluída (porta travou, quebrou ou faltou). Invoque a Skill superpowers:verification-before-completion antes de encerrar.' >&2; exit 2; }", "timeout": 30 }
+          { "type": "command", "command": "/usr/bin/timeout -s KILL 20 @NODE@ /etc/claude-code/porta/porta_stop.mjs || { echo 'porta do Stop: a conferência não terminou (a porta travou, quebrou ou faltou). A Skill não resolve isto: avise o humano.' >&2; exit 2; }", "timeout": 30 }
         ]
       }
     ]

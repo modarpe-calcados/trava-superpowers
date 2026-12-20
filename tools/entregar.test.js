@@ -438,7 +438,8 @@ try {
     const novoDespacho = () => 'toolu_01Auto' + (++numDespacho);
     const tr = (s = 'sessao-a', d = novoDespacho()) => 'Sessao: ' + s + '\nDespacho: ' + d;
     // usados/<d>.json como o consumirDespacho deixa (A2): arquivo do root 0600 com tool_use_id, session_id e tool_name.
-    const FERRAMENTA = { RED: 'mcp__balcao__registrar_red', GREEN: 'mcp__balcao__registrar_green', PLANO: 'mcp__balcao__registrar_plano' };
+    const FERRAMENTA = { RED: 'mcp__balcao__registrar_red', GREEN: 'mcp__balcao__registrar_green', PLANO: 'mcp__balcao__registrar_plano',
+      COBERTURA: 'mcp__balcao__registrar_cobertura' };
     const gravarUsado = (p, d, reg) => {
       const a = path.join(p.despachos, 'usados', d + '.json');
       fs.writeFileSync(a, (typeof reg === 'string' ? reg : JSON.stringify(reg)) + '\n'); fs.chownSync(a, 0, 0); fs.chmodSync(a, 0o600);
@@ -450,7 +451,7 @@ try {
     const commit = (p, msg, { usado } = {}) => {
       const l = msg.split('\n'), ms = /^Sessao: (.*)$/.exec(l[l.length - 2] || ''), md = /^Despacho: (toolu_[A-Za-z0-9]+)$/.exec(l[l.length - 1] || '');
       if (ms && md && usado !== false) {
-        const reg = { tool_use_id: md[1], session_id: ms[1], tool_name: FERRAMENTA[/^GREEN: /.test(l[0]) ? 'GREEN' : /^PLANO: /.test(l[0]) ? 'PLANO' : 'RED'] };
+        const reg = { tool_use_id: md[1], session_id: ms[1], tool_name: FERRAMENTA[/^GREEN: /.test(l[0]) ? 'GREEN' : /^PLANO: /.test(l[0]) ? 'PLANO' : /^COBERTURA: /.test(l[0]) ? 'COBERTURA' : 'RED'] };
         if (typeof usado === 'function') usado(reg);
         gravarUsado(p, md[1], reg);
       }
@@ -1063,6 +1064,74 @@ try {
         confere('AJ9b ' + nomeArq + ' (outro canal) continua barrando → decisao_pendente', recusou(r, 'decisao_pendente'), r);
         semGravar(p, nomeArq);
       }
+      // 6. PLANO POR SESSAO (19/12): a marca do plano escalado (plano-<sessao>.json) e a da escalada da revisão
+      // (escalada-<sha>.json) com dona (sessao + transcript) barram só a entrega que leva commits da sessão DONA.
+      // Antes barravam o projeto inteiro: o plano da sessão A escalado travava a entrega da sessão B até alguém apagar
+      // o arquivo como root. A marca com dona NUNCA vira órfã: transcript da dona morto (sumiu, virou link, grande
+      // demais) continua barrando a dona — o transcript é dela, trocá-lo seria fuga do plano escalado. Mensagem nova do
+      // humano NÃO resolve essas marcas (a dona só destrava pelo registrar_plano); marca sem transcript segue barrando.
+      // Esta entrega leva commits da sessao-a; a outra sessão é a sessao-z.
+      const marcaDona = (sessao, transcript, extra = {}) => JSON.stringify({ motivo: 'Plano da sessão ' + sessao + ' escalado', data: new Date().toISOString(), sessao, despacho: 'toolu_01Ppp', ...(transcript === undefined ? {} : { transcript }), ...extra }) + '\n';
+      for (const [canal, nomeDe] of [['plano', s => 'plano-' + s + '.json'], ['escalada', () => 'escalada-' + 'e'.repeat(64) + '.json']]) {
+        // 6a. Marca de OUTRA sessão (transcript vivo, sem resposta): não barra a entrega desta; a marca fica na fila.
+        {
+          const p = honesto();
+          pedido(p, nomeDe('sessao-z'), marcaDona('sessao-z', conversa()));
+          const r = p.pedir();
+          confere('PLANO POR SESSAO ' + canal + ' escalado da sessão Z não barra a entrega da sessão A', r.rc === 0 && okDe(r) === idDe(p), r);
+          confere('PLANO POR SESSAO ' + canal + ' de outra sessão continua na fila (não vira órfã nem respondida)',
+            naFila(p, nomeDe('sessao-z')) && sub(p, 'orfas').length === 0 && sub(p, 'respondidas').length === 0, JSON.stringify(arqsDe(decisoes(p))));
+        }
+        // 6b. Marca da sessão DONA, transcript vivo: continua barrando a entrega dela.
+        {
+          const p = honesto();
+          pedido(p, nomeDe('sessao-a'), marcaDona('sessao-a', conversa()));
+          const r = p.pedir();
+          confere('PLANO POR SESSAO ' + canal + ' escalado da sessão A barra a entrega da sessão A → decisao_pendente', recusou(r, 'decisao_pendente'), r);
+          semGravar(p, 'PLANO POR SESSAO ' + canal + ' da dona');
+        }
+        // 6c. Mensagem nova do humano na conversa da dona NÃO resolve a marca (só o registrar_plano destrava).
+        {
+          const p = honesto();
+          const tr = conversa();
+          pedido(p, nomeDe('sessao-a'), marcaDona('sessao-a', tr, { humanas: 1 }));
+          fs.appendFileSync(tr, humana('Pode seguir com o plano novo.'));
+          const r = p.pedir();
+          confere('PLANO POR SESSAO ' + canal + ' da dona + resposta do humano na conversa continua barrando → decisao_pendente',
+            recusou(r, 'decisao_pendente') && naFila(p, nomeDe('sessao-a')) && sub(p, 'respondidas').length === 0, r);
+        }
+        // 6d. Marca da dona sem transcript (gravada antes desta mudança): segue barrando a dona.
+        {
+          const p = honesto();
+          pedido(p, nomeDe('sessao-a'), marcaDona('sessao-a'));
+          const r = p.pedir();
+          confere('PLANO POR SESSAO ' + canal + ' da dona sem transcript continua barrando → decisao_pendente', recusou(r, 'decisao_pendente') && naFila(p, nomeDe('sessao-a')), r);
+        }
+        // 6e. Transcript da dona morto (sumiu / virou link / grande demais): NÃO vira órfã. Continua barrando a dona
+        // (e fica na fila, sem ir para orfas/) e continua sem barrar a sessão B.
+        const vivo = conversa();
+        const link = path.join(base, 'conversa-link-' + canal + '.jsonl');
+        try { fs.symlinkSync(vivo, link); } catch (e) { /* fica sem o link: o caso abaixo falha */ }
+        const grande = path.join(base, 'conversa-grande-' + canal + '.jsonl');
+        fs.writeFileSync(grande, ''); fs.truncateSync(grande, 256 * 1024 * 1024 + 1); // esparso: acima de MAX_TRANSCRICAO
+        for (const [como, tr] of [['sumiu', path.join(base, 'conversa-que-sumiu-' + canal + '.jsonl')], ['link', link], ['grande', grande]]) {
+          {
+            const p = honesto();
+            pedido(p, nomeDe('sessao-a'), marcaDona('sessao-a', tr));
+            const r = p.pedir();
+            confere('PLANO POR SESSAO ' + canal + ' com transcript da dona morto (' + como + ') continua barrando a dona → decisao_pendente',
+              recusou(r, 'decisao_pendente') && naFila(p, nomeDe('sessao-a')) && sub(p, 'orfas').length === 0, r);
+          }
+          {
+            const p = honesto();
+            pedido(p, nomeDe('sessao-z'), marcaDona('sessao-z', tr));
+            const r = p.pedir();
+            confere('PLANO POR SESSAO ' + canal + ' com transcript da dona morto (' + como + ') não barra a sessão B', r.rc === 0 && okDe(r) === idDe(p), r);
+            confere('PLANO POR SESSAO ' + canal + ' marca da dona morta (' + como + ') não vira órfã',
+              naFila(p, nomeDe('sessao-z')) && sub(p, 'orfas').length === 0, JSON.stringify(arqsDe(decisoes(p))));
+          }
+        }
+      }
       // Pasta de decisões vazia (ou só com lixo não .json) não barra.
       const p = honesto();
       pedido(p, 'toolu_01Eee.json.123.tmp', 'x');
@@ -1513,6 +1582,51 @@ try {
         red(p, 'tests/a.test.js', NOVO2, { trailers: CORR + muda([['tests/a.test.js', VELHO_A], ['tests/a.test.js', VELHO_A]]).trailers }); green(p); });
       casoC('corrige com Muda-teste novo fora de testes.pasta', p => { red(p, 'tests/c.test.js', NOVO);
         red(p, 'tests/c.test.js', NOVO2, { extra: { 'src/z.test.js': 'w\n' }, trailers: CORR + muda([['src/z.test.js', 'z\n']]).trailers }); green(p, 'tests/c.test.js'); });
+    }
+    // ---------- COBERTURA (19/12): teste de cobertura para comportamento que já existe (registrar_cobertura) ----------
+    // O balcão grava "COBERTURA: <teste> sha256=<h>", linha vazia, "Passo: N" e os trailers Sessao/Despacho (despacho de
+    // registrar_cobertura). A condição 7 aceita esse commit só assim: um teste de testes.pasta, novo (A) ou existente (M)
+    // em que só se acrescentaram linhas (as do pai seguem, na mesma ordem), com o sha256 do assunto, fora de RED pendente.
+    {
+      const VELHO = 'require("assert")(1)\n', MAIS = 'require("assert")(2)\n';
+      const cob = (p, teste, conteudo, { trailers = 'Passo: 1\n' + tr(), extra = {}, hash = sha(conteudo), usado } = {}) => {
+        grava(p, { [teste]: conteudo, ...extra }); commit(p, 'COBERTURA: ' + teste + ' sha256=' + hash + '\n\n' + trailers, { usado });
+      };
+      const preparo = p => { grava(p, { 'tests/a.test.js': VELHO, 'src/z.test.js': 'z\n' }); commit(p, 'base 2'); p.git('checkout', '-q', '-b', 'trabalho'); };
+      const casoK = (nome, token, montar) => {
+        const p = projeto(); preparo(p); montar(p);
+        const r = p.pedir();
+        confere('COBERTURA: ' + nome + ' → ' + token, recusou(r, token), r);
+      };
+      // Controles: acréscimo em teste existente (linha antes e depois) + teste novo + RED/GREEN; e só COBERTURA.
+      {
+        const p = projeto(); preparo(p);
+        cob(p, 'tests/a.test.js', 'require("assert")(3)\n' + VELHO + MAIS);
+        cob(p, 'tests/c.test.js', MAIS, { trailers: 'Passo: 2\n' + tr() });
+        red(p, 'tests/b.test.js'); green(p, 'tests/b.test.js');
+        const r = p.pedir();
+        confere('COBERTURA controle: COBERTURA (M, só acréscimo) + COBERTURA (A) + RED + GREEN → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
+        let reg = null;
+        try { reg = JSON.parse(fs.readFileSync(path.join(p.entregas, p.nome, okDe(r) + '.json'), 'utf8')); } catch (e) {}
+        confere('COBERTURA controle: registro lista os commits COBERTURA com tipo COBERTURA',
+          reg && JSON.stringify(reg.commits.map(c => c.tipo)) === '["COBERTURA","COBERTURA","RED","GREEN"]', reg && reg.commits);
+      }
+      {
+        const p = projeto(); preparo(p);
+        cob(p, 'tests/a.test.js', VELHO + MAIS);
+        const r = p.pedir();
+        confere('COBERTURA controle: só um commit COBERTURA → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
+      }
+      casoK('COBERTURA sem Passo', 'commit_estranho', p => { cob(p, 'tests/a.test.js', VELHO + MAIS, { trailers: tr() }); });
+      casoK('COBERTURA com outra linha no corpo', 'commit_estranho', p => { cob(p, 'tests/a.test.js', VELHO + MAIS, { trailers: 'Passo: 1\nObs: x\n' + tr() }); });
+      casoK('COBERTURA que remove linha do teste', 'commit_estranho', p => { cob(p, 'tests/a.test.js', MAIS); });
+      casoK('COBERTURA que altera linha do teste', 'commit_estranho', p => { cob(p, 'tests/a.test.js', VELHO.replace('1', '5') + MAIS); });
+      casoK('COBERTURA que toca código junto', 'commit_estranho', p => { cob(p, 'tests/a.test.js', VELHO + MAIS, { extra: { 'src/a.js': 'x\n' } }); });
+      casoK('COBERTURA fora de testes.pasta', 'commit_estranho', p => { cob(p, 'src/z.test.js', 'z\nw\n'); });
+      casoK('COBERTURA com sha256 que não bate', 'commit_estranho', p => { cob(p, 'tests/a.test.js', VELHO + MAIS, { hash: sha('outro') }); });
+      casoK('COBERTURA sobre RED pendente (GREEN depois)', 'commit_estranho', p => { red(p, 'tests/b.test.js'); cob(p, 'tests/a.test.js', VELHO + MAIS); green(p, 'tests/b.test.js'); });
+      casoK('COBERTURA com despacho de outra ferramenta', 'commit_sem_sessao', p => {
+        cob(p, 'tests/a.test.js', VELHO + MAIS, { usado: reg => { reg.tool_name = 'mcp__balcao__registrar_red'; } }); });
     }
     // ---------- Item 8: o canário de ferramentas saiu da entrega: um registro CANARIO_FALHOU nas portas não barra. ----------
     {

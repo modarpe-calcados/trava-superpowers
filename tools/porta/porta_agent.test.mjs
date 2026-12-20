@@ -1,12 +1,13 @@
-// porta_agent.test.mjs - porta do Agent (PreToolUse de Agent/Task), regra simples:
-// a Skill superpowers:dispatching-parallel-agents foi invocada na sessão (com resultado sem erro) antes do
-// primeiro Agent/Task; uma vez invocada, libera o resto da sessão. Ajudante também pode abrir Agent.
+// porta_agent.test.mjs - porta do Agent (PreToolUse de Agent/Task), regras: dispatching-parallel-agents E
+// (executing-plans OU subagent-driven-development) invocadas na sessão antes do Agent. O ajudante soma o
+// transcript da sessão e o próprio. Ajudante também pode abrir Agent.
 // Uso: node --test tools/porta/porta_agent.test.mjs   (PORTA_DIR troca a pasta dos ganchos, para sabotagem)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { tmpd } from './tmp_teste.mjs'
 import { raizGerenciada, gravaRoot, skillMd, baseGerenciada, baseSkill } from './gerenciada_teste.mjs'
@@ -27,11 +28,17 @@ const usoAgent = (id, mid, ag) => ({ type: 'assistant', ...dono(ag), uuid: 'u' +
   message: { id: mid, role: 'assistant', content: [{ type: 'tool_use', id, name: 'Agent', input: { prompt: 'x' } }] } })
 const prompt = texto => ({ type: 'user', isSidechain: false, uuid: 'p' + texto.length, message: { role: 'user', content: texto } })
 const BOM = [usoSkill('toolu_S1'), resultado('toolu_S1')]
+// SKILLS TODAS: Agent/Task exige dispatching-parallel-agents E (executing-plans OU subagent-driven-development).
+// cenario põe executing-plans (com resultado OK) no início do transcript do principal, para que nos testes antigos
+// a única coisa em jogo continue sendo dispatching-parallel-agents; { plano: false } tira.
+const EXEC = 'superpowers:executing-plans'
+const SDD = 'superpowers:subagent-driven-development'
+const PLANO = [usoSkill('toolu_P0', EXEC), resultado('toolu_P0')]
 
-function cenario(principal = [], ajudante = null) {
+function cenario(principal = [], ajudante = null, { plano = true } = {}) {
   const dir = tmpd('porta-agent-')
   const tp = path.join(dir, SESSAO + '.jsonl')
-  fs.writeFileSync(tp, principal.map(l => JSON.stringify(l)).join('\n') + '\n')
+  fs.writeFileSync(tp, [...(plano ? PLANO : []), ...principal].map(l => JSON.stringify(l)).join('\n') + '\n')
   if (ajudante) {
     const sub = path.join(dir, SESSAO, 'subagents'); fs.mkdirSync(sub, { recursive: true })
     fs.writeFileSync(path.join(sub, `agent-${AGENTE}.jsonl`), ajudante.map(l => JSON.stringify(l)).join('\n') + '\n')
@@ -44,7 +51,9 @@ function roda(ent, args = []) {
   const r = spawnSync(process.execPath, [HOOK, ...args], { input: typeof ent === 'string' ? ent : JSON.stringify(ent), encoding: 'utf8', timeout: 20000 })
   return { rc: r.status, err: r.stderr || '' }
 }
-const real = (nome, sid) => { const d = tmpd('porta-real-'); const p = path.join(d, sid + '.jsonl'); fs.copyFileSync(path.join(AQUI, 'fixtures', nome), p); return p }
+// transcript real copiado; com o plano (executing-plans) acrescentado no fim, como nos cenários
+const real = (nome, sid) => { const d = tmpd('porta-real-'); const p = path.join(d, sid + '.jsonl'); fs.copyFileSync(path.join(AQUI, 'fixtures', nome), p)
+  fs.appendFileSync(p, PLANO.map(l => JSON.stringify(l) + '\n').join('')); return p }
 
 test('principal com a Skill invocada abre Agent e Task', () => {
   assert.equal(roda(entrada(cenario(BOM))).rc, 0)
@@ -68,6 +77,25 @@ test('ajudante pode abrir Agent quando a Skill foi invocada na sessão (pelo pri
 test('ajudante que invocou a Skill ele mesmo pode abrir Agent', () => {
   const r = roda(entrada(cenario([], [usoSkill('toolu_S2', SKILL, AGENTE), resultado('toolu_S2', AGENTE)]), { agent_id: AGENTE }))
   assert.equal(r.rc, 0, r.err)
+})
+
+// SKILL AJUDANTE (d) (19/12): ajudante de WORKFLOW grava em <sessão>/subagents/workflows/<wf>/agent-<id>.jsonl.
+// Procura no 1º nível e nos workflows; vale UM acerto só (dois = nega).
+const arqWorkflow = (tp, wf, ag = AGENTE) => path.join(path.dirname(tp), SESSAO, 'subagents', 'workflows', wf, `agent-${ag}.jsonl`)
+const gravaLinhas = (f, linhas) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, linhas.map(l => JSON.stringify(l)).join('\n') + '\n') }
+
+test('SKILL AJUDANTE (d): ajudante de workflow que invocou a Skill ele mesmo pode abrir Agent', () => {
+  const tp = cenario([prompt('x')])
+  gravaLinhas(arqWorkflow(tp, 'wf_a1b2'), [usoSkill('toolu_S2', SKILL, AGENTE), resultado('toolu_S2', AGENTE)])
+  const r = roda(entrada(tp, { agent_id: AGENTE }))
+  assert.equal(r.rc, 0, r.err)
+})
+
+test('SKILL AJUDANTE (d): o mesmo ajudante no 1º nível e num workflow é negado', () => {
+  const tp = cenario([prompt('x')], [usoSkill('toolu_S2', SKILL, AGENTE), resultado('toolu_S2', AGENTE)])
+  gravaLinhas(arqWorkflow(tp, 'wf_c3'), [usoSkill('toolu_S3', SKILL, AGENTE), resultado('toolu_S3', AGENTE)])
+  const r = roda(entrada(tp, { agent_id: AGENTE }))
+  assert.equal(r.rc, 2); assert.match(r.err, /mais de um/)
 })
 
 test('ajudante sem Skill em lugar nenhum da sessão é negado', () => {
@@ -145,4 +173,114 @@ test('nome curto: sem mensagem de base, com base pessoal, de projeto ou de outro
 test('prefixado continua abrindo Agent com qualquer raiz, até inválida', () => {
   assert.equal(roda(entrada(cenario(BOM)), ['--raiz-gerenciada', tmpd('gerenciada-vazia-')]).rc, 0)
   assert.equal(roda(entrada(cenario(BOM)), ['--raiz-gerenciada', 'relativa']).rc, 0)
+})
+
+// TRANSCRIPT GRANDE (19/12): a porta lê o transcript em streaming, sem teto. Acima de ~512 MB o readFileSync em
+// texto estourava (ERR_STRING_TOO_LONG = "ilegível" para sempre); aqui o enchimento é de 65 MB (o caso de 512 MB foi
+// conferido à parte, no transcript real): a Skill depois do enchimento conta, e "Skill e Agent na mesma resposta"
+// continua achando o tool_use do próprio Agent depois do enchimento.
+test('TRANSCRIPT GRANDE: Skill depois de 65 MB de conversa conta; mesma resposta continua recusada', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'porta_agent-grande-'))
+  try {
+    const corpo = 'conteúdo lido ' + 'ação€'.repeat(10900)
+    const bloco = JSON.stringify({ type: 'assistant', isSidechain: false, message: { id: 'mf', role: 'assistant', content: [{ type: 'tool_use', id: 'tf', name: 'Read', input: {} }] } }) + '\n' +
+      JSON.stringify({ type: 'user', isSidechain: false, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tf', content: corpo }] } }) + '\n'
+    // <d>/<n>/<SESSAO>.jsonl = ~65 MB de enchimento + <depois>
+    const grande = (n, depois) => {
+      const tp = path.join(d, n, SESSAO + '.jsonl'); fs.mkdirSync(path.dirname(tp))
+      const fd = fs.openSync(tp, 'w')
+      try { let b = 0; while (b < 65 * 1024 * 1024) b += fs.writeSync(fd, bloco); fs.writeSync(fd, depois.map(l => JSON.stringify(l) + '\n').join('')) } finally { fs.closeSync(fd) }
+      return tp
+    }
+    let r = roda(entrada(grande('a', [...PLANO, usoSkill('toolu_S9'), resultado('toolu_S9')])))
+    assert.equal(r.rc, 0, r.err)
+    r = roda(entrada(grande('b', [...PLANO, usoSkill('toolu_S8', undefined, undefined, 'mX'), resultado('toolu_S8'), usoAgent('toolu_AG', 'mX')])))
+    assert.ok(r.rc === 2 && /mesma resposta/.test(r.err), 'Skill e Agent na mesma resposta (depois do enchimento) devia recusar: ' + r.err)
+  } finally { fs.rmSync(d, { recursive: true, force: true }) }
+})
+
+// SKILLS TODAS (T8): Agent/Task exige dispatching-parallel-agents E (executing-plans OU subagent-driven-development).
+// A recusa cita só o que falta; skill do plano na mesma resposta do Agent não conta.
+const semPlano = (linhas, ajudante = null) => cenario(linhas, ajudante, { plano: false })
+const OU_PLANO = /superpowers:executing-plans ou superpowers:subagent-driven-development/
+
+test('SKILLS TODAS principal sem nenhuma: a recusa cita dispatching e a skill do plano', () => {
+  const r = roda(entrada(semPlano([prompt('x')])))
+  assert.equal(r.rc, 2, r.err); assert.match(r.err, /dispatching-parallel-agents/); assert.match(r.err, OU_PLANO)
+})
+
+test('SKILLS TODAS principal só com dispatching é negado e a recusa cita só a skill do plano', () => {
+  for (const tool_name of ['Agent', 'Task']) {
+    const r = roda(entrada(semPlano(BOM), { tool_name }))
+    assert.equal(r.rc, 2, tool_name + ' passou sem a skill do plano: ' + r.err)
+    assert.match(r.err, OU_PLANO); assert.doesNotMatch(r.err, /dispatching-parallel-agents/, 'dispatching foi invocada; não pode aparecer como falta')
+  }
+})
+
+test('SKILLS TODAS principal só com a skill do plano é negado e a recusa cita só dispatching', () => {
+  const r = roda(entrada(cenario([prompt('x')])))
+  assert.equal(r.rc, 2, r.err); assert.match(r.err, /dispatching-parallel-agents/); assert.doesNotMatch(r.err, /executing-plans/)
+})
+
+test('SKILLS TODAS principal com dispatching e executing-plans OU subagent-driven-development abre Agent', () => {
+  assert.equal(roda(entrada(semPlano([...BOM, usoSkill('toolu_P1', EXEC), resultado('toolu_P1')]))).rc, 0)
+  const r = roda(entrada(semPlano([...BOM, usoSkill('toolu_P1', SDD), resultado('toolu_P1')])))
+  assert.equal(r.rc, 0, r.err)
+})
+
+test('SKILLS TODAS skill do plano na mesma resposta do Agent é negada (mesmo com dispatching antes)', () => {
+  const r = roda(entrada(semPlano([...BOM, usoSkill('toolu_P1', EXEC, undefined, 'mX'), resultado('toolu_P1'), usoAgent('toolu_AG', 'mX')])))
+  assert.equal(r.rc, 2, r.err); assert.match(r.err, /mesma resposta/); assert.match(r.err, /executing-plans/)
+})
+
+test('SKILLS TODAS skill do plano com erro ou sem resultado não conta', () => {
+  assert.equal(roda(entrada(semPlano([...BOM, usoSkill('toolu_P1', EXEC), resultado('toolu_P1', undefined, true)]))).rc, 2)
+  assert.equal(roda(entrada(semPlano([...BOM, usoSkill('toolu_P1', EXEC)]))).rc, 2)
+})
+
+test('SKILLS TODAS ajudante: sem a skill do plano na sessão é negado; com ela no próprio arquivo ou no do principal abre Agent', () => {
+  const aj = [usoSkill('toolu_S2', SKILL, AGENTE), resultado('toolu_S2', AGENTE)]
+  let r = roda(entrada(semPlano([prompt('x')], aj), { agent_id: AGENTE }))
+  assert.equal(r.rc, 2, 'ajudante passou sem a skill do plano: ' + r.err); assert.match(r.err, OU_PLANO)
+  r = roda(entrada(semPlano([prompt('x')], [...aj, usoSkill('toolu_P2', SDD, AGENTE), resultado('toolu_P2', AGENTE)]), { agent_id: AGENTE }))
+  assert.equal(r.rc, 0, 'plano no arquivo do ajudante: ' + r.err)
+  r = roda(entrada(cenario([prompt('x')], aj), { agent_id: AGENTE }))
+  assert.equal(r.rc, 0, 'plano no transcript do principal: ' + r.err)
+})
+
+// Revisão (menores 1, 2 e 3): grupo "OU", texto da recusa e ausência de estado preso.
+test('SKILLS TODAS Agent grupo OU: executing-plans antes basta, mesmo com a outra (ou a mesma) na resposta do Agent', () => {
+  for (const naMesma of [SDD, EXEC]) {
+    const r = roda(entrada(semPlano([...BOM, usoSkill('toolu_E1', EXEC, undefined, 'mE1'), resultado('toolu_E1'),
+      usoSkill('toolu_D1', naMesma, undefined, 'mX'), resultado('toolu_D1'), usoAgent('toolu_AG', 'mX')])))
+    assert.equal(r.rc, 0, naMesma + ' na mesma resposta derrubou o executing-plans de antes: ' + r.err)
+  }
+})
+
+test('SKILLS TODAS Agent: a recusa diz para invocar UMA Skill de cada item', () => {
+  const r = roda(entrada(semPlano([prompt('x')])))
+  assert.equal(r.rc, 2, r.err)
+  assert.match(r.err, /Invoque uma Skill de cada item/)
+  assert.doesNotMatch(r.err, /Invoque cada uma/)
+})
+
+// resultado de um Agent: a recusa da porta (texto como conteúdo, is_error true)
+const resAgent = (id, ag, recusa) => ({ type: 'user', ...dono(ag), uuid: 'r' + id,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: recusa }] }, toolUseResult: recusa })
+
+test('SKILLS TODAS Agent recusa → invoca a skill do plano numa resposta seguinte → o mesmo Agent passa (sem estado preso)', () => {
+  for (const ag of [undefined, AGENTE]) {
+    const quem = ag ? 'ajudante' : 'principal'
+    const base = ag ? [usoSkill('toolu_S2', SKILL, AGENTE), resultado('toolu_S2', AGENTE)] : BOM
+    const grava = linhas => ag ? semPlano([prompt('x')], linhas) : semPlano(linhas)
+    const ent = id => entrada(grava.tp, { tool_use_id: id, ...(ag ? { agent_id: AGENTE } : {}) })
+    const antes = [...base, usoAgent('toolu_A1', 'mA1', ag)]
+    grava.tp = grava(antes)
+    const r1 = roda(ent('toolu_A1'))
+    assert.equal(r1.rc, 2, quem + ': Agent passou sem a skill do plano: ' + r1.err)
+    grava.tp = grava([...antes, resAgent('toolu_A1', ag, r1.err), usoSkill('toolu_P3', SDD, ag, 'mP3'), resultado('toolu_P3', ag),
+      usoAgent('toolu_A2', 'mA2', ag)])
+    const r2 = roda(ent('toolu_A2'))
+    assert.equal(r2.rc, 0, quem + ': depois da recusa e da skill do plano o Agent continua preso: ' + r2.err)
+  }
 })

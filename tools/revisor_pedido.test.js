@@ -126,7 +126,16 @@ const basePlano = () => ({
   confere('plano: o pedido da sessão vai FORA e ANTES das etiquetas', u.includes('PEDIDO_OK') && u.indexOf('PEDIDO_OK') < u.indexOf(abre), u);
   // PEDIDO VIVO (18/12): o pedido são TODAS as mensagens do humano; o revisor tem de saber que a mais nova vale.
   confere('plano: o título do pedido diz que são as mensagens do humano e que a mais recente vale',
-    /# Pedido da sessão \(todas as mensagens do humano, em ordem; a mais recente vale/.test(u) && !u.includes('1ª mensagem'), u.slice(0, 200));
+    /# Pedido da sessão \(as mensagens do humano, em ordem; a mais recente vale/.test(u) && !u.includes('1ª mensagem'), u.slice(0, 200));
+  // M1 (revisão, 19/12): o título não diz mais "todas as mensagens do humano": inclui as de outra sessão (e a semente),
+  // rotuladas e citadas com "> ".
+  const titulo = (u.match(/^# Pedido da sessão[^\n]*/m) || [''])[0];
+  confere('plano: o título do pedido diz que inclui mensagens de outra sessão, rotuladas e citadas com "> "',
+    !/todas as mensagens do humano/.test(titulo) && /outra sessão/.test(titulo) && /rotulad/.test(titulo) && /citad[ao]s com "> "/.test(titulo), titulo);
+  // I1/I2 (revisão, 19/12): a seção "já aceitas" saiu; jaAceitas não existe mais no pedido.
+  const qJa = tenta(() => montarPedidoPlano(Object.assign(basePlano(), { jaAceitas: 'JA_ACEITAS_NAO_ENTRA_1a2b' }), { gerarNonce: fixo }));
+  confere('plano: jaAceitas não entra no pedido (recurso removido)',
+    !String((qJa && qJa.usuario) || '').includes('JA_ACEITAS_NAO_ENTRA_1a2b') && !/já aceitas/.test(String((qJa && qJa.usuario) || '')), qJa);
   confere('plano: campos fora da lista (justificativa, diff, spec, teste) não entram',
     !/MARCA_(X|DIFF|SPEC|TESTE)/.test(u + p.sistema), u);
   confere('plano: prompt_sha256 = sha256 de {sistema, usuario}', p.prompt_sha256 === sha256(JSON.stringify({ sistema: p.sistema, usuario: p.usuario })), p.prompt_sha256);

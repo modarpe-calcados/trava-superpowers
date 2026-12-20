@@ -40,6 +40,9 @@ arquivo_de() { # $1 = tipo → caminho relativo à RAIZ em $f; rc 1 se o tipo fo
     cliente) f=tools/balcao.test.js ;;
     entrt) f=tools/entregar.test.js ;;
     pask) f=tools/porta/porta_skill_aceita.mjs ;;
+    porta) f=tools/porta/porta.mjs ;;
+    portastop) f=tools/porta/porta_stop.mjs ;;
+    portaagent) f=tools/porta/porta_agent.mjs ;;
     revp) f=tools/revisor_pedido.js ;;
     *) return 1 ;;
   esac
@@ -124,6 +127,13 @@ if [ "${1:-}" = "--job" ]; then
     node --test tools/porta/porta_skill_aceita.test.mjs tools/porta/porta.test.mjs tools/porta/porta_agent.test.mjs \
       tools/porta/porta_stop.test.mjs > "$j/saida" 2>&1; prc=$?
     [ "$prc" -eq 0 ] || echo "FALHA: tools/porta reprovou (rc=$prc)" >> "$j/saida"; (exit "$prc")
+  # PORTA COBERTURA: a porta do balcão (porta.mjs) e a do Stop (porta_stop.mjs), cada uma julgada só pelo seu teste;
+  # a linha FALHA leva o nome dos testes reprovados (prova de que mordeu o teste próprio da regra).
+  elif [ "$tipo" = porta ] || [ "$tipo" = portastop ] || [ "$tipo" = portaagent ]; then
+    case "$tipo" in porta) tp=tools/porta/porta.test.mjs ;; portastop) tp=tools/porta/porta_stop.test.mjs ;; *) tp=tools/porta/porta_agent.test.mjs ;; esac
+    node --test --test-reporter=spec "$tp" > "$j/saida" 2>&1; prc=$?
+    reprov="$(grep -a '^✖ ' "$j/saida" | grep -av 'failing tests' | sed 's/ ([0-9.]*ms)$//' | sort -u | paste -sd ';' -)"
+    [ "$prc" -eq 0 ] || echo "FALHA: $tp reprovou (rc=$prc): $reprov" >> "$j/saida"; (exit "$prc")
   # AJ-SAB: o próprio motor (julgamento de prazo) e a marca dos helpers; quem julga é tools/sabotar_prazo.sh.
   # rc 0 = a sabotagem sobreviveu; rc ≠ 0 = o teste do motor pegou (ganha uma linha FALHA para o julga ler).
   elif [ "$tipo" = motor ] || [ "$tipo" = motorc ] || [ "$tipo" = prazoj ] || [ "$tipo" = runnerq ]; then
@@ -160,6 +170,9 @@ sabota_entrb() { enfileira entrb "$@"; }   # (ver abaixo)
 sabota_entrbal() { enfileira entrbal "$@"; }   # A4.1.11: tools/entregar.js julgado pelo controle positivo de balcao.test.js   # A4.1: a cola do --entregar no balcao.js; mordida = entregar.test.js falha
 sabota_cliente() { enfileira cliente "$@"; }   # cliente MCP da suíte (tools/balcao.test.js), julgado pela própria suíte
 sabota_pask() { enfileira pask "$@"; }    # PORTA-CURTO: tools/porta/porta_skill_aceita.mjs, julgado pela unidade + as três portas
+sabota_porta() { enfileira porta "$@"; }    # PORTA COBERTURA: tools/porta/porta.mjs, julgado por porta.test.mjs
+sabota_portastop() { enfileira portastop "$@"; }    # PORTA COBERTURA: tools/porta/porta_stop.mjs, julgado por porta_stop.test.mjs
+sabota_portaagent() { enfileira portaagent "$@"; }    # SKILL AJUDANTE (d): tools/porta/porta_agent.mjs, julgado por porta_agent.test.mjs
 sabota_revp() { enfileira revp "$@"; }    # PEDIDO VIVO: tools/revisor_pedido.js, julgado pela unidade dentro da suíte
 sabota_entrt() { enfileira entrt "$@"; }   # HIGIENE-GIT: helpers git de tools/entregar.test.js, julgados pela própria suíte
 sabota_motor() { enfileira motor "$@"; }   # AJ-SAB: tools/sabotar.sh; mordida = sabotar_prazo.sh falha
@@ -724,7 +737,7 @@ sabota "AJDR R3 mantido conta sem discordo" "k !== undefined && discordados.incl
 sabota "AJDR R3 contagem não acumula" "Number((anterior && anterior.mantidos && anterior.mantidos[k]) || 0) + 1" "s#Number((anterior \&\& anterior.mantidos \&\& anterior.mantidos\[k\]) || 0) + 1#1#"
 sabota "AJDR R3 escala na 1ª vez" "if (mantidos[p.n] < LIMITE_MANTIDO) continue;" "s#if (mantidos\[p.n\] < LIMITE_MANTIDO) continue;#if (mantidos[p.n] < 1) continue;#"
 sabota "AJDR R3 escalada sem marcador" "try { escalarRevisao(pend, p," "s#try { escalarRevisao(pend, p,#try { if (0) escalarRevisao(pend, p,#"
-sabota "AJDR R3 marcador 0644" "function escalarRevisao(pend, ponto, discordancia) {" "/^function escalarRevisao/,/^}/s#fs.chmodSync(tmp, 0o600);#fs.chmodSync(tmp, 0o644);#"
+sabota "AJDR R3 marcador 0644" "function escalarRevisao(pend, ponto, discordancia, ctx = null) {" "/^function escalarRevisao/,/^}/s#fs.chmodSync(tmp, 0o600);#fs.chmodSync(tmp, 0o644);#"
 sabota "AJDR R3 resumo sem o motivo do autor" "uma(discordancia && discordancia.motivo).slice(0, 500)" "s#uma(discordancia \&\& discordancia.motivo).slice(0, 500)#''#"
 sabota "AJDR R3 recusa não avisa a escalada" "escalada = '\nrevisao_escalada" "s#escalada = '\\\\nrevisao_escalada#escalada = '\\\\nrevisao#"
 # REV-I1: a escalada pendente bloqueia o GREEN (ilegível = escalado; antes do ESGOTADO).
@@ -820,11 +833,11 @@ sabota "LIVRES-2 juntar ignora mudanças fora dos livres" "    if (ruins.length)
 sabota "LIVRES-2 juntar desfeito perde os livres pendentes" "    if (hLivres !== h0) git('reset', '-q', h0);" "s#    if (hLivres !== h0) git('reset', '-q', h0);#    ;#"
 # PEDIDO VIVO + SAÍDA NA CONVERSA (18/12): o revisor do plano lê TODAS as mensagens do humano (origin human), e o
 # plano escalado destrava só com mensagem NOVA do humano nesta conversa (nada mais destrava).
-sabota "PEDIDO VIVO só a 1ª mensagem do humano" "  const msgs = semente && !semente.humana ? [semente.texto].concat(textos) : textos;" "s#\[semente.texto\].concat(textos) : textos;#[semente.texto].concat(textos) : textos.slice(0, 1);#"
+sabota "PEDIDO VIVO só a 1ª mensagem do humano" "    ordem.push({ tipo: 'humana', texto: t, ms: msDe(o.timestamp) });" "s#    ordem.push({ tipo: 'humana', texto: t, ms: msDe(o.timestamp) });#    if (!humanas.length) ordem.push({ tipo: 'humana', texto: t, ms: msDe(o.timestamp) });#"
 sabota "PEDIDO VIVO aceita mensagem sem origin humano" "    if (!o.origin || o.origin.kind !== 'human') continue;" "s#    if (!o.origin || o.origin.kind !== 'human') continue;#    ;#"
 sabota "PEDIDO VIVO aceita resumo da compactação" "o.isSidechain || o.isCompactSummary || !o.message" "s#o.isSidechain || o.isCompactSummary || !o.message#o.isSidechain || !o.message#"
 sabota "PEDIDO VIVO aceita linha meta" "if (!o || o.type !== 'user' || o.isMeta || o.isSidechain || o.isCompactSummary" "s#if (!o || o.type !== 'user' || o.isMeta || o.isSidechain || o.isCompactSummary#if (!o || o.type !== 'user' || o.isSidechain || o.isCompactSummary#"
-sabota "PEDIDO VIVO sessão longa corta a mais recente" "txt.slice(txt.length - MAX_PEDIDO_SESSAO)" "s#txt.slice(txt.length - MAX_PEDIDO_SESSAO)#txt.slice(0, MAX_PEDIDO_SESSAO)#"
+sabota "PEDIDO VIVO sessão longa corta a mais recente" "  for (let i = blocos.length - 1; i >= 0; i--) if (blocos[i].tipo === 'humana') { iH = i; break; }" "s#  for (let i = blocos.length - 1; i >= 0; i--) if (blocos\[i\].tipo === 'humana') { iH = i; break; }#  for (let i = 0; i < blocos.length; i++) if (blocos[i].tipo === 'humana') { iH = i; break; }#"
 sabota "SAÍDA registrar_plano não destrava pela conversa" "  if (planoEscalado(ctx.sessao) && !destravarPelaConversa(ctx)) return recusa(MSG_ESCALADO);" "s#  if (planoEscalado(ctx.sessao) && !destravarPelaConversa(ctx)) return recusa(MSG_ESCALADO);#  if (planoEscalado(ctx.sessao)) return recusa(MSG_ESCALADO);#"
 sabota "SAÍDA destrava sem mensagem nova do humano" "  } else if (n <= marca.humanas) return false;" "s#  } else if (n <= marca.humanas) return false;#  } else if (n < marca.humanas) return false;#"
 sabota "SAÍDA marcador antigo destrava direto" "!Number.isSafeInteger(marca.humanas)) {" "s#!Number.isSafeInteger(marca.humanas)) {#!Number.isSafeInteger(marca.humanas)) { return true;#"
@@ -852,15 +865,15 @@ sabota "DECISAO VIVA pedido que não dá para ler vira órfão" "      if (!outr
 sabota_entrb "DECISAO VIVA no entregar pedido que não dá para ler vira órfão" "      if (!outroCanalDecisao(nome)) continue;" "s#^      if (!outroCanalDecisao(nome)) continue;#      ;#"
 sabota_entr "DECISAO VIVA pedido de outra sessão barra" "d.global !== false || sessoes.has(d.sessao)" "s#d.global !== false || sessoes.has(d.sessao)#true#"
 sabota_entr "DECISAO VIVA pedido da sessão da entrega não barra" "d.global !== false || sessoes.has(d.sessao)" "s#d.global !== false || sessoes.has(d.sessao)#d.global !== false#"
-sabota_revp "PEDIDO VIVO título volta a 1ª mensagem" "todas as mensagens do humano, em ordem; a mais recente vale quando muda o rumo" "s#todas as mensagens do humano, em ordem; a mais recente vale quando muda o rumo#1ª mensagem do humano#"
+sabota_revp "PEDIDO VIVO título volta a 1ª mensagem" "as mensagens do humano, em ordem; a mais recente vale quando muda o rumo" "s#as mensagens do humano, em ordem; a mais recente vale quando muda o rumo#1ª mensagem do humano#"
 # TAG_SEMENTE (18/12): a 1ª mensagem de usuário (com origin de qualquer kind) é a semente e vai ao revisor; depois dela
 # só origin human. Destravar a escalada continua contando SÓ humanas (a semente não conta, nem na escalada nem depois).
-sabota "SEMENTE pedido ignora a semente" "  const msgs = semente && !semente.humana ? [semente.texto].concat(textos) : textos;" "s#  const msgs = semente && !semente.humana ? \[semente.texto\].concat(textos) : textos;#  const msgs = textos;#"
-sabota "SEMENTE semente humana duplica no pedido" "  const msgs = semente && !semente.humana ? [semente.texto].concat(textos) : textos;" "s#  const msgs = semente && !semente.humana ?#  const msgs = semente ?#"
+sabota "SEMENTE pedido ignora a semente" "        if (!semente.humana) ordem.push({ tipo: 'semente', texto: t });" "s#        if (!semente.humana) ordem.push({ tipo: 'semente', texto: t });#        ;#"
+sabota "SEMENTE semente humana duplica no pedido" "        if (!semente.humana) ordem.push({ tipo: 'semente', texto: t });" "s#        if (!semente.humana) ordem.push#        if (true) ordem.push#"
 sabota "SEMENTE semente conta para destravar" "  let hs; try { hs = humanasComHorario(ctx.transcript); } catch (e) { return false; }" "s#try { hs = humanasComHorario(ctx.transcript); }#try { const s = mensagensDaSessao(ctx.transcript); hs = (s.semente \&\& !s.semente.humana ? [{ texto: s.semente.texto, ms: NaN }] : []).concat(s.humanas); }#"
 sabota "SEMENTE semente conta na escalada" "  let humanas = null; try { humanas = mensagensDoHumano(ctx.transcript).length; } catch (e) {}" "s#try { humanas = mensagensDoHumano(ctx.transcript).length; }#try { const s = mensagensDaSessao(ctx.transcript); humanas = s.humanas.length + (s.semente \&\& !s.semente.humana ? 1 : 0); }#"
-sabota "SEMENTE task-notification posterior entra no pedido" "    if (primeira) { primeira = false; if (o.origin" "s#    if (primeira) { primeira = false; if (o.origin#    { primeira = false; if (o.origin#"
-sabota "SEMENTE semente sem origin vale" "if (o.origin && typeof o.origin === 'object') semente = { texto: t, humana: o.origin.kind === 'human' };" "s#if (o.origin && typeof o.origin === 'object') semente = { texto: t, humana: o.origin.kind === 'human' };#semente = { texto: t, humana: false };#"
+sabota "SEMENTE task-notification posterior entra no pedido" "    if (primeira) {" "s#^    if (primeira) {\$#    {#"
+sabota "SEMENTE semente sem origin vale" "      if (o.origin && typeof o.origin === 'object') {" "s#      if (o.origin \&\& typeof o.origin === 'object') {#      {#;s#humana: o.origin.kind === 'human' };#humana: !!o.origin \&\& o.origin.kind === 'human' };#"
 # MUDAR PROVA (18/12): teste JÁ APROVADO só muda com "muda-teste:" no passo do plano aprovado (o revisor só aprova com o
 # pedido do humano); cada teste alterado falha no RED e passa no GREEN; o sha de cada prova antiga vai no commit RED.
 sabota "MUDAR PROVA teste existente não declarado aceito" "      if (!decl.includes(a)) return recusa(msgTesteExistente(a));" "s#      if (!decl.includes(a)) return recusa(msgTesteExistente(a));##"
@@ -879,7 +892,50 @@ sabota_entr "MUDAR PROVA entregar aceita Muda-teste sem Passo" "  if (k > 0 && r
 sabota_entr "MUDAR PROVA entregar aceita Muda-teste sem o teste do assunto" "if (!declarados.includes(teste) ||" "s#if (!declarados.includes(teste) ||#if (#"
 sabota_entr "MUDAR PROVA entregar aceita Muda-teste fora da pasta de testes" "|| declarados.some(a => deps.testeSeguro(a) !== a)) estranho(" "s#|| declarados.some(a => deps.testeSeguro(a) !== a)) estranho(#) estranho(#"
 # I1 (18/12): a semente (1ª mensagem, da coordenadora) vai ao revisor ROTULADA, nunca como "## Mensagem N" do humano.
-sabota "MUDAR PROVA semente rotulada como humano" "  const rotular = msgs.length > textos.length;" "s#  const rotular = msgs.length > textos.length;#  const rotular = false;#"
+sabota "MUDAR PROVA semente rotulada como humano" "    if (m.tipo === 'semente') return { tipo: m.tipo, rotulo: ROTULO_SEMENTE" "/    if (m.tipo === 'semente') return { tipo: m.tipo, rotulo: ROTULO_SEMENTE/d"
+
+# COORDENACAO (19/12): mensagem de outra sessão (linha user isMeta, origin {kind:"peer", body}) entra no pedido do
+# plano rotulada, na ordem do transcript, com o texto de origin.body; não é "## Mensagem N" nem destrava a escalada.
+# Muda-teste já aceito num parecer aprovado e declarado igual (mesmo passo, mesmo arquivo) vai ao revisor como texto do
+# balcão, fora das etiquetas, com a data do parecer. (O prompt do revisor é conferido pelo texto, em balcao.test.js.)
+sabota "COORDENACAO peer fora do pedido" "      if (tp) ordem.push({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) });" "s#      if (tp) ordem.push({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) });#      ;#"
+sabota "COORDENACAO peer numerado como humano" "      if (tp) ordem.push({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) });" "s#      if (tp) ordem.push({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) });#      if (tp) ordem.push({ tipo: 'humana', texto: tp, ms: msDe(o.timestamp) });#"
+sabota "COORDENACAO peer destrava a escalada" "      if (tp) ordem.push({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) });" "s#      if (tp) ordem.push({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) });#      if (tp) { ordem.push({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) }); humanas.push({ texto: tp, ms: Date.now(), pergunta: null }); }#"
+sabota "COORDENACAO peer fora de ordem" "      if (tp) ordem.push({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) });" "s#      if (tp) ordem.push({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) });#      if (tp) ordem.unshift({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) });#"
+sabota "COORDENACAO peer lido do content" "const tp = typeof o.origin.body === 'string' ? o.origin.body.trim() : '';" "s#const tp = typeof o.origin.body === 'string' ? o.origin.body.trim() : '';#const tp = textoDaMensagem(o.message).trim();#"
+sabota "COORDENACAO peer vazio entra" "      if (tp) ordem.push({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) });" "s#      if (tp) ordem.push({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) });#      ordem.push({ tipo: 'peer', texto: tp, ms: msDe(o.timestamp) });#"
+sabota "COORDENACAO peer de ajudante entra" "if (o && o.type === 'user' && !o.isSidechain && !o.isCompactSummary && o.origin" "s#if (o \&\& o.type === 'user' \&\& !o.isSidechain \&\& !o.isCompactSummary \&\& o.origin#if (o \&\& o.type === 'user' \&\& !o.isCompactSummary \&\& o.origin#"
+sabota "COORDENACAO peer de resumo entra" "if (o && o.type === 'user' && !o.isSidechain && !o.isCompactSummary && o.origin" "s#if (o \&\& o.type === 'user' \&\& !o.isSidechain \&\& !o.isCompactSummary \&\& o.origin#if (o \&\& o.type === 'user' \&\& !o.isSidechain \&\& o.origin#"
+sabota "COORDENACAO só peer recusado" "  if (!ordem.length) throw new Error('transcript sem a semente" "s#  if (!ordem.length) throw#  if (!humanas.length \&\& !ordem.some(m => m.tipo === 'semente')) throw#"
+# C1/I3 (revisão, 19/12): citação com "> " do texto que não é do humano; corte só entre mensagens inteiras.
+sabota "COORDENACAO peer sem citação" "    if (m.tipo === 'peer') return { tipo: m.tipo, rotulo: ROTULO_PEER + hora(m.ms), texto: m.texto, citado: true };" "s#rotulo: ROTULO_PEER + hora(m.ms), texto: m.texto, citado: true#rotulo: ROTULO_PEER + hora(m.ms), texto: m.texto, citado: false#"
+sabota "COORDENACAO semente sem citação" "    if (m.tipo === 'semente') return { tipo: m.tipo, rotulo: ROTULO_SEMENTE, texto: m.texto, citado: true };" "s#rotulo: ROTULO_SEMENTE, texto: m.texto, citado: true#rotulo: ROTULO_SEMENTE, texto: m.texto, citado: false#"
+sabota "COORDENACAO citação deixa linha vazia" "function citar(texto) { return String(texto).split('\\n').map(l => (l === '' ? '>' : '> ' + l)).join('\\n'); }" "s#(l === '' ? '>' : '> ' + l)#(l === '' ? '' : '> ' + l)#"
+sabota "COORDENACAO corte no meio do texto (antigo)" "  return AVISO_CORTE + '\\n' + sel.filter(x => x !== null).join('\\n\\n');" "s#  return AVISO_CORTE + '\\\\n' + sel.filter(x => x !== null).join('\\\\n\\\\n');#  return AVISO_CORTE + '\\\\n' + txt.slice(txt.length - MAX_PEDIDO_SESSAO);#"
+sabota "COORDENACAO corte de humana sozinha tira o rótulo" "    sel[iH] = t.length <= resto ? t : blocoCortado(blocos[iH], resto);" "s#    sel\\[iH\\] = t.length <= resto ? t : blocoCortado(blocos\\[iH\\], resto);#    sel[iH] = t.length <= resto ? t : t.slice(t.length - resto);#"
+sabota "COORDENACAO corte mantém o começo da humana" "    const cauda = AVISO_INICIO + b.texto.slice(b.texto.length - k);" "s#b.texto.slice(b.texto.length - k)#b.texto.slice(0, k)#"
+# HUMANAS MEIO TURNO (19/12): D1 o humano que digita com o agente trabalhando (attachment queued_command, commandMode
+# "prompt", origin human) conta como humana: entra no pedido e destrava a escalada; queued de peer = outra sessão;
+# sidechain/notificação/vazio nunca. D2 a pergunta é o último texto do agente com "?" antes da humana. D3 cabeçalho
+# com horário UTC e commits do ramo (40 mais recentes, do mais antigo ao mais novo, assunto citado) ao revisor.
+# (A regra 3 do prompt do revisor é conferida pelo texto, em balcao.test.js.)
+sabota "HUMANAS MEIO TURNO queued humano ignorado" "      if (kind !== 'human' || a.commandMode !== 'prompt') continue;" "s#      if (kind !== 'human' || a.commandMode !== 'prompt') continue;#      continue;#"
+sabota "HUMANAS MEIO TURNO queued humano não destrava" "      humanas.push({ texto: tq, ms, pergunta: agenteP || agente });" "s#      humanas.push({ texto: tq, ms, pergunta: agenteP || agente });#      ;#"
+sabota "HUMANAS MEIO TURNO queued aceita qualquer commandMode" "      if (kind !== 'human' || a.commandMode !== 'prompt') continue;" "s#      if (kind !== 'human' || a.commandMode !== 'prompt') continue;#      if (kind !== 'human') continue;#"
+sabota "HUMANAS MEIO TURNO queued de sidechain conta" "    if (o && o.type === 'attachment' && !o.isSidechain && o.attachment" "s#    if (o \&\& o.type === 'attachment' \&\& !o.isSidechain \&\& o.attachment#    if (o \&\& o.type === 'attachment' \&\& o.attachment#"
+sabota "HUMANAS MEIO TURNO queued vazio entra" "      if (!tq) continue;" "/      if (!tq) continue;/d"
+sabota "HUMANAS MEIO TURNO queued de peer fora do pedido" "      if (kind === 'peer') { ordem.push({ tipo: 'peer', texto: tq, ms }); continue; }" "s#      if (kind === 'peer') { ordem.push({ tipo: 'peer', texto: tq, ms }); continue; }#      if (kind === 'peer') continue;#"
+sabota "HUMANAS MEIO TURNO queued de peer como humana" "      if (kind === 'peer') { ordem.push({ tipo: 'peer', texto: tq, ms }); continue; }" "s#      if (kind === 'peer') { ordem.push({ tipo: 'peer', texto: tq, ms }); continue; }#      if (kind === 'peer') { ordem.push({ tipo: 'humana', texto: tq, ms }); humanas.push({ texto: tq, ms, pergunta: null }); continue; }#"
+sabota "HUMANAS MEIO TURNO pergunta perde o texto com ?" "      if (ta && ta.includes('?')) agenteP = agente;" "/      if (ta \&\& ta.includes('?')) agenteP = agente;/d"
+sabota "HUMANAS MEIO TURNO cabeçalho sem horário" "  const hora = ms => Number.isFinite(ms) ? ' (' + horaUtc(ms) + ')' : '';" "s#  const hora = ms => Number.isFinite(ms) ? ' (' + horaUtc(ms) + ')' : '';#  const hora = ms => '';#"
+sabota "HUMANAS MEIO TURNO outra sessão sem horário" "rotulo: ROTULO_PEER + hora(m.ms), texto" "s#rotulo: ROTULO_PEER + hora(m.ms), texto#rotulo: ROTULO_PEER, texto#"
+sabota "HUMANAS MEIO TURNO horário fora do UTC" "const horaUtc = ms => { const d = new Date(ms).toISOString();" "s#const horaUtc = ms => { const d = new Date(ms).toISOString();#const horaUtc = ms => { const d = new Date(ms + 3600000).toISOString();#"
+sabota "HUMANAS MEIO TURNO commits sem limite de 40" "git('log', '-n', '40', '--reverse'" "s#git('log', '-n', '40', '--reverse'#git('log', '-n', '400', '--reverse'#"
+sabota "HUMANAS MEIO TURNO commits do mais novo ao mais antigo" "git('log', '-n', '40', '--reverse'" "s#git('log', '-n', '40', '--reverse'#git('log', '-n', '40'#"
+sabota "HUMANAS MEIO TURNO commits incluem o alvo" "'refs/heads/' + cfgAlvo() + '..HEAD', '--'" "s#'refs/heads/' + cfgAlvo() + '..HEAD', '--'#'HEAD', '--'#"
+sabota "HUMANAS MEIO TURNO assunto do commit sem citação" "    return (Number.isFinite(ms) ? horaUtc(ms) : '?') + ' ' + sha + ' > ' + resto.join('\\t');" "s#' + sha + ' > ' + resto#' + sha + ' ' + resto#"
+sabota "HUMANAS MEIO TURNO commits fora do pedido" "    const pedido = montarPedidoPlano({ sistema, pedidoSessao, plano: conteudo, planoMestre, commits: commitsDoRamo() });" "s#, commits: commitsDoRamo() });# });#"
+sabota_revp "HUMANAS MEIO TURNO commits dentro das etiquetas" "    ...(commits ? ['## Commits deste ramo (do mais antigo ao mais recente, gerado pelo balcão)', commits, ''] : [])," "s#\['.. Commits deste ramo (do mais antigo ao mais recente, gerado pelo balcão)', commits, ''\]#[blocoNaoConfiavel(nonce, commits), '']#"
 # I2 (18/12): cadeia RED → RED(corrige) → GREEN no entregar (mordida = entregar.test.js falha).
 sabota_entr "MUDAR PROVA entregar cadeia corrige quebrada (corrige não reconhecido)" "  const corrige = n >= 5 && RE_CORRIGE.test(linhas[2] || '');" "s#  const corrige = n >= 5 \&\& RE_CORRIGE.test(linhas\[2\] || '');#  const corrige = false;#"
 sabota_entr "MUDAR PROVA entregar corrige aceita Muda-teste diferente do RED pendente" "if (JSON.stringify(mudas.slice(0, doPend)) !== JSON.stringify(st.pend.mudas)) estranho(" "s#if (JSON.stringify(mudas.slice(0, doPend)) !== JSON.stringify(st.pend.mudas)) estranho(#if (false) estranho(#"
@@ -913,6 +969,18 @@ sabota "MUDATESTE PENDENTE outro novo do corrige sem a linha Muda-teste" "    mu
 sabota "MUDATESTE PENDENTE outros do corrige não precisam falhar" "    const ro = await comoBalcao(comandoTeste(e.alvo));" "s#^    const ro = await comoBalcao(comandoTeste(e.alvo));#    if (corrigindo) continue; const ro = await comoBalcao(comandoTeste(e.alvo));#"
 sabota "MUDATESTE PENDENTE RED corrigido que passa aceito" "  if (!porAssercao && !moduloNovo) {" "s#^  if (!porAssercao \&\& !moduloNovo) {#  if (!corrigindo \&\& !porAssercao \&\& !moduloNovo) {#"
 sabota "MUDATESTE PENDENTE outros do corrige sem quebrasDoDisco" "  for (const e of extras) e.conteudo = quebrasDoDisco(e.abs, e.conteudo);" "s#^  for (const e of extras) e.conteudo = quebrasDoDisco(e.abs, e.conteudo);#  for (const e of extras) if (!corrigindo) e.conteudo = quebrasDoDisco(e.abs, e.conteudo);#"
+# MUDA TESTE PASSA (19/12, caso real do estoque): no RED, a prova aprovada declarada "muda-teste:" no passo do plano
+# aprovado ATUAL (com conteúdo diferente da aprovada) pode PASSAR no código atual; erro de carga continua recusado e
+# "outros" fora da declaração continua tendo de falhar. No GREEN, cada versão APROVADA antiga (achada na cadeia de REDs)
+# tem de FALHAR POR ASSERÇÃO com o código novo, e o arquivo volta ao RED. Uma sabotagem por regra.
+sabota "MUDA TESTE PASSA GREEN não exige a antiga falhar" "    for (const l of mudaTesteDoCommit(pend.red)) {" "s#^    for (const l of mudaTesteDoCommit(pend.red)) {#    for (const l of []) {#"
+sabota "MUDA TESTE PASSA antiga falhando por sintaxe conta como falha" "      if (!(rv.codigo !== 0 && falhaDeTeste(rv.saida))) {" "s#^      if (!(rv.codigo !== 0 \&\& falhaDeTeste(rv.saida))) {#      if (!(rv.codigo !== 0)) {#"
+sabota "MUDA TESTE PASSA alívio vale para arquivo não declarado" "    if (ro.codigo === 0 && decl.includes(e.alvo) && linhaMuda && linhaMuda.anterior !== sha256(e.conteudo)) {" "s#^    if (ro.codigo === 0 \&\& decl.includes(e.alvo) \&\& linhaMuda#    if (ro.codigo === 0 \&\& linhaMuda#"
+sabota "MUDA TESTE PASSA libera qualquer outros que passa" "    if (ro.codigo === 0 && decl.includes(e.alvo) && linhaMuda && linhaMuda.anterior !== sha256(e.conteudo)) {" "s#^    if (ro.codigo === 0 \&\& decl.includes(e.alvo) \&\& linhaMuda \&\& linhaMuda.anterior !== sha256(e.conteudo)) {#    if (ro.codigo === 0) {#"
+sabota "MUDA TESTE PASSA alívio para outros igual à aprovada" "    if (ro.codigo === 0 && decl.includes(e.alvo) && linhaMuda && linhaMuda.anterior !== sha256(e.conteudo)) {" "s# \&\& linhaMuda.anterior !== sha256(e.conteudo)) {#) {#"
+sabota "MUDA TESTE PASSA alívio aceita erro de carga" "    if (ro.codigo === 0 && decl.includes(e.alvo) && linhaMuda && linhaMuda.anterior !== sha256(e.conteudo)) {" "s#^    if (ro.codigo === 0 \&\& decl#    if (decl#"
+sabota "MUDA TESTE PASSA GREEN acha a antiga só no último commit" "  let cs; try { cs = git('rev-list', '--max-count=64', red, '--', l.arquivo)" "s#'--max-count=64', red#'--max-count=1', red#"
+sabota "MUDA TESTE PASSA GREEN não devolve a prova ao RED" "      try { rv = await comoBalcao(comandoTeste(l.arquivo)); } finally { git('checkout', '-q', 'HEAD', '--', l.arquivo); }" "s#} finally { git('checkout', '-q', 'HEAD', '--', l.arquivo); }#} finally { }#"
 sabota_entr "MUDATESTE PENDENTE entregar recusa Muda-teste novo no corrige" "if (JSON.stringify(mudas.slice(0, doPend)) !== JSON.stringify(st.pend.mudas))" "s#if (JSON.stringify(mudas.slice(0, doPend)) !== JSON.stringify(st.pend.mudas))#if (JSON.stringify(mudas) !== JSON.stringify(st.pend.mudas))#"
 sabota_entr "MUDATESTE PENDENTE entregar aceita sha anterior errado no Muda-teste novo" "estranho('Muda-teste novo na correção de ' + x.arquivo" "/Muda-teste novo na correção de/s#if (crypto#if (false \&\& crypto#"
 sabota_entr "MUDATESTE PENDENTE entregar aceita Muda-teste novo inválido" "if (x.arquivo === teste || vistas.has(x.arquivo) || deps.testeSeguro(x.arquivo) !== x.arquivo || !mudou.some(y => y.caminho === x.arquivo)) {" "s#if (x.arquivo === teste || vistas.has(x.arquivo) || deps.testeSeguro(x.arquivo) !== x.arquivo || !mudou.some(y => y.caminho === x.arquivo)) {#if (false) {#"
@@ -1000,6 +1068,130 @@ sabota "JUNTAR PRINCIPAL sim curto a pergunta que nao e a ultima frase vale" "  
 sabota "JUNTAR PRINCIPAL sim curto a pergunta de ajudante vale" "    if (o && o.type === 'assistant' && !o.isSidechain && o.message) {" "s#o.type === 'assistant' \&\& !o.isSidechain \&\& o.message#o.type === 'assistant' \&\& o.message#"
 sabota "JUNTAR PRINCIPAL sim curto a pergunta sem horario vale" "!(Number.isFinite(pergunta.ms) && pergunta.ms > desdeMs)" "s#!(Number.isFinite(pergunta.ms) \&\& pergunta.ms > desdeMs)#!(!Number.isFinite(pergunta.ms) || pergunta.ms > desdeMs)#"
 sabota_desp "JUNTAR PRINCIPAL despacho sem juntar_principal" "'mcp__balcao__abrir_pr', 'mcp__balcao__juntar_principal']" "s#, 'mcp__balcao__juntar_principal'##"
+
+# COBERTURA (19/12, achado em trabalho real): teste de cobertura para comportamento que JÁ existe (registrar_cobertura).
+# Só o teste declarado ("cobertura:") no passo do plano aprovado, só acréscimo, sem produção, só se passar no HEAD; vira
+# commit COBERTURA com Passo, que a condição 7 do entregar aceita só na forma do balcão. Uma sabotagem por regra.
+sabota "COBERTURA plano não guarda as coberturas" "    ...(Object.keys(coberturasDoPlano(conteudo)).length ? { coberturas: coberturasDoPlano(conteudo) } : {})," "s#    ...(Object.keys(coberturasDoPlano(conteudo)).length ? { coberturas: coberturasDoPlano(conteudo) } : {}),##"
+sabota "COBERTURA plano aceita cobertura fora da pasta de testes" "if (testeSeguro(d) !== d) faltas.push('passo ' + num + ': \"cobertura: '" "s#if (testeSeguro(d) !== d) faltas.push('passo ' + num + ': \"cobertura: #if (false) faltas.push('passo ' + num + ': \"cobertura: #"
+sabota "COBERTURA sem plano aprovado aceita" "  if (!plano || plano.veredito !== 'aprova') return recusa('sem_plano_aprovado — esta sessão não tem plano aprovado pelo revisor; registre o plano (registrar_plano) com o passo" "s#  if (!plano || plano.veredito !== 'aprova') return recusa('sem_plano_aprovado — esta sessão não tem plano aprovado pelo revisor; registre o plano (registrar_plano) com o passo#  if (false) return recusa('sem_plano_aprovado — esta sessão não tem plano aprovado pelo revisor; registre o plano (registrar_plano) com o passo#"
+sabota "COBERTURA passo sem cobertura: aceito" "  if (!declCob.length) return recusa('cobertura_nao_declarada" "s#  if (!declCob.length) return#  if (false) return#"
+sabota "COBERTURA arquivo diferente do declarado aceito" "  if (!declCob.includes(alvo)) return recusa(" "s#  if (!declCob.includes(alvo)) return#  if (false) return#"
+sabota "COBERTURA remoção ou alteração de linha aceita" "    if (!soAcrescenta(velho, conteudo)) return recusa(" "s#    if (!soAcrescenta(velho, conteudo)) return#    if (false) return#"
+sabota "COBERTURA conteúdo igual ao HEAD aceito" "    if (conteudo === velho) return recusa('sem_acrescimo" "s#    if (conteudo === velho) return#    if (false) return#"
+sabota "COBERTURA argumento a mais (produção junto) aceito" "  if (sobra.length) return recusa('so_teste" "s#  if (sobra.length) return#  if (false) return#"
+sabota "COBERTURA arquivo de produção no lugar do teste" "  const alvo = testeSeguro(a.arquivo);" "s#  const alvo = testeSeguro(a.arquivo);#  const alvo = testeSeguro(a.arquivo) || codigoSeguro(a.arquivo);#"
+sabota "COBERTURA teste que falha aceito" "  if (rodada.codigo !== 0) {" "s#  if (rodada.codigo !== 0) {#  if (false) {#"
+sabota "COBERTURA recusa não restaura o teste" "  const restaurar = () => { if (existia) git('checkout', '-q', 'HEAD', '--', alvo); else fs.rmSync(abs, { force: true }); };" "s#  const restaurar = () => { if (existia) git('checkout', '-q', 'HEAD', '--', alvo); else fs.rmSync(abs, { force: true }); };#  const restaurar = () => {};#"
+sabota "COBERTURA com RED pendente aceita" "'); faça o GREEN dele antes da cobertura" "s#  if (pend) return recusa('red_pendente — há RED pendente (' + pend.teste + '); faça o GREEN dele antes da cobertura#  if (false) return recusa('red_pendente — há RED pendente (' + pend.teste + '); faça o GREEN dele antes da cobertura#"
+sabota "COBERTURA commit sem Passo" "Passo: ' + a.passo" "s#Passo: ' + a.passo#Fase: ' + a.passo#"
+sabota_desp "COBERTURA despacho sem registrar_cobertura" "'mcp__balcao__registrar_green', 'mcp__balcao__registrar_cobertura', " "s#'mcp__balcao__registrar_cobertura', ##"
+sabota_entr "COBERTURA entregar não reconhece o commit (sem conferir despacho)" "  if (!tipo && RE_COBERTURA.test(linhas[0])) tipo = 'COBERTURA';" "s#  if (!tipo \&\& RE_COBERTURA.test(linhas\[0\])) tipo = 'COBERTURA';##"
+sabota_entr "COBERTURA entregar aceita despacho de outra ferramenta" "FERRAMENTA_DO_TIPO.COBERTURA = 'mcp__balcao__registrar_cobertura';" "s#FERRAMENTA_DO_TIPO.COBERTURA = 'mcp__balcao__registrar_cobertura';#FERRAMENTA_DO_TIPO.COBERTURA = 'mcp__balcao__registrar_red';#"
+sabota_entr "COBERTURA entregar aceita sem Passo" "&& n === 5 && linhas[1] === '' && RE_PASSO.test(linhas[2])) {" "s#\&\& n === 5 \&\& linhas\[1\] === '' \&\& RE_PASSO.test(linhas\[2\])) {#\&\& linhas[1] === '') {#"
+sabota_entr "COBERTURA entregar aceita sobre RED pendente" "    if (st.pend) estranho('COBERTURA sobre RED pendente');" "s#    if (st.pend) estranho('COBERTURA sobre RED pendente');##"
+sabota_entr "COBERTURA entregar aceita fora de testes.pasta" "    if (deps.testeSeguro(teste) !== teste) estranho('COBERTURA fora de testes.pasta');" "s#    if (deps.testeSeguro(teste) !== teste) estranho('COBERTURA fora de testes.pasta');##"
+sabota_entr "COBERTURA entregar aceita código junto" "    if (mudou.length !== 1 || mudou[0].caminho !== teste || (mudou[0].status !== 'A' && mudou[0].status !== 'M')) estranho(" "s#    if (mudou.length !== 1 || mudou\[0\].caminho !== teste || (mudou\[0\].status !== 'A' \&\& mudou\[0\].status !== 'M')) estranho(#    if (false) estranho(#"
+sabota_entr "COBERTURA entregar aceita sha256 errado" "!== m[2]) estranho('sha256 da COBERTURA não bate com o assunto');" "s#!== m\[2\]) estranho('sha256 da COBERTURA#\&\& false) estranho('sha256 da COBERTURA#"
+sabota_entr "COBERTURA entregar aceita remover ou alterar linha" "    if (mudou[0].status === 'M' && !soAcrescenta(" "s#    if (mudou\[0\].status === 'M' \&\& !soAcrescenta(#    if (false \&\& !soAcrescenta(#"
+sabota_entr "COBERTURA soAcrescenta aceita qualquer conteúdo" "  return i === vs.length;" "s#  return i === vs.length;#  return true;#"
+
+# PORTA COBERTURA (19/12): registrar_cobertura passa pela porta do balcão (Skill TDD antes, como o RED) e conta
+# como trabalho no Stop (verification-before-completion depois). Uma sabotagem por regra.
+sabota_porta "PORTA COBERTURA porta não exige Skill TDD na cobertura" "const PORTAS = new Set(['mcp__balcao__registrar_red', 'mcp__balcao__registrar_green', 'mcp__balcao__registrar_cobertura'])" "s#, 'mcp__balcao__registrar_cobertura'\])#])#"
+sabota_portastop "PORTA COBERTURA Stop não conta cobertura como trabalho" "const TRABALHO = new Set(['mcp__balcao__registrar_green', 'mcp__balcao__registrar_cobertura', 'mcp__balcao__juntar'])" "s#'mcp__balcao__registrar_cobertura', 'mcp__balcao__juntar'#'mcp__balcao__juntar'#"
+
+# SKILL AJUDANTE (19/12): as checagens de Skill do balcão (e o marco da recusa) leem o arquivo de QUEM CHAMA (o do
+# ajudante em <sessão>/subagents/[workflows/<wf>/]agent-<id>.jsonl); cuidados da coordenadora (1)–(3) e itens (a)–(f)
+# da auditoria. Uma sabotagem por regra.
+sabota "SKILL AJUDANTE ajudante lido no transcript do principal" "return { arquivo: achados[0] || path.join(sub, nome), quem };" "s#return { arquivo: achados\[0\] || path.join(sub, nome), quem };#return { arquivo: tp, quem };#"
+sabota "SKILL AJUDANTE agent_id fora do formato aceito" "if (typeof ctx.agente !== 'string' || !RE_AGENTE.test(ctx.agente)) return { erro:" "s#typeof ctx.agente !== 'string' || !RE_AGENTE.test(ctx.agente)#typeof ctx.agente !== 'string'#"
+sabota "SKILL AJUDANTE cuidado 1: sem releitura do arquivo do ajudante" "const LEITURAS_SKILL = 3," "s#const LEITURAS_SKILL = 3,#const LEITURAS_SKILL = 1,#"
+sabota "SKILL AJUDANTE cuidado 2: recusa sem o arquivo lido" "onde = 'lido ' + q.arquivo + ' (' + q.quem + ')';" "s#onde = 'lido ' + q.arquivo + #onde = 'lido ' + #"
+sabota "SKILL AJUDANTE cuidado 2: recusa sem o agent_id" "const quem = 'ajudante agent_id ' + ctx.agente;" "s#const quem = 'ajudante agent_id ' + ctx.agente;#const quem = 'ajudante';#"
+sabota "SKILL AJUDANTE cuidado 3: linhas reais do ajudante (isSidechain) ignoradas" "if (!o || typeof o !== 'object') continue;" "s#if (!o || typeof o !== 'object') continue;#if (!o || typeof o !== 'object' || o.isSidechain) continue;#"
+sabota "SKILL AJUDANTE (a): pedir_decisao de ajudante guarda o arquivo do ajudante" "const transcript = typeof ctx.transcript === 'string' ? ctx.transcript : null;" "s#? ctx.transcript : null;#? (transcriptDeQuemChama(ctx).arquivo || null) : null;#"
+sabota "SKILL AJUDANTE (b): marco da recusa do ajudante vem do transcript do principal" "try { return { arquivo: q.arquivo, bytes: fs.statSync(q.arquivo).size }; }" "s#return { arquivo: q.arquivo, bytes: fs.statSync(q.arquivo).size };#return { arquivo: ctx.transcript, bytes: fs.statSync(ctx.transcript).size };#"
+sabota_desp "SKILL AJUDANTE (c): despacho aceita transcript_path relativo" "!path.isAbsolute(transcript) ||" "s#!path.isAbsolute(transcript) ||##"
+sabota_desp "SKILL AJUDANTE (c): despacho aceita transcript_path não normalizado" "path.normalize(transcript) !== transcript ||" "s#path.normalize(transcript) !== transcript ||##"
+sabota_desp "SKILL AJUDANTE (c): despacho aceita transcript de outro nome" "path.basename(transcript) !== sessao + '.jsonl')" "s#path.basename(transcript) !== sessao + '.jsonl')#false)#"
+sabota "SKILL AJUDANTE (d): balcão ignora ajudante de workflow" "if (fs.existsSync(f)) achados.push(f); }" "s#if (fs.existsSync(f)) achados.push(f); }#}#"
+sabota "SKILL AJUDANTE (d): balcão aceita dois arquivos do mesmo ajudante" "if (achados.length > 1) return" "s#if (achados.length > 1) return#if (achados.length > 9) return#"
+sabota_porta "SKILL AJUDANTE (d): porta ignora ajudante de workflow" "if (fs.existsSync(f)) achados.push(f) }" "s#if (fs.existsSync(f)) achados.push(f) }#}#"
+sabota_porta "SKILL AJUDANTE (d): porta aceita dois arquivos do mesmo ajudante" "if (achados.length > 1) nega(" "s#if (achados.length > 1) nega(#if (achados.length > 9) nega(#"
+sabota_portaagent "SKILL AJUDANTE (d): porta do Agent ignora ajudante de workflow" "if (fs.existsSync(f)) achados.push(f) }" "s#if (fs.existsSync(f)) achados.push(f) }#}#"
+sabota_portaagent "SKILL AJUDANTE (d): porta do Agent aceita dois arquivos do mesmo ajudante" "if (achados.length > 1) nega(" "s#if (achados.length > 1) nega(#if (achados.length > 9) nega(#"
+sabota_portastop "SKILL AJUDANTE (d): Stop ignora o trabalho de ajudante de workflow" "trabalho.push(...resultados(lerLinhas(path.join(sub, 'workflows', w, n)), daSessao, b => TRABALHO.has(b.name)))" "s#trabalho.push(...resultados(lerLinhas(path.join(sub, 'workflows', w, n)), daSessao, b => TRABALHO.has(b.name)))#void 0#"
+sabota "SKILL AJUDANTE (e): balcão recusa o nome curto da Skill gerenciada" "(b.input.skill === skill || (curto && b.input.skill === curto))" "s#(b.input.skill === skill || (curto && b.input.skill === curto))#b.input.skill === skill#"
+sabota "SKILL AJUDANTE (f): tool_result com <tool_use_error> conta" "!temErroNoTexto(b.content) && usos.has" "s#!temErroNoTexto(b.content) && usos.has#usos.has#"
+
+# DESPACHO LEVE (19/12): o sha256 do binário do pino é lido em blocos (nunca inteiro), conferido em todo processo, e a
+# porta --despacho valida a entrada ANTES de carregar o pino. Uma sabotagem por regra.
+sabota_desp "DESPACHO LEVE pino volta a ler o binário inteiro (readFileSync)" "sha256Arquivo(o.exe) === o.sha256" "s#sha256Arquivo(o.exe) === o.sha256#sha256(fs.readFileSync(o.exe)) === o.sha256#"
+sabota_desp "DESPACHO LEVE bloco do tamanho do arquivo (tudo na memória)" "const BLOCO_HASH = 1024 * 1024;" "s#const BLOCO_HASH = 1024 \* 1024;#const BLOCO_HASH = 64 * 1024 * 1024;#"
+sabota_desp "DESPACHO LEVE hash ignora o último bloco (parcial)" "      if (n === 0) break;" "s#      if (n === 0) break;#      if (n < BLOCO_HASH) break;#"
+sabota_desp "DESPACHO LEVE aceita hash diferente" "sha256Arquivo(o.exe) === o.sha256" "s#sha256Arquivo(o.exe) === o.sha256#sha256Arquivo(o.exe).length === 64#"
+sabota_desp "DESPACHO LEVE leitura do binário que falha aceita o pino" "sha256Arquivo(o.exe) === o.sha256" "s#sha256Arquivo(o.exe) === o.sha256#(() => { try { return sha256Arquivo(o.exe) === o.sha256; } catch (e) { return true; } })()#"
+sabota_desp "DESPACHO LEVE gravarDespacho deixa de validar a entrada" "    if (invalida) return invalida;" "s#    if (invalida) return invalida;#    void invalida;#"
+sabota "DESPACHO LEVE porta carrega o pino antes de validar a entrada" "r = despacho.validarEntrada(entrada) || despacho.gravarDespacho(entrada, { dir: dirDespachos(), pino: pinoClaude() });" "s#r = despacho.validarEntrada(entrada) || despacho.gravarDespacho(entrada, { dir: dirDespachos(), pino: pinoClaude() });#const pv = pinoClaude(); r = despacho.validarEntrada(entrada) || despacho.gravarDespacho(entrada, { dir: dirDespachos(), pino: pv });#"
+
+# TRANSCRIPT GRANDE (19/12): sessão de dias passa de 64 MB de conversa; as portas e o balcão leem o transcript em
+# streaming, sem teto, e a recusa que a Skill não resolve não manda invocar a Skill. Uma sabotagem por regra.
+sabota_portastop "TRANSCRIPT GRANDE Stop volta o teto de 64 MB" "  const filtro = filtroDeLinhas(TRECHOS)" "s#  const filtro = filtroDeLinhas(TRECHOS)#  const filtro = filtroDeLinhas(TRECHOS); if (fs.statSync(arq).size > 64 * 1024 * 1024) bloqueia('transcript grande demais: ' + arq)#"
+sabota_portastop "TRANSCRIPT GRANDE Stop manda invocar a Skill em toda recusa" "(pedeSkill ? ' ' + INSTRUCAO : '')" "s#(pedeSkill ? ' ' + INSTRUCAO : '')#(' ' + INSTRUCAO)#"
+sabota_portastop "TRANSCRIPT GRANDE Stop esquece os resultados do trabalho (filtro sem anota)" "{ linhas.push(o); filtro.anota(o) }" "s#{ linhas.push(o); filtro.anota(o) }#{ linhas.push(o) }#"
+sabota_pask "TRANSCRIPT GRANDE leitor decodifica o pedaço do bloco sozinho (caractere partido)" "if (ini < n) resto.push(Buffer.from(b.subarray(ini)))" "s#if (ini < n) resto.push(Buffer.from(b.subarray(ini)))#if (ini < n) resto.push(Buffer.from(b.subarray(ini).toString('utf8')))#"
+sabota_pask "TRANSCRIPT GRANDE leitor: desde além do fim (encolheu) volta ao começo" "Math.min(op.desde, fim) : 0" "s#Math.min(op.desde, fim) : 0#(op.desde > fim ? 0 : op.desde) : 0#"
+sabota_pask "TRANSCRIPT GRANDE leitor perde a última linha sem quebra" "if (!quer || quer(linha)) yield linha.toString('utf8') }" "s#if (!quer || quer(linha)) yield linha.toString('utf8') }#}#"
+sabota_pask "TRANSCRIPT GRANDE filtro esquece o tool_use anotado (tool_result fica fora)" "ids.add(b.id)" "s#ids.add(b.id)#void b#"
+sabota_porta "TRANSCRIPT GRANDE porta filtra sem o tool_use_id do próprio registro" "filtroDeLinhas(['\"Skill\"', JSON.stringify(ent.tool_use_id)])" "s#, JSON.stringify(ent.tool_use_id)\])#])#"
+sabota "TRANSCRIPT GRANDE balcão volta o teto de 64 MB na conversa" "  const linhas = linhasDoArquivo(transcript, { flags: fs.constants.O_NOFOLLOW, exigeArquivo: true });" "s#  const linhas = linhasDoArquivo(transcript, { flags: fs.constants.O_NOFOLLOW, exigeArquivo: true });#  if (fs.statSync(transcript).size > 64 * 1024 * 1024) throw new Error('transcript grande demais');\n&#"
+sabota "TRANSCRIPT GRANDE pedido de decisão de conversa grande vira órfão" "  if (!st.isFile()) return 'transcript não é arquivo comum';" "s#  if (!st.isFile()) return 'transcript não é arquivo comum';#&\n  if (st.size > 64 * 1024 * 1024) return 'transcript grande demais';#"
+sabota "TRANSCRIPT GRANDE transcript que encolheu aceito (Skill lida desde o começo)" "Math.min(op.desde, fim) : 0;" "s#Math.min(op.desde, fim) : 0;#(op.desde > fim ? 0 : op.desde) : 0;#"
+
+# PLANO POR SESSAO (19/12): a marca do plano escalado (plano-<sessao>.json) e a da escalada da revisão (escalada-*.json)
+# barram só a entrega da sessão dona, sempre: nunca viram órfãs (transcript morto/link/grande continua barrando). Uma
+# por regra: as do resolverDecisoes são julgadas pelo entregar.test.js (casos 6a-6e); as da gravação, pelo balcao.test.js.
+sabota_entrb "PLANO POR SESSAO marca com dona volta a barrar todos" "vivas.push({ nome, sessao: donaDaMarca, global: false," "s#vivas.push({ nome, sessao: donaDaMarca, global: false,#vivas.push({ nome, sessao: donaDaMarca, global: true,#"
+sabota_entrb "PLANO POR SESSAO marca perde a sessão dona" "vivas.push({ nome, sessao: donaDaMarca, global: false," "s#vivas.push({ nome, sessao: donaDaMarca, global: false,#vivas.push({ nome, sessao: null, global: false,#"
+sabota_entrb "PLANO POR SESSAO mensagem do humano resolve a marca" "        vivas.push({ nome, sessao: donaDaMarca, global: false, motivo: rec.motivo, data: rec.data });" "s#^        vivas.push({ nome, sessao: donaDaMarca, global: false, motivo: rec.motivo, data: rec.data });#        vivas.push(resolverDecisao(nome, texto, ctx, entrega));#"
+sabota_entrb "PLANO POR SESSAO marca vira órfã com transcript morto" "        vivas.push({ nome, sessao: donaDaMarca, global: false, motivo: rec.motivo, data: rec.data });" "s#^        vivas.push({ nome, sessao: donaDaMarca, global: false, motivo: rec.motivo, data: rec.data });#        if ([null, 'sem transcript'].indexOf(transcriptMorto(rec.transcript)) < 0) continue; vivas.push({ nome, sessao: donaDaMarca, global: false, motivo: rec.motivo, data: rec.data });#"
+sabota_entrb "PLANO POR SESSAO marca sem transcript deixa de barrar a dona" "        vivas.push({ nome, sessao: donaDaMarca, global: false, motivo: rec.motivo, data: rec.data });" "s#^        vivas.push({ nome, sessao: donaDaMarca, global: false, motivo: rec.motivo, data: rec.data });#        if (typeof rec.transcript !== 'string') continue; vivas.push({ nome, sessao: donaDaMarca, global: false, motivo: rec.motivo, data: rec.data });#"
+sabota "PLANO POR SESSAO plano escalado sem o transcript da dona" "const transcriptDaDona = typeof ctx.transcript === 'string' && path.isAbsolute(ctx.transcript) ? { transcript: ctx.transcript } : {};" "s#const transcriptDaDona = typeof ctx.transcript === 'string' && path.isAbsolute(ctx.transcript) ? { transcript: ctx.transcript } : {};#const transcriptDaDona = {};#"
+sabota "PLANO POR SESSAO escalada sem a sessão dona" "  if (ctx && typeof ctx.sessao === 'string' && ctx.sessao) donaEscalada.sessao = ctx.sessao;" "s#^  if (ctx && typeof ctx.sessao === 'string' && ctx.sessao) donaEscalada.sessao = ctx.sessao;#  ;#"
+sabota "PLANO POR SESSAO escalada sem o transcript da dona" "  if (ctx && typeof ctx.transcript === 'string' && path.isAbsolute(ctx.transcript)) donaEscalada.transcript = ctx.transcript;" "s#^  if (ctx && typeof ctx.transcript === 'string' && path.isAbsolute(ctx.transcript)) donaEscalada.transcript = ctx.transcript;#  ;#"
+
+# SKILLS TODAS: a porta do balcão cobra as skills do Superpowers de cada etapa (tabela REGRAS em porta.mjs) e a do
+# Agent cobra a skill do plano junto com dispatching-parallel-agents. Uma sabotagem por exigência.
+sabota_porta "SKILLS TODAS principal registra sem a skill do plano" "principal: [[TDD], PLANO_EXEC], ajudante: [[TDD]] })" "s#principal: \[\[TDD\], PLANO_EXEC\]#principal: [[TDD]]#"
+sabota_porta "SKILLS TODAS ajudante cobrado como principal" "const exigidas = ajudante ? regra.ajudante : regra.principal" "s#ajudante ? regra.ajudante : regra.principal#regra.principal#"
+sabota_porta "SKILLS TODAS OU do plano sem subagent-driven-development" "const PLANO_EXEC = [SP + 'executing-plans', SP + 'subagent-driven-development']" "s#, SP + 'subagent-driven-development'\]#]#"
+sabota_porta "SKILLS TODAS mesma resposta deixa de recusar" "    else if (midProprio !== null && !mids.some(m => m !== midProprio)) mesma.push(g)" "s#^    else if (midProprio !== null && !mids.some(m => m !== midProprio)) mesma.push(g)#    // (mesma resposta não conferida)#"
+sabota_porta "SKILLS TODAS recusa cita só a primeira falta" "const nomes = gs => gs.map(g => g.join(' ou ')).join('; ')" "s#gs.map(g => g.join(' ou ')).join('; ')#gs[0].join(' ou ')#"
+sabota_porta "SKILLS TODAS registrar_plano sem brainstorming" "paraTodos('registrar_plano', [[SP + 'brainstorming'], [SP + 'writing-plans']])" "s#\[\[SP + 'brainstorming'\], #[#"
+sabota_porta "SKILLS TODAS registrar_plano sem writing-plans" "paraTodos('registrar_plano', [[SP + 'brainstorming'], [SP + 'writing-plans']])" "s#, \[SP + 'writing-plans'\]\]#]#"
+sabota_porta "SKILLS TODAS ramo sem using-git-worktrees" "paraTodos('ramo', [[SP + 'using-git-worktrees']])" "s#^paraTodos('ramo', .*#//#"
+sabota_porta "SKILLS TODAS juntar sem requesting-code-review" "paraTodos('juntar', [[SP + 'requesting-code-review']])" "s#^paraTodos('juntar', .*#//#"
+sabota_porta "SKILLS TODAS enviar sem requesting-code-review" "paraTodos('enviar', [[SP + 'requesting-code-review'], [SP + 'finishing-a-development-branch']])" "s#^paraTodos('enviar', \[\[SP + 'requesting-code-review'\], #paraTodos('enviar', [#"
+sabota_porta "SKILLS TODAS enviar sem finishing-a-development-branch" "paraTodos('enviar', [[SP + 'requesting-code-review'], [SP + 'finishing-a-development-branch']])" "s#, \[SP + 'finishing-a-development-branch'\]\]#]#"
+sabota_porta "SKILLS TODAS abrir_pr sem finishing-a-development-branch" "for (const f of ['abrir_pr', 'juntar_principal']) paraTodos(f, [[SP + 'finishing-a-development-branch']])" "s#\['abrir_pr', 'juntar_principal'\]#['juntar_principal']#"
+sabota_porta "SKILLS TODAS juntar_principal sem finishing-a-development-branch" "for (const f of ['abrir_pr', 'juntar_principal']) paraTodos(f, [[SP + 'finishing-a-development-branch']])" "s#\['abrir_pr', 'juntar_principal'\]#['abrir_pr']#"
+sabota_porta "SKILLS TODAS livre consultar passa a exigir skill" "paraTodos('ramo', [[SP + 'using-git-worktrees']])" "s#^paraTodos('ramo', #paraTodos('consultar', [[TDD]]); &#"
+sabota_porta "SKILLS TODAS livre estado passa a exigir skill" "paraTodos('ramo', [[SP + 'using-git-worktrees']])" "s#^paraTodos('ramo', #paraTodos('estado', [[TDD]]); &#"
+sabota_porta "SKILLS TODAS livre estado_pr passa a exigir skill" "paraTodos('ramo', [[SP + 'using-git-worktrees']])" "s#^paraTodos('ramo', #paraTodos('estado_pr', [[TDD]]); &#"
+sabota_porta "SKILLS TODAS livre pedir_decisao passa a exigir skill" "paraTodos('ramo', [[SP + 'using-git-worktrees']])" "s#^paraTodos('ramo', #paraTodos('pedir_decisao', [[TDD]]); &#"
+sabota_porta "SKILLS TODAS livre avisar_coordenador passa a exigir skill" "paraTodos('ramo', [[SP + 'using-git-worktrees']])" "s#^paraTodos('ramo', #paraTodos('avisar_coordenador', [[TDD]]); &#"
+sabota_porta "SKILLS TODAS recusa anterior gruda na ferramenta" "  const faltam = [], mesma = []" "s#^  const faltam = \[\], mesma = \[\]#&; if (fs.readFileSync(arq, 'utf8').includes('\"is_error\":true')) faltam.push(exigidas[0])#"
+sabota_porta "SKILLS TODAS recusa cita também as que não faltam" "  if (faltam.length) nega('faltam Skills nesta sessão antes de ' + curto + ': ' + nomes(faltam) +" "s#': ' + nomes(faltam) +#': ' + nomes(exigidas) +#"
+sabota_porta "SKILLS TODAS OU: alternativa na mesma resposta derruba a anterior" "    else if (midProprio !== null && !mids.some(m => m !== midProprio)) mesma.push(g)" "s#!mids.some(m => m !== midProprio)#mids.some(m => m === midProprio)#"
+sabota_portaagent "SKILLS TODAS Agent sem a skill do plano" "const EXIGIDAS = [[SKILL], PLANO_EXEC]" "s#^const EXIGIDAS = \[\[SKILL\], PLANO_EXEC\]#const EXIGIDAS = [[SKILL]]#"
+sabota_portaagent "SKILLS TODAS Agent sem dispatching-parallel-agents" "const EXIGIDAS = [[SKILL], PLANO_EXEC]" "s#^const EXIGIDAS = \[\[SKILL\], PLANO_EXEC\]#const EXIGIDAS = [PLANO_EXEC]#"
+sabota_portaagent "SKILLS TODAS Agent OU do plano sem subagent-driven-development" "const PLANO_EXEC = [SP + 'executing-plans', SP + 'subagent-driven-development']" "s#, SP + 'subagent-driven-development'\]#]#"
+sabota_portaagent "SKILLS TODAS Agent mesma resposta deixa de recusar" "    else if (midProprio !== null && !mids.some(m => m !== midProprio)) mesma.push(g)" "s#^    else if (midProprio !== null && !mids.some(m => m !== midProprio)) mesma.push(g)#    else {}#"
+sabota_portaagent "SKILLS TODAS Agent recusa cita só a primeira falta" "  const nomes = gs => gs.map(g => g.join(' ou ')).join('; ')" "s#gs.map(g => g.join(' ou ')).join('; ')#gs[0].join(' ou ')#"
+sabota_portaagent "SKILLS TODAS Agent ajudante ignora as skills do próprio arquivo" "    for (const [s, mids] of doAjudante.aceitas) aceitas.set(s, new Set([...(aceitas.get(s) || []), ...mids]))" "s#^    for (const \[s, mids\] of doAjudante.aceitas) .*#    // sabotado#"
+sabota_portaagent "SKILLS TODAS Agent OU: alternativa na mesma resposta derruba a anterior" "    else if (midProprio !== null && !mids.some(m => m !== midProprio)) mesma.push(g)" "s#!mids.some(m => m !== midProprio)#mids.some(m => m === midProprio)#"
+sabota_portaagent "SKILLS TODAS Agent recusa anterior gruda no Agent" "  const faltam = [], mesma = []" "s#^  const faltam = \[\], mesma = \[\]#&; if (fs.readFileSync(tp, 'utf8').includes('\"is_error\":true')) faltam.push(EXIGIDAS[0])#"
 
 # ---------- execução ----------
 # Checagem prévia das âncoras (fica DEPOIS do marcador acima: ../ancoras.sh avalia o trecho até ele).

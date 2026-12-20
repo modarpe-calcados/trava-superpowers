@@ -124,6 +124,7 @@ function mudancas(deps, pai, c) {
 // AJPLANO: o RED pode ter "Passo: N" (N ≥ 1) logo antes de Sessao; "PLANO: <s>" (despacho de registrar_plano da sessão s)
 // só cria/altera docs/planos/<s>.md, fora de RED pendente. O passo não é reconferido contra o plano (o balcão já o faz).
 const FERRAMENTA_DO_TIPO = { RED: 'mcp__balcao__registrar_red', GREEN: 'mcp__balcao__registrar_green', PLANO: 'mcp__balcao__registrar_plano' };
+FERRAMENTA_DO_TIPO.COBERTURA = 'mcp__balcao__registrar_cobertura'; // COBERTURA (19/12)
 function conferirUsado(deps, c, sessao, d, tipo, vistos) {
   const sem = motivo => recusa('commit_sem_sessao', c + ' (despacho ' + d + ': ' + motivo + ')');
   if (vistos.has(d)) sem('já é o despacho de ' + vistos.get(d));
@@ -147,6 +148,18 @@ const RE_GREEN = /^GREEN: (\S+) <- (\S+)$/;
 // AJPLANO: plano da sessão (registrar_plano) e o trailer do passo no RED ("Passo: N", N inteiro ≥ 1, logo antes de Sessao).
 const RE_PLANO = /^PLANO: (\S+)$/;
 const RE_PASSO = /^Passo: [1-9]\d*$/;
+// COBERTURA (19/12): teste de cobertura (registrar_cobertura) para comportamento que já existe. Assunto, linha vazia,
+// "Passo: N" e os trailers Sessao/Despacho.
+const RE_COBERTURA = /^COBERTURA: (\S+) sha256=([0-9a-f]{64})$/;
+// `novo` só acrescenta linhas a `velho`: cada linha de `velho` (com a quebra dela) aparece em `novo`, na mesma ordem;
+// nenhuma removida nem alterada (as novas entram em qualquer ponto). Usado pelo balcão e pela condição 7.
+function soAcrescenta(velho, novo) {
+  const linhas = t => t.match(/[^\n]*\n|[^\n]+$/g) || [];
+  const vs = linhas(velho);
+  let i = 0;
+  for (const l of linhas(novo)) if (i < vs.length && l === vs[i]) i++;
+  return i === vs.length;
+}
 // I2 (18/12): 1ª linha do corpo do RED corrigido; o balcão grava o motivo numa linha só, sem espaço nas pontas.
 const RE_CORRIGE = /^corrige RED anterior: \S(?:.*\S)?$/;
 // MUDAR PROVA (18/12): RED que muda teste JÁ APROVADO (declarado no passo do plano aprovado, que o balcão confere): uma
@@ -180,7 +193,8 @@ function conferirSegmento(deps, c, st) {
   if (n < 4 || !ms || !md || !RE_SESSAO.test(ms[1]) || !RE_ID.test(md[1]) || trailers !== 2)
     recusa('commit_sem_sessao', c + ' sem trailers Sessao/Despacho válidos no fim');
   // Assunto nem RED nem GREEN: não há ferramenta a conferir; o commit_estranho abaixo recusa.
-  const tipo = RE_RED.test(linhas[0]) ? 'RED' : RE_GREEN.test(linhas[0]) ? 'GREEN' : RE_PLANO.test(linhas[0]) ? 'PLANO' : null;
+  let tipo = RE_RED.test(linhas[0]) ? 'RED' : RE_GREEN.test(linhas[0]) ? 'GREEN' : RE_PLANO.test(linhas[0]) ? 'PLANO' : null;
+  if (!tipo && RE_COBERTURA.test(linhas[0])) tipo = 'COBERTURA';
   if (tipo) conferirUsado(deps, c, ms[1], md[1], tipo, st.vistos);
   const estranho = motivo => recusa('commit_estranho', c + ' (' + motivo + ')');
   if (pais.length !== 1 || pais[0] !== st.anterior) estranho('não é linear sobre o commit anterior');
@@ -253,7 +267,18 @@ function conferirSegmento(deps, c, st) {
     const arq = 'docs/planos/' + ms[1] + '.md';
     if (mudou.length !== 1 || (mudou[0].status !== 'A' && mudou[0].status !== 'M') || mudou[0].caminho !== arq) estranho('PLANO não é só ' + arq);
     st.commits.push({ ...comum, tipo: 'PLANO' });
-  } else estranho('não é RED, GREEN nem PLANO do balcão');
+  } else if ((m = RE_COBERTURA.exec(linhas[0])) && n === 5 && linhas[1] === '' && RE_PASSO.test(linhas[2])) {
+    // COBERTURA (19/12): só um teste de testes.pasta, novo (A) ou existente (M) só com linhas acrescentadas, com o sha256
+    // do assunto; nunca sobre RED pendente (o GREEN dele ficaria longe do RED).
+    const teste = m[1];
+    if (st.pend) estranho('COBERTURA sobre RED pendente');
+    if (deps.testeSeguro(teste) !== teste) estranho('COBERTURA fora de testes.pasta');
+    if (mudou.length !== 1 || mudou[0].caminho !== teste || (mudou[0].status !== 'A' && mudou[0].status !== 'M')) estranho('COBERTURA não é só o teste do assunto');
+    const conteudo = deps.git('cat-file', 'blob', c + ':' + teste);
+    if (crypto.createHash('sha256').update(conteudo).digest('hex') !== m[2]) estranho('sha256 da COBERTURA não bate com o assunto');
+    if (mudou[0].status === 'M' && !soAcrescenta(deps.git('cat-file', 'blob', st.anterior + ':' + teste), conteudo)) estranho('COBERTURA remove ou altera linha do teste');
+    st.commits.push({ ...comum, tipo: 'COBERTURA', teste });
+  } else estranho('não é RED, GREEN, PLANO nem COBERTURA do balcão');
   st.anterior = c;
 }
 
@@ -664,4 +689,4 @@ function conferirLivres(padroes, mudancas, reservadas) {
   return ruins;
 }
 
-module.exports = { casaLivre, conferirLivres, mudancasForaDeHead, commitLivres, reservadasDe, entregar, lerArgv, tomarTrava, tomarTravaAssincrona, Recusa, ESPERA_TRAVA_PADRAO_MS, RE_AGENTE };
+module.exports = { soAcrescenta, casaLivre, conferirLivres, mudancasForaDeHead, commitLivres, reservadasDe, entregar, lerArgv, tomarTrava, tomarTravaAssincrona, Recusa, ESPERA_TRAVA_PADRAO_MS, RE_AGENTE };

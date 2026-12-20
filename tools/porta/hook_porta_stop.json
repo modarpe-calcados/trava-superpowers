@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/timeout -s KILL 20 /usr/bin/node /etc/claude-code/porta_stop.mjs || { echo 'porta do Stop: verificação não concluída (porta travou, quebrou ou faltou). Invoque a Skill superpowers:verification-before-completion antes de encerrar.' >&2; exit 2; }",
+            "command": "/usr/bin/timeout -s KILL 20 /usr/bin/node /etc/claude-code/porta_stop.mjs || { echo 'porta do Stop: a conferência não terminou (a porta travou, quebrou ou faltou). A Skill não resolve isto: avise o humano.' >&2; exit 2; }",
             "timeout": 30
           }
         ]
