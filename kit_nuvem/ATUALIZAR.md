@@ -52,7 +52,8 @@ Para ver a lista em vez do sha256 final, tire o último `| sha256sum | cut -c1-6
    com git serve, porque a versão do git não muda o valor.
 3. **Provas, numa sessão sobre o candidato:**
    - `bash tools/sabotar.sh` inteiro: todas as sabotagens têm de morder;
-   - `bash kit_nuvem/sabotar/t12.sh` e as outras sabotagens de `kit_nuvem/sabotar/`;
+   - `bash kit_nuvem/sabotar/t12.sh` e as outras sabotagens de `kit_nuvem/sabotar/` (inclusive
+     `t14_projeto_novo.sh`, a do projeto novo);
    - `bateria_versao.sh` (está hoje em `evidencias/SP-SBX-OPTION-C-COMPLETE/kit_pc/`, no ramo
      `superpowers/recuperacao-probatoria`).
 4. **Relatório.** Cole a saída inteira dos 3 itens acima, o SHA de referência e a impressão num relatório de
@@ -81,3 +82,15 @@ Para ver a lista em vez do sha256 final, tire o último `| sha256sum | cut -c1-6
   refeito. A falha é fechada: nunca deixa a sessão sem trava.
 - O repositório público é a fonte: quem pode empurrar nele pode mudar o que é baixado, mas não o que roda, porque
   sem a impressão colada pelo Ewerton o conteúdo novo BLOQUEIA.
+- A lista de modelos comprimidos (`PXPIPE_MODELS`) só vale quando o Pxpipe inicia: se já havia um Pxpipe aberto na
+  máquina, reinicie-o depois da atualização, senão ele segue com a lista antiga.
+
+## Projeto novo e lista livre
+
+- Repositório anexado sem config em `kit_nuvem/projetos/` ganha config gerada do próprio repositório
+  (`kit_nuvem/gerar_config.mjs`) e a trava. A config vai para `/etc/balcao/projetos/<nome>.json`, o
+  `bootstrap.log` e o aviso de início (CLAUDE.md gerenciado) da sessão.
+- Exceção: `kit_nuvem/projetos_livres.txt` (dono/nome, um por linha). Esses nunca ganham a trava. Mudar essa
+  lista muda o kit: é um candidato novo e passa por este rito inteiro.
+- Para um projeto que precisa de config diferente da gerada, cadastre `kit_nuvem/projetos/<nome>.json`. Config do
+  kit sempre vence a gerada.

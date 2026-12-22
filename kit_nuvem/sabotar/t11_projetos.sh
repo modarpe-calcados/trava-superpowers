@@ -69,10 +69,13 @@ fi
 rm -rf "$COPIA"
 
 # ---- estoque.json: valores combinados
-muta estoque_config "alvo = ramo de trabalho da sessão do estoque" "$EST" \
-  '"alvo": "trava/e2e-estoque"' '"alvo": "feat/sistema-novo-estoque"'
-muta estoque_config "alvo = main" "$EST" \
-  '"alvo": "trava/e2e-estoque"' '"alvo": "main"'
+EA='"alvo": "feat/sistema-novo-estoque"'
+DEP='"deploy": ["npx", "wrangler", "deploy"]'
+SEM_DEP=$',\n  '"$DEP"
+muta estoque_config "alvo = ramo trava/e2e-estoque (antigo)" "$EST" "$EA" '"alvo": "trava/e2e-estoque"'
+muta estoque_config "alvo = main" "$EST" "$EA" '"alvo": "main"'
+muta estoque_config "deploy removido" "$EST" "$SEM_DEP" ''
+muta estoque_config "deploy trocado por wrangler dev" "$EST" "$DEP" '"deploy": ["npx", "wrangler", "dev"]'
 muta estoque_config "raiz em outra pasta" "$EST" \
   '"raiz": "/home/user/worker-estoque-calcados"' '"raiz": "/home/user/estoque"'
 muta estoque_config "testes na pasta errada" "$EST" \
@@ -85,15 +88,20 @@ muta estoque_config "comando de teste trocado" "$EST" \
   '"teste": ["node"]' '"teste": ["npm"]'
 
 # ---- fichas.json / painel.json: valores combinados (medidos nos clones reais)
-muta fichas_config "alvo = main" "$FIC" '"alvo": "trava/e2e-fichas"' '"alvo": "main"'
-muta fichas_config "alvo = ramo de outro projeto" "$FIC" '"alvo": "trava/e2e-fichas"' '"alvo": "trava/e2e-painel"'
+muta fichas_config "alvo = ramo trava/e2e-fichas (antigo)" "$FIC" '"alvo": "main"' '"alvo": "trava/e2e-fichas"'
+muta fichas_config "alvo = ramo de outro projeto" "$FIC" '"alvo": "main"' '"alvo": "feat/sistema-novo-estoque"'
+muta fichas_config "deploy removido" "$FIC" "$SEM_DEP" ''
+muta fichas_config "deploy trocado por wrangler dev" "$FIC" "$DEP" '"deploy": ["npx", "wrangler", "dev"]'
 muta fichas_config "raiz em outra pasta" "$FIC" '"raiz": "/home/user/worker-fichas-producao"' '"raiz": "/home/user/fichas"'
 muta fichas_config "testes na pasta errada" "$FIC" '"pasta": "test"' '"pasta": "test/vnext"'
 muta fichas_config "padrão pega ajudantes" "$FIC" '"padrao": "*.test.js"' '"padrao": "*.js"'
 muta fichas_config "codigo só vnext" "$FIC" '"codigo": ["src"]' '"codigo": ["src/vnext"]'
 muta fichas_config "comando de teste trocado" "$FIC" '"teste": ["node"]' '"teste": ["npm"]'
 muta_cmd fichas_config "config removida" "rm $FIC"
-muta painel_config "alvo = master" "$PAI" '"alvo": "trava/e2e-painel"' '"alvo": "master"'
+muta painel_config "alvo = master" "$PAI" '"alvo": "main"' '"alvo": "master"'
+muta painel_config "alvo = ramo trava/e2e-painel (antigo)" "$PAI" '"alvo": "main"' '"alvo": "trava/e2e-painel"'
+muta painel_config "deploy removido" "$PAI" "$SEM_DEP" ''
+muta painel_config "deploy trocado por wrangler dev" "$PAI" "$DEP" '"deploy": ["npx", "wrangler", "dev"]'
 muta painel_config "raiz em outra pasta" "$PAI" '"raiz": "/home/user/worker-painel-vendas"' '"raiz": "/home/user/painel"'
 muta painel_config "padrão só .test.mjs" "$PAI" '"padrao": "*.mjs"' '"padrao": "*.test.mjs"'
 muta painel_config "extensão .mjs a mais" "$PAI" '"extensoes": [".js"]' '"extensoes": [".js", ".mjs"]'

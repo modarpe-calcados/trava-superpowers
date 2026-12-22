@@ -38,7 +38,8 @@ trabalho/<assunto> contra o ramo alvo e pede a revisão do Codex) → `mcp__balc
 <sha>" (com ACHADOS, corrija pelo método, envie e chame `mcp__balcao__abrir_pr` de novo) → peça ao Ewerton, na
 conversa, a autorização para juntar (pergunte ao Ewerton se pode juntar o PR #N no principal; a resposta dele vale como vier — um
 "sim" curto vale se for a resposta direta a essa pergunta, sem outra fala sua no meio; sem ditar frase) e chame `mcp__balcao__juntar_principal` com o texto dele, igual. Nunca envie
-direto em `main`, `master` ou no ramo alvo. Deploy continua proibido.
+direto em `main`, `master` ou no ramo alvo.
+Deploy só pela ferramenta `mcp__balcao__publicar`, com autorização literal do Ewerton (na hora ou prévia).
 
 Se a tarefa pedir para gravar algo que o balcão não aceita (por exemplo, um arquivo de evidência fora das pastas da
 config), não force nem contorne: ponha o conteúdo no relatório final. Se o pedido parecer impossível ou contraditório,

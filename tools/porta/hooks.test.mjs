@@ -71,6 +71,14 @@ test('o matcher da porta do balcão é FERRAMENTAS_DESPACHO (com abrir_pr e junt
   assert.deepEqual([...g.matcher.split('|')].sort(), [...lista].sort())
 })
 
+// PUBLICAR (20/12): a ferramenta de deploy passa pelo hook do PC e pelo da nuvem.
+test('os matchers do PC e da nuvem contêm mcp__balcao__publicar', () => {
+  const pc = ler('hook_porta.json').hooks.PreToolUse.find(x => x.hooks.some(h => h.command.includes('/porta.mjs')))
+  const nuvem = JSON.parse(fs.readFileSync(path.join(AQUI, '..', '..', 'kit_nuvem', 'managed', 'trava.modelo.json'), 'utf8'))
+    .hooks.PreToolUse.find(x => x.hooks.some(h => h.command.includes('/porta.mjs')))
+  for (const [nome, g] of [['PC', pc], ['nuvem', nuvem]]) assert.ok(g.matcher.split('|').includes('mcp__balcao__publicar'), 'matcher da ' + nome + ' sem publicar')
+})
+
 // TRANSCRIPT GRANDE (19/12): se a porta do Stop travar, quebrar ou faltar, a Skill não resolve; o texto de queda do
 // gancho diz o motivo real e nunca manda invocar a Skill (senão a sessão fica presa em todo fim de turno).
 test('o texto de queda da porta do Stop não manda invocar a Skill', (t) => {
@@ -84,4 +92,24 @@ test('o texto de queda da porta do Stop não manda invocar a Skill', (t) => {
   const nuvem = comandos(modelo).filter(x => x.cmd.includes('/porta_stop.mjs'))
   assert.ok(nuvem.length >= 1, 'gancho do Stop ausente no modelo da nuvem')
   for (const { cmd } of nuvem) { assert.ok(!/Invoque a Skill/i.test(cmd), cmd); assert.match(cmd, /porta do Stop: /) }
+})
+
+// USO NORMAL (Tarefa 4, fixação): a ferramenta github do balcão é livre - a settings da nuvem a permite (exata ou
+// mcp__balcao__*) e não a nega, e ela fica FORA da porta de despacho (FERRAMENTAS_DESPACHO e todo matcher de hook).
+test('mcp__balcao__github liberada na settings e fora da porta de despacho', (t) => {
+  const G = 'mcp__balcao__github'
+  const fd = fs.readFileSync(path.join(AQUI, '..', 'despacho.js'), 'utf8')
+  const lista = ((fd.match(/\nconst FERRAMENTAS_DESPACHO = new Set\(\[([^\]]*)\]\)/) || [])[1] || '').match(/mcp__balcao__[a-z_]+/g) || []
+  assert.ok(lista.length > 0, 'FERRAMENTAS_DESPACHO não encontrada em despacho.js')
+  assert.ok(!lista.includes(G), G + ' não pode estar em FERRAMENTAS_DESPACHO')
+  const noMatcher = cfg => Object.values(cfg.hooks || {}).flatMap(gs => gs.map(g => g.matcher || '')).filter(m => m.split('|').includes(G))
+  for (const f of ['hook_porta.json', 'hook_porta_stop.json']) assert.deepEqual(noMatcher(ler(f)), [], G + ' num matcher de ' + f)
+  const arqModelo = path.join(AQUI, '..', '..', 'kit_nuvem', 'managed', 'trava.modelo.json')
+  if (!fs.existsSync(arqModelo)) { t.diagnostic('kit_nuvem ausente (cópia só com tools/): settings da nuvem não conferida aqui'); return }
+  const modelo = JSON.parse(fs.readFileSync(arqModelo, 'utf8'))
+  assert.deepEqual(noMatcher(modelo), [], G + ' num matcher de trava.modelo.json')
+  const cobre = r => r === G || r === 'mcp__balcao__*' || r === 'mcp__balcao'
+  assert.ok((modelo.permissions.allow || []).some(cobre), G + ' não está liberada em permissions.allow')
+  assert.ok(!(modelo.permissions.deny || []).some(cobre), G + ' está negada em permissions.deny')
+  assert.ok(!(modelo.permissions.ask || []).some(cobre), G + ' cai em permissions.ask')
 })

@@ -8,6 +8,10 @@
 // Corte por tempo por fora: /usr/bin/timeout -s KILL 20 ... || exit 2 (ver hook_porta.json).
 // Nome da Skill: o prefixado ou o curto da skill gerenciada (porta_skill_aceita.mjs; raiz por argv só em teste);
 // o curto precisa da mensagem de diretório base desse tool_use, no mesmo arquivo e nas linhas do mesmo dono.
+// PASSE LIVRE (uso normal): subagent_type (só em tool_input) exatamente 'web-fetch' ou 'claude-code-guide', cwd
+// absoluto e nenhum agente com esse nome definido em .claude/agents (cwd até /), ~/.claude/agents ou
+// $CLAUDE_CONFIG_DIR/agents (arquivo <nome>.md ou "name:" do front-matter) → passa sem Skill (principal e ajudante).
+// Erro ao ler essas pastas conta como redefinido (segue a regra).
 import fs from 'node:fs'
 import path from 'node:path'
 import { aceitaSkill, basesDeSkill, raizDoArgv, linhasDoArquivo, filtroDeLinhas } from './porta_skill_aceita.mjs'
@@ -20,6 +24,67 @@ const EXIGIDAS = [[SKILL], PLANO_EXEC]
 const TODAS = EXIGIDAS.flat()
 const RAIZ = raizDoArgv(process.argv.slice(2))
 const PORTAS = new Set(['Agent', 'Task'])
+const LEITORES = new Set(['web-fetch', 'claude-code-guide'])
+
+// PASSE LIVRE: true se algum agente com esse nome foi definido onde o Claude Code procura; erro de leitura = true.
+// O name: só é lido na forma simples (name: x, com aspas opcionais, só letras, dígitos, "_", "." e "-"). Qualquer outra
+// forma de name no front-matter (comentário, chave com aspas ou caixa, bloco, escape, repetido, mapa {}) é DUVIDOSO,
+// e dúvida tira o passe: não é um parser YAML, então não tenta adivinhar o que o Claude Code leria.
+const DUVIDOSO = Symbol('name duvidoso')
+function nomeDoFrontMatter(texto) {
+  const linhas = texto.replace(/^\uFEFF/, '').split(/\r?\n/)
+  // CR solto (sem LF): um leitor YAML pode tratá-lo como quebra de linha e ler um name: que daqui parece estar no meio de
+  // outra linha. Na abertura (arquivo só com CR) ou em qualquer linha do front-matter: DUVIDOSO. CRLF já saiu no split.
+  if (linhas[0].includes('\r') && linhas[0].trim().startsWith('---')) return DUVIDOSO
+  if (linhas[0].trim() !== '---') return null
+  let nome = null, chaves = 0
+  for (const l of linhas.slice(1)) {
+    if (l.includes('\r')) return DUVIDOSO
+    // Revisão final: só "---" na coluna 0 fecha; recuado é DUVIDOSO (um leitor que fecha só na coluna 0 seguiria lendo).
+    if (/^---[ \t]*$/.test(l)) break
+    if (l.trim() === '---') return DUVIDOSO
+    // 2ª revisão (uso normal): lista do permitido por linha. Só passam: vazia, comentário, continuação recuada (depois
+    // de uma chave — raiz recuada é dúvida) e "chave_simples:" na coluna 0. Escape, "?", aspas, alias, âncora, "<<",
+    // "..." e afins são DUVIDOSO: não é um parser YAML e não tenta adivinhar o que o Claude Code leria.
+    if (l.trim() === '' || /^[ \t]*#/.test(l)) continue
+    if (/^[ \t]/.test(l)) { if (chaves === 0) return DUVIDOSO; continue }
+    const k = /^([A-Za-z_][A-Za-z0-9_.-]*):(?=[ \t]|$)/.exec(l)
+    if (!k) return DUVIDOSO
+    chaves++
+    if (k[1].toLowerCase() !== 'name') continue
+    const m = /^name:[ \t]*(?:([A-Za-z0-9_.-]+)|"([A-Za-z0-9_.-]+)"|'([A-Za-z0-9_.-]+)')[ \t]*$/.exec(l)
+    if (!m || nome !== null) return DUVIDOSO
+    nome = m[1] ?? m[2] ?? m[3]
+  }
+  return nome
+}
+function redefinido(nome, cwd, env) {
+  try {
+    const alvo = nome.toLowerCase(), pastas = []
+    for (let d = cwd; ; d = path.dirname(d)) { pastas.push(path.join(d, '.claude', 'agents')); if (path.dirname(d) === d) break }
+    if (env.HOME) pastas.push(path.join(env.HOME, '.claude', 'agents'))
+    if (env.CLAUDE_CONFIG_DIR) pastas.push(path.join(env.CLAUDE_CONFIG_DIR, 'agents'))
+    const vistos = new Set()
+    const percorre = dir => {
+      let real
+      try { real = fs.realpathSync(dir) } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return false; throw e }
+      if (vistos.has(real)) return false
+      vistos.add(real)
+      if (!fs.statSync(real).isDirectory()) return false
+      for (const n of fs.readdirSync(real)) {
+        const f = path.join(real, n), st = fs.statSync(f)
+        if (st.isDirectory()) { if (percorre(f)) return true; continue }
+        if (!st.isFile() || !n.toLowerCase().endsWith('.md')) continue
+        if (n.slice(0, -3).toLowerCase() === alvo) return true
+        const nm = nomeDoFrontMatter(fs.readFileSync(f, 'utf8'))
+        if (nm === DUVIDOSO) return true
+        if (nm !== null && nm.toLowerCase() === alvo) return true
+      }
+      return false
+    }
+    return pastas.some(percorre)
+  } catch { return true }
+}
 
 // SKILL AJUDANTE (d) (19/12): o arquivo de um ajudante fica em <dir da sessão>/<session_id>/subagents/agent-<id>.jsonl
 // ou, ajudante de workflow, em subagents/workflows/<wf>/agent-<id>.jsonl. Procura nos dois; devolve os que existem.
@@ -83,6 +148,8 @@ try {
   const ent = JSON.parse(fs.readFileSync(0, 'utf8'))
   if (!ent || typeof ent !== 'object' || Array.isArray(ent) || typeof ent.tool_name !== 'string') nega('entrada inválida')
   if (!PORTAS.has(ent.tool_name)) process.exit(0)
+  const tipo = ent.tool_input && typeof ent.tool_input === 'object' ? ent.tool_input.subagent_type : undefined
+  if (LEITORES.has(tipo) && typeof ent.cwd === 'string' && path.isAbsolute(ent.cwd) && !redefinido(tipo, ent.cwd, process.env)) process.exit(0)
 
   const tp = ent.transcript_path
   if (typeof tp !== 'string' || !path.isAbsolute(tp) || !tp.endsWith('.jsonl') || path.normalize(tp) !== tp) nega('transcript_path inválido')

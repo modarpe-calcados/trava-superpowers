@@ -70,16 +70,23 @@ controle "$T_A" "$T_C" "$T_E" 'node kit_nuvem/testes/t4_trava.mjs' 'bash kit_nuv
 
 # (a)
 muta tools/porta/porta.mjs "$T_A" "(a) registrar sem a Skill TDD passa" \
-  'if (!aceitas.size) nega(' 'if (false) nega('
+  'if (!mids.length) faltam.push(g)' 'if (!mids.length) continue'
 muta tools/porta/porta.mjs "$T_A" "(a) ajudante dispensado da Skill TDD" \
-  'if (!aceitas.size) nega(' 'if (!aceitas.size && !ajudante) nega('
+  'const exigidas = ajudante ? regra.ajudante : regra.principal' 'const exigidas = ajudante ? [] : regra.principal'
 muta tools/porta/porta.mjs "$T_A" "(a) volta a exigir ajudante (principal não registra)" \
-  'if (!aceitas.size) nega(' "if (!ajudante) nega('o principal não registra'); if (!aceitas.size) nega("
+  'const exigidas = ajudante ? regra.ajudante : regra.principal' \
+  "if (!ajudante && PORTAS.has(ent.tool_name)) nega('o principal não registra'); const exigidas = ajudante ? regra.ajudante : regra.principal"
 # (c)
 muta tools/porta/porta_agent.mjs "$T_C" "(c) Agent sem a Skill dispatching-parallel-agents passa" \
-  'if (!aceitas.size) nega(' 'if (false) nega('
+  'if (!mids.length) faltam.push(g)' 'if (!mids.length) { if (g[0] !== SKILL) faltam.push(g) }'
 muta tools/porta/porta_agent.mjs "$T_C" "(c) volta 'subagente não abre Agent'" \
   'if (ajudante) {' "if (ajudante) { nega('subagente não abre Agent');"
+muta tools/porta/porta_agent.mjs "$T_C" "(c) CR solto no front-matter mantém o passe livre" \
+  "if (l.includes('\r')) return DUVIDOSO" "if (false) return DUVIDOSO"
+muta tools/porta/porta_agent.mjs "$T_C" "(c) CR solto na abertura do front-matter mantém o passe livre" \
+  "if (linhas[0].includes('\r') && linhas[0].trim().startsWith('---')) return DUVIDOSO" "if (false) return DUVIDOSO"
+muta tools/porta/porta_agent.mjs "$T_C" "(c) CRLF normal tratado como CR solto" \
+  '.split(/\r?\n/)' '.split(/\n/)'
 # (e)
 muta tools/porta/porta_stop.mjs "$T_E" "(e) verificação ANTES do último trabalho aceita" \
   'if (!verif.some(t => t > ultimo))' 'if (!verif.length)'

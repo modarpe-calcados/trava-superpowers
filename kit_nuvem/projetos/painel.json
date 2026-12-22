@@ -3,9 +3,10 @@
   "esquema": 1,
   "raiz": "/home/user/worker-painel-vendas",
   "claude": "/root/.claude",
-  "alvo": "trava/e2e-painel",
+  "alvo": "main",
   "testes": { "pasta": "test", "padrao": "*.mjs" },
   "codigo": ["src"],
   "extensoes": [".js"],
-  "teste": ["node"]
+  "teste": ["node"],
+  "deploy": ["npx", "wrangler", "deploy"]
 }

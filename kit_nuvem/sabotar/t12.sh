@@ -74,7 +74,7 @@ sabota "bootstrap: erro sem motivo gravado" t1_bloqueio.sh bootstrap_ambiente.sh
   '|| true; echo "$1" >> "$E/instalacao.erro";' '|| true;'
 # ligação bootstrap → instalar (liga_instalar): o bootstrap chama sem nome; o instalar tem de achar o projeto
 sabota "instalar: sem argumento vira nome vazio" t1_bloqueio.sh instalar_nuvem.sh \
-  'if [ "$#" -eq 0 ]; then detectar_projeto >/dev/null || exit 3; NOME="$DETECTADO_NOME"; else NOME="$1"; fi' 'NOME="${1:-}"'
+  'if [ "$#" -eq 0 ]; then detectar_projeto >/dev/null || exit $?; NOME="$DETECTADO_NOME"; else NOME="$1"; fi' 'NOME="${1:-}"'
 sabota "bootstrap: não chama o instalar" t1_bloqueio.sh bootstrap_ambiente.sh \
   'bash "$D/kit_nuvem/instalar_nuvem.sh" ||' 'true ||'
 # setup script da plataforma: ≤ 100 linhas, ≤ 200 BYTES por linha, sem CR nem controle (tab ok)

@@ -77,13 +77,15 @@ if [ ! -d "$HOME/.claude/plugins/cache/superpowers-marketplace/superpowers" ]; t
 fi
 # O Pxpipe precisa do certificado da rede da nuvem; quem chama com ambiente enxuto (o revisor da trava) não o traz.
 [ -n "${NODE_EXTRA_CA_CERTS:-}" ] || { [ -r /root/.ccr/ca-bundle.crt ] && export NODE_EXTRA_CA_CERTS=/root/.ccr/ca-bundle.crt; }
+# Modelos comprimidos: o Pxpipe 0.18.4 não traz o Opus 5.6 na lista. O 5.5 fica porque o revisor da trava usa.
+export PXPIPE_MODELS=claude-fable-5,claude-opus-5-6,claude-opus-5-5,gemini
 if ! curl -s --noproxy '*' -o /dev/null http://127.0.0.1:47821/; then
   nohup pxpipe >/tmp/pxpipe.log 2>&1 &
   for i in $(seq 1 40); do curl -s --noproxy '*' -o /dev/null http://127.0.0.1:47821/ && break; sleep 0.5; done
 fi
 export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1
 extra=()
-[[ " $* " == *" --model "* ]] || extra+=(--model claude-opus-5-5)
+[[ " $* " == *" --model "* ]] || extra+=(--model claude-opus-5-6)
 [[ " $* " == *" --effort "* ]] || extra+=(--effort high)
 exec pxpipe warp -- claude "${extra[@]}" "$@"
 EOF

@@ -438,6 +438,12 @@ try {
     confere('gravar com ' + nome + ' → erro, nada gravado', g && g.ok === false && !fs.existsSync(arqDesp(id)), g);
   }
   // AJ4B.1: consultar/estado passam pela porta (despacho opcional no balcão, para achar a cópia do ajudante).
+  // PUBLICAR (20/12): a ferramenta de deploy passa pela porta como as outras do balcão.
+  {
+    const id = novoId();
+    const g = grava(entrada(id, { tool_name: 'mcp__balcao__publicar' }));
+    confere('gravar mcp__balcao__publicar → ok, registro gravado', g && g.ok === true && fs.existsSync(arqDesp(id)), g);
+  }
   for (const t of ['mcp__balcao__consultar', 'mcp__balcao__estado', 'mcp__balcao__juntar']) {
     const id = novoId();
     const g = grava(entrada(id, { tool_name: t, agent_id: 'abc123' }));

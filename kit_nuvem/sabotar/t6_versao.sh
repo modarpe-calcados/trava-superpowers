@@ -51,6 +51,15 @@ mut 'sp versão: formato não conferido (bash)'   '[[ $spv =~ ^[0-9]+\.[0-9]+\.[
 mut 'sp versão: tipo/formato não conferido no JSON' '(typeof v==="string"&&/^[0-9]+\.[0-9]+\.[0-9]+$/.test(v)?v:"-")' 'v'
 mut 'pino do balcão não gravado'               '  local pino="$R/etc/balcao/claude.json"'           '  return 0; local pino="$R/etc/balcao/claude.json"'
 mut 'lançador: certificado da rede não exportado' '[ -n "${NODE_EXTRA_CA_CERTS:-}" ] || { [ -r /root/.ccr/ca-bundle.crt ] && export NODE_EXTRA_CA_CERTS=/root/.ccr/ca-bundle.crt; }' ''
+mut 'comprimido: 5.6 fora da lista do Pxpipe' 'claude-fable-5,claude-opus-5-6,' 'claude-fable-5,'
+mut 'comprimido: 5.5 (revisor) fora da lista do Pxpipe' ',claude-opus-5-5,gemini' ',gemini'
+EXPORTA='export PXPIPE_MODELS=claude-fable-5,claude-opus-5-6,claude-opus-5-5,gemini
+'
+INICIA="if ! curl -s --noproxy '*' -o /dev/null http://127.0.0.1:47821/; then
+  nohup pxpipe >/tmp/pxpipe.log 2>&1 &
+"
+mut 'comprimido: lista exportada depois de iniciar o Pxpipe' "$EXPORTA$INICIA" "$INICIA  $EXPORTA"
+mut 'comprimido: modelo padrão volta ao 5.5' 'extra+=(--model claude-opus-5-6)' 'extra+=(--model claude-opus-5-5)'
 
 echo "== base: o teste passa no original?"
 if ! bash "$TESTE" > "$TMP/base.out" 2>&1; then cat "$TMP/base.out"; echo "SABOTAGEM INVÁLIDA: o teste já falha no original"; exit 2; fi

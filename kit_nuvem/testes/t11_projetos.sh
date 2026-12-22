@@ -52,22 +52,24 @@ confere_config() {
     const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
     const esperado = JSON.parse(process.argv[2])
     const ruim = Object.keys(esperado).filter(k => JSON.stringify(c[k]) !== JSON.stringify(esperado[k]))
-    if (["main", "master"].includes(c.alvo)) ruim.push("alvo=" + c.alvo)
     if (process.argv[3] && c.alvo === process.argv[3]) ruim.push("alvo=ramo de trabalho da sessão")
     console.log(ruim.join(","))' "$arq" "$esperado" "$proibido" 2>&1)
   if [ -n "$dif" ]; then falhou "${nome}_config" "campos diferentes do combinado: $dif"; else ok "${nome}_config"; fi
 }
 confere_config estoque '{"repo": "modarpe-calcados/worker-estoque-calcados", "esquema": 1,
-  "raiz": "/home/user/worker-estoque-calcados", "alvo": "trava/e2e-estoque", "testes": {"pasta": "test", "padrao": "*.mjs"},
-  "codigo": ["novo/src", "novo/teste"], "extensoes": [".js", ".mjs"], "teste": ["node"]}' feat/sistema-novo-estoque
+  "raiz": "/home/user/worker-estoque-calcados", "alvo": "feat/sistema-novo-estoque", "testes": {"pasta": "test", "padrao": "*.mjs"},
+  "codigo": ["novo/src", "novo/teste"], "extensoes": [".js", ".mjs"], "teste": ["node"],
+  "deploy": ["npx", "wrangler", "deploy"]}'
 # fichas: código em src/ (e src/vnext); testes node:test test/**/*.test.js (ajudantes util_* fora); `node <arquivo>`
 confere_config fichas '{"repo": "modarpe-calcados/worker-fichas-producao", "esquema": 1,
-  "raiz": "/home/user/worker-fichas-producao", "alvo": "trava/e2e-fichas", "testes": {"pasta": "test", "padrao": "*.test.js"},
-  "codigo": ["src"], "extensoes": [".js"], "teste": ["node"]}'
+  "raiz": "/home/user/worker-fichas-producao", "alvo": "main", "testes": {"pasta": "test", "padrao": "*.test.js"},
+  "codigo": ["src"], "extensoes": [".js"], "teste": ["node"],
+  "deploy": ["npx", "wrangler", "deploy"]}'
 # painel: código em src/; provas standalone test/*.mjs (process.exit 0/1) e trava_*.test.mjs; `node <arquivo>`
 confere_config painel '{"repo": "modarpe-calcados/worker-painel-vendas", "esquema": 1,
-  "raiz": "/home/user/worker-painel-vendas", "alvo": "trava/e2e-painel", "testes": {"pasta": "test", "padrao": "*.mjs"},
-  "codigo": ["src"], "extensoes": [".js"], "teste": ["node"]}'
+  "raiz": "/home/user/worker-painel-vendas", "alvo": "main", "testes": {"pasta": "test", "padrao": "*.mjs"},
+  "codigo": ["src"], "extensoes": [".js"], "teste": ["node"],
+  "deploy": ["npx", "wrangler", "deploy"]}'
 
 # --- 3. sem_ocultos: só configs <nome>.json em projetos/ ---
 outros=$(cd "$KN/projetos" && find . -mindepth 1 -maxdepth 1 ! -name '*.json' -printf '%P ')

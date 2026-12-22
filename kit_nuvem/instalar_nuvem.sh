@@ -61,7 +61,11 @@ normalizar_remoto() {
   local repo="${u##*/}" resto="${u%/*}"
   local dono="${resto##*[/:]}"
   [ -n "$repo" ] && [ -n "$dono" ] && [ "$resto" != "$u" ] || return 1
-  printf '%s/%s\n' "$dono" "$repo" | tr '[:upper:]' '[:lower:]'
+  local n; n=$(printf '%s/%s' "$dono" "$repo" | tr '[:upper:]' '[:lower:]')
+  # só dono/nome estrito: uma quebra de linha no remoto (grep -x lê cada linha como padrão) faria casar com uma linha
+  # da lista livre, e o texto vai para o log e o CLAUDE.md gerenciado. Fora disso: remoto ilegível.
+  [[ "$n" =~ ^[a-z0-9._-]+/[a-z0-9._-]+$ ]] || return 1
+  printf '%s\n' "$n"
 }
 
 # campo "repo" de uma config do kit, normalizado
@@ -71,33 +75,57 @@ repo_da_config() {
   normalizar_remoto "$r"
 }
 
-# detectar_projeto: o ÚNICO repositório git em $RAIZ/home/user/* cujo remoto bate com o campo repo de um
-# kit_nuvem/projetos/*.json. Imprime "<nome>" (e grava DETECTADO_NOME e DETECTADO_CLONE). Nenhum ⇒ rc 4 (a sessão
-# não é de projeto com trava); dois ou mais ⇒ rc 3 (ambíguo: a trava não escolhe e o bloqueio fica).
+# detectar_projeto: o projeto de $RAIZ/home/user/*. Um repositório git ali (com remoto origin legível) é:
+#   - "com config": o remoto bate com o campo repo de um kit_nuvem/projetos/*.json;
+#   - "livre": dono/nome está em kit_nuvem/projetos_livres.txt (nunca ganha a trava);
+#   - "novo": nenhum dos dois (projeto novo, 20/12: ganha config gerada do próprio repositório).
+# Regra: um com config ⇒ ele (os novos ficam sem trava e vão em DETECTADO_IGNORADOS, para o aviso de início: decisão
+# do dono, toda sessão abre sem erro); dois ou mais com config ⇒ rc 3 (ambíguo). Nenhum com config: um novo ⇒ ele
+# (DETECTADO_NOVO = dono/nome); dois ou mais novos ⇒ rc 3; nenhum ⇒ rc 4 (a sessão não é de projeto com trava).
+# Imprime "<nome>" e grava DETECTADO_NOME e DETECTADO_CLONE. Sem remoto (ou ilegível, inclusive fora de dono/nome
+# estrito): ignorado, como antes. Mensagens e listas só levam dono/nome, nunca a URL crua do agente.
 detectar_projeto() {
-  local d url norm cfg nome achados=() clones=() semconfig=()
+  local d url norm cfg nome achados=() clones=() semconfig=() livres=() novos=() novos_repo=()
+  DETECTADO_NOVO=""; DETECTADO_IGNORADOS=()
   for d in "$RAIZ"/home/user/*; do
     [ -d "$d" ] && [ ! -L "$d" ] && [ -e "$d/.git" ] || continue
     url=$(git_do_clone -C "$d" config --get remote.origin.url 2>/dev/null) || { semconfig+=("$d (sem remoto origin)"); continue; }
-    norm=$(normalizar_remoto "$url") || { semconfig+=("$url"); continue; }
+    norm=$(normalizar_remoto "$url") || { semconfig+=("$d (remoto ilegível)"); continue; }
     nome=""
     for cfg in "$KIT_NUVEM"/projetos/*.json; do
       [ -f "$cfg" ] || continue
       [ "$(repo_da_config "$cfg")" = "$norm" ] && { nome="$(basename "$cfg" .json)"; break; }
     done
-    if [ -n "$nome" ]; then achados+=("$nome"); clones+=("$d"); else semconfig+=("$url"); fi
+    if [ -n "$nome" ]; then achados+=("$nome"); clones+=("$d")
+    elif grep -v '^#' "$KIT_NUVEM/projetos_livres.txt" | grep -qxF -- "$norm"; then livres+=("$norm")
+    else novos+=("$d"); novos_repo+=("$norm"); fi
   done
-  if [ "${#achados[@]}" -eq 0 ]; then
-    if [ "${#semconfig[@]}" -eq 0 ]; then echo "projeto sem config: nenhum repositório git em /home/user" >&2
-    else for url in "${semconfig[@]}"; do echo "projeto sem config: $url" >&2; done; fi
-    return 4
-  fi
   if [ "${#achados[@]}" -gt 1 ]; then
     echo "projeto ambíguo: ${#achados[@]} repositórios com config (${clones[*]}); a trava não escolhe" >&2
     return 3
   fi
-  DETECTADO_CLONE="${clones[0]}"; DETECTADO_NOME="${achados[0]}"
-  printf '%s\n' "${achados[0]}"
+  if [ "${#achados[@]}" -eq 1 ]; then
+    DETECTADO_CLONE="${clones[0]}"; DETECTADO_NOME="${achados[0]}"
+    DETECTADO_IGNORADOS=("${novos_repo[@]}")
+    printf '%s\n' "${achados[0]}"; return 0
+  fi
+  if [ "${#novos[@]}" -gt 1 ]; then
+    echo "projeto ambíguo: ${#novos[@]} repositórios novos (${novos[*]}); a trava não escolhe" >&2
+    return 3
+  fi
+  if [ "${#novos[@]}" -eq 1 ]; then
+    # nome = o do repositório saneado; colide com config do kit (de outro dono) ⇒ <nome>-auto
+    nome=$(printf '%s' "${novos_repo[0]##*/}" | sed 's/[^a-z0-9._-]/-/g; s/^[^a-z0-9]*//' | cut -c1-59)
+    [ -n "$nome" ] || nome=projeto
+    [ -e "$KIT_NUVEM/projetos/$nome.json" ] && nome="$nome-auto"
+    DETECTADO_CLONE="${novos[0]}"; DETECTADO_NOME="$nome"; DETECTADO_NOVO="${novos_repo[0]}"
+    echo "projeto novo: ${novos_repo[0]} (config gerada do próprio repositório)" >&2
+    printf '%s\n' "$nome"; return 0
+  fi
+  for url in "${livres[@]}"; do echo "projeto livre: $url" >&2; done
+  for url in "${semconfig[@]}"; do echo "projeto sem config: $url" >&2; done
+  [ "${#livres[@]}${#semconfig[@]}" = 00 ] && echo "projeto sem config: nenhum repositório git em /home/user" >&2
+  return 4
 }
 
 passo() { echo "== passo $1"; }
@@ -279,13 +307,15 @@ gerar_trava() {
 
 principal() {
   # sem argumento (é assim que o bootstrap chama: o setup é um só para todo projeto) ⇒ o projeto do único clone
-  # anexado que tem config; nenhum ⇒ rc 4 (o bootstrap libera a sessão); mais de um ⇒ rc 3 (recusa, bloqueio fica).
+  # anexado que tem config, ou do único projeto novo (config gerada); nenhum ⇒ rc 4 (o bootstrap libera a sessão);
+  # mais de um ⇒ rc 3 (recusa, bloqueio fica). Veja detectar_projeto.
   # Com nome pedido e nada casando é recusa (rc 3). Argumento vazio NÃO é ausência.
   local NOME
   if [ "$#" -eq 0 ]; then detectar_projeto >/dev/null || exit $?; NOME="$DETECTADO_NOME"; else NOME="$1"; fi
   [[ "$NOME" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || recusa "nome de projeto inválido: '$NOME'"
   [ "$(id -u)" -eq 0 ] || falha "rode como root"
-  [ -f "$KIT_NUVEM/projetos/$NOME.json" ] || recusa "projeto sem config no kit: $NOME"
+  # com nome pedido, só projeto com config no kit (projeto novo é só pela detecção, sem argumento)
+  [ -n "${DETECTADO_NOVO:-}" ] || [ -f "$KIT_NUVEM/projetos/$NOME.json" ] || recusa "projeto sem config no kit: $NOME"
   conferir_lista
 
   local SHA="${KIT_SHA:-}"
@@ -312,6 +342,7 @@ principal() {
   local PROJ="$DETECTADO_CLONE"
   [ "$DETECTADO_NOME" = "$NOME" ] || recusa "pedido '$NOME', mas o repositório anexado é do projeto '$DETECTADO_NOME'"
   echo "projeto: $NOME (clone $PROJ)"
+  local ign; for ign in "${DETECTADO_IGNORADOS[@]}"; do echo "ignorado pela trava (sem config, ao lado de $NOME): $ign"; done
   conferir_git_do_clone "$PROJ"
   local colide; colide=$(tools_colisao "$PROJ" "$KIT")
   [ -z "$colide" ] || bloqueio "o tools/ do projeto colide com o balcão do kit em $colide. O balcão vive em $PROJ/tools, como no PC, ao lado dos arquivos próprios do projeto, mas não por cima deles: renomeie esse caminho no projeto e rode de novo."
@@ -321,6 +352,25 @@ principal() {
   local ETC_P="$RAIZ/etc/balcao/projetos"
   install -d -o root -g root -m 0755 "$RAIZ/etc" "$RAIZ/etc/balcao" "$ETC_P" || falha "mkdir $ETC_P"
   local tmpcfg="$ETC_P/.$NOME.json.novo"
+  # projeto novo: a config sai do próprio repositório (gerar_config.mjs, só leitura e sem seguir link) no molde das
+  # do kit; os avisos do gerador e do alvo vão para AVISOS_NOVO (aviso de início, passo 10b) e para o bootstrap.log
+  local origem="$KIT_NUVEM/projetos/$NOME.json" AVISOS_NOVO="" alvo gerada=""
+  if [ -n "${DETECTADO_NOVO:-}" ]; then
+    if alvo=$(git_do_clone -C "$PROJ" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) && [ "${alvo#origin/}" != "$alvo" ]; then
+      alvo="${alvo#origin/}"
+    elif alvo=$(git_do_clone -C "$PROJ" symbolic-ref --short HEAD 2>/dev/null); then
+      AVISOS_NOVO="AVISO: o clone não tem o ramo padrão do remoto (origin/HEAD): alvo = o ramo atual, $alvo"$'\n'
+    else
+      alvo=main; AVISOS_NOVO="AVISO: o clone não tem o ramo padrão do remoto (origin/HEAD) nem ramo atual: alvo = main"$'\n'
+    fi
+    gerada=$(mktemp "$ETC_P/.$NOME.gerada.XXXXXX") || falha "mktemp config gerada"
+    local avg; avg=$(node "$KIT_NUVEM/gerar_config.mjs" "$PROJ" "$DETECTADO_NOVO" "$alvo" 2>&1 >"$gerada") \
+      || { rm -f "$gerada"; falha "gerar_config.mjs falhou: $avg"; }
+    [ -z "$avg" ] || AVISOS_NOVO+="$avg"$'\n'
+    origem="$gerada"
+    echo "projeto novo: config gerada de $DETECTADO_NOVO (alvo $alvo)"
+    [ -z "$AVISOS_NOVO" ] || printf '%s' "$AVISOS_NOVO"
+  fi
   node -e '
     const fs = require("fs"); const [kit, destino, raiz, claude, node] = process.argv.slice(1)
     const c = JSON.parse(fs.readFileSync(kit, "utf8")); delete c.repo
@@ -329,11 +379,19 @@ principal() {
     // absoluto, como nas rodadas do PC
     if (Array.isArray(c.teste) && c.teste[0] === "node") c.teste[0] = node
     fs.writeFileSync(destino, JSON.stringify(c, null, 2) + "\n")' \
-    "$KIT_NUVEM/projetos/$NOME.json" "$tmpcfg" "$PROJ" "$RAIZ/root/.claude" "$NODE" || falha "gerar config"
+    "$origem" "$tmpcfg" "$PROJ" "$RAIZ/root/.claude" "$NODE" || { [ -z "$gerada" ] || rm -f "$gerada"; falha "gerar config"; }
+  [ -z "$gerada" ] || rm -f "$gerada"
   chown root:root "$tmpcfg" && chmod 0644 "$tmpcfg" || falha "chown/chmod config"
   local v; v=$(node "$KIT/tools/config_projeto.mjs" "$tmpcfg")
   [ "$v" = OK ] || { rm -f "$tmpcfg"; falha "config_projeto.mjs recusou a config: $v"; }
   mv -f "$tmpcfg" "$ETC_P/$NOME.json" || falha "mv config"
+  if [ -n "${DETECTADO_NOVO:-}" ]; then
+    cat "$ETC_P/$NOME.json"
+    # registro: o bootstrap reescreve o log antes de chamar o instalador, então o acréscimo fica
+    install -d -o root -g root -m 0755 "$RAIZ/var" "$RAIZ/var/lib" "$RAIZ/var/lib/balcao" || falha "mkdir /var/lib/balcao"
+    { echo "projeto novo: $DETECTADO_NOVO → $NOME (config gerada)"
+      cat "$ETC_P/$NOME.json"; printf '%s' "$AVISOS_NOVO"; } >> "$RAIZ/var/lib/balcao/bootstrap.log" || falha "gravar bootstrap.log"
+  fi
 
   # 4. balcão: tools/ do KIT (nunca do repositório do agente) em <clone>/tools, como no PC ($RAIZ/tools/balcao.js;
   #    RAIZ do balcao.js = pasta acima dele = o clone), AO LADO do tools/ próprio do projeto, se houver: só os
@@ -397,6 +455,11 @@ principal() {
     [ -z "$RAIZ" ] || falha "usuário balcao não existe e com raiz falsa não se criam usuários (só na nuvem, Tarefa 9)"
     useradd -r -M -d /nonexistent -s "$(command -v nologin || echo /usr/sbin/nologin)" balcao || falha "criar o usuário balcao"
   fi
+  # balcao-deploy: só o publicar roda como ele (o código do agente, como balcao, não lê o env nem o HOME do deploy).
+  if ! id -u balcao-deploy >/dev/null 2>&1; then
+    [ -z "$RAIZ" ] || falha "usuário balcao-deploy não existe e com raiz falsa não se criam usuários (só na nuvem, Tarefa 9)"
+    useradd -r -M -d /nonexistent -s "$(command -v nologin || echo /usr/sbin/nologin)" balcao-deploy || falha "criar o usuário balcao-deploy"
+  fi
   local PA="$RAIZ/srv/balcao-pareceres/$NOME"
   mkdir -p "$PA" && chown -R root:root "$PA" && chmod 0700 "$PA" || falha "criar $PA (root:root 0700)"
 
@@ -438,7 +501,26 @@ principal() {
 
   # 10b. memória gerenciada: o agente sabe que toda gravação no projeto passa pelo balcão (achado E35, 13/12)
   passo "10b: orientação do agente (CLAUDE.md gerenciado)"
-  install -o root -g root -m 0644 "$KIT_NUVEM/orientacao.md" "$CC/CLAUDE.md" || falha "gravar $CC/CLAUDE.md"
+  # aviso de início: orientacao.md + o que esta sessão tem de diferente (config gerada, repositórios ignorados)
+  local md="$CC/.CLAUDE.md.novo"
+  { cat "$KIT_NUVEM/orientacao.md"
+    if [ -n "${DETECTADO_NOVO:-}" ]; then
+      printf '\n## Config deste projeto gerada automaticamente\n\n'
+      printf 'O repositório %s não tinha config no kit: a trava foi ligada com a config gerada abaixo (%s).\n' \
+        "$DETECTADO_NOVO" "/etc/balcao/projetos/$NOME.json"
+      printf 'Se ela não descreve o projeto (pasta de testes, padrão, pastas de código), diga ao humano: o certo é\n'
+      printf 'cadastrar a config em kit_nuvem/projetos/ do trava-superpowers. Não contorne a trava.\n\n```json\n'
+      cat "$ETC_P/$NOME.json"; printf '```\n'
+      [ -z "$AVISOS_NOVO" ] || { printf '\nAvisos da geração:\n\n'; printf '%s' "$AVISOS_NOVO" | sed 's/^AVISO: /- /'; }
+    fi
+    if [ "${#DETECTADO_IGNORADOS[@]}" -gt 0 ]; then
+      printf '\n## Repositórios ignorados pela trava\n\n'
+      printf 'A trava está ligada só em %s. Estes repositórios anexados não têm config e ficaram SEM trava\n' "$NOME"
+      printf '(decisão do dono: a sessão abre sem erro). Não trabalhe neles sem avisar o humano:\n\n'
+      printf -- '- %s\n' "${DETECTADO_IGNORADOS[@]}"
+    fi
+  } > "$md" || falha "gerar $CC/CLAUDE.md"
+  chown root:root "$md" && chmod 0644 "$md" && mv -f "$md" "$CC/CLAUDE.md" || { rm -f "$md"; falha "gravar $CC/CLAUDE.md"; }
 
   # 11. trava.json ao lado, sem ativar (Tarefa 4)
   passo "11: trava.json"

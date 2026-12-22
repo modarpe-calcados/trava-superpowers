@@ -43,6 +43,7 @@ arquivo_de() { # $1 = tipo → caminho relativo à RAIZ em $f; rc 1 se o tipo fo
     porta) f=tools/porta/porta.mjs ;;
     portastop) f=tools/porta/porta_stop.mjs ;;
     portaagent) f=tools/porta/porta_agent.mjs ;;
+    ghl) f=tools/balcao.js ;;   # USO NORMAL: a conferência do GitHub livre mora no balcao.js
     revp) f=tools/revisor_pedido.js ;;
     *) return 1 ;;
   esac
@@ -116,6 +117,11 @@ if [ "${1:-}" = "--job" ]; then
     node --test tools/verificar_revisao.test.js > "$j/saida" 2>&1; vrc=$?
     if [ "$vrc" -ne 0 ]; then echo "FALHA: verificar_revisao.test.js reprovou (rc=$vrc)" >> "$j/saida"; (exit "$vrc")
     else node tools/balcao.test.js >> "$j/saida" 2>&1; fi
+  # USO NORMAL: GitHub livre (conferência no balcao.js) — a unidade github_livre.test.js primeiro; se não pegar, o balcão inteiro.
+  elif [ "$tipo" = ghl ]; then
+    node --test tools/github_livre.test.js > "$j/saida" 2>&1; grc=$?
+    if [ "$grc" -ne 0 ]; then echo "FALHA: github_livre.test.js reprovou (rc=$grc)" >> "$j/saida"; (exit "$grc")
+    else node tools/balcao.test.js >> "$j/saida" 2>&1; fi
   # A3.7: limpeza dos órfãos de /srv e o uso dela pela suíte: a unidade é quem julga.
   elif [ "$tipo" = limp ] || [ "$tipo" = suite ]; then node tools/limpeza_teste.test.js > "$j/saida" 2>&1
   # A4.1: barreira entregar (tools/entregar.js e a cola dela no balcao.js): a suíte dela é quem julga.
@@ -173,6 +179,7 @@ sabota_pask() { enfileira pask "$@"; }    # PORTA-CURTO: tools/porta/porta_skill
 sabota_porta() { enfileira porta "$@"; }    # PORTA COBERTURA: tools/porta/porta.mjs, julgado por porta.test.mjs
 sabota_portastop() { enfileira portastop "$@"; }    # PORTA COBERTURA: tools/porta/porta_stop.mjs, julgado por porta_stop.test.mjs
 sabota_portaagent() { enfileira portaagent "$@"; }    # SKILL AJUDANTE (d): tools/porta/porta_agent.mjs, julgado por porta_agent.test.mjs
+sabota_ghl() { enfileira ghl "$@"; }    # USO NORMAL: GitHub livre no tools/balcao.js, julgado por github_livre.test.js e, se ela não pegar, pela suíte
 sabota_revp() { enfileira revp "$@"; }    # PEDIDO VIVO: tools/revisor_pedido.js, julgado pela unidade dentro da suíte
 sabota_entrt() { enfileira entrt "$@"; }   # HIGIENE-GIT: helpers git de tools/entregar.test.js, julgados pela própria suíte
 sabota_motor() { enfileira motor "$@"; }   # AJ-SAB: tools/sabotar.sh; mordida = sabotar_prazo.sh falha
@@ -309,6 +316,9 @@ sabota_verif "verificador (item 11): fora compara só a 1ª pasta" "const dentro
 sabota_verif "verificador (A3.8): BALCAO_PROJETOS vale sem a marca" "(modoTeste && process.env.BALCAO_PROJETOS)" "s#(modoTeste .. process.env.BALCAO_PROJETOS)#(process.env.BALCAO_PROJETOS)#"
 sabota_verif "verificador (A3.8 f): pareceres pelo nome do repo" "path.join('/srv/balcao-pareceres', args.projeto)" "s#path.join('/srv/balcao-pareceres', args.projeto)#path.join('/srv/balcao-pareceres', path.basename(RAIZ))#"
 sabota_verif "verificador (A3.8 f): BALCAO_PARECERES vale sem a marca" "(modoTeste && process.env.BALCAO_PARECERES)" "s#(modoTeste .. process.env.BALCAO_PARECERES)#(process.env.BALCAO_PARECERES)#"
+sabota_verif "verificador (item 8): marca de modo de teste sem conferir dono root" "st.isFile() && st.uid === 0 && (st.mode & 0o022) === 0" "s#st.isFile() \&\& st.uid === 0 \&\&#st.isFile() \&\&#"
+sabota_verif "verificador (item 8): marca de modo de teste gravável por outros aceita" "st.uid === 0 && (st.mode & 0o022) === 0" "s#st.uid === 0 \&\& (st.mode \& 0o022) === 0#st.uid === 0#"
+sabota_verif "verificador (item 8): marca de modo de teste por link simbólico aceita" "fs.lstatSync(path.join(__dirname, 'balcao.modo-teste.json'))" "s#fs.lstatSync(path.join(__dirname, 'balcao.modo-teste.json'))#fs.statSync(path.join(__dirname, 'balcao.modo-teste.json'))#"
 # Sabotagens no tools/instalar.sh (item 3).
 sabota_inst "instalar: jaula indisponível sai 0" 'Em contêiner Docker isso costuma exigir' '/Em contêiner Docker isso costuma exigir/{n;s/  exit 1/  exit 0/}'
 sabota_inst "instalar: ocultos/pareceres 0755" 'chown root:root "$d" && chmod 0700 "$d"' 's#chmod 0700 "\$d"#chmod 0755 "$d"#'
@@ -392,7 +402,7 @@ sabota "A2 (3): registrar_* sem despacho válido passa" "if (f.despacho && (!c |
 sabota "A2 (4): commit sem o session_id no trailer Sessao" "const linhasDespacho = ctx => 'Sessao: ' + ctx.sessao + " "s#'Sessao: ' + ctx.sessao + #'Sessao: ' + #"
 sabota "A2 (4): trailer Despacho sem o tool_use_id" "+ ctx.despacho;" "s#+ ctx.despacho;#+ 'x';#"
 sabota "A2 (2): porta --despacho sai 0 na falha" "    process.exit(2);" "s#    process.exit(2);#    process.exit(0);#"
-sabota_desp "A2 despacho: pino aceita binário com outro sha256" "sha256(fs.readFileSync(o.exe)) === o.sha256" "s#sha256(fs.readFileSync(o.exe)) === o.sha256#true#"
+sabota_desp "A2 despacho: pino aceita binário com outro sha256" "fs.realpathSync(o.exe) === o.exe && sha256Arquivo(o.exe) === o.sha256" "s#fs.realpathSync(o.exe) === o.exe \&\& sha256Arquivo(o.exe) === o.sha256#fs.realpathSync(o.exe) === o.exe#"
 sabota_desp "A2 despacho: pino gravável por grupo/outros aceito" "st.uid === 0 && (st.mode & 0o022) === 0" "s#st.uid === 0 && (st.mode & 0o022) === 0#st.uid === 0#"
 sabota_desp "A2 despacho: pino de outro dono aceito" "if (st.isFile() && st.uid === 0 && " "s#if (st.isFile() && st.uid === 0 && #if (st.isFile() \&\& #"
 sabota_desp "A2 despacho: pino link simbólico aceito" "const st = fs.lstatSync(caminho);" "s#const st = fs.lstatSync(caminho);#const st = fs.statSync(caminho);#"
@@ -684,13 +694,13 @@ sabota "AJ8 registrar_red frase removida" 'passa a usar este último RED. Escrev
 sabota "AJ8 registrar_green frase removida" 'Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.' 's#Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.#Vira commit "GREEN".#'
 
 # AJDR D1 (item 1): contador de recusas por teste (mordida = balcao.test.js falha)
-sabota "AJDR D1 recusa por teste não entra no contador" "    try { registrarRecusaTeste(pend, marcoTranscript(ctx && ctx.transcript)); }" "s#    try { registrarRecusaTeste(pend, marcoTranscript(ctx \&\& ctx.transcript)); }#    try { }#"
+sabota "AJDR D1 recusa por teste não entra no contador" "    try { registrarRecusaTeste(pend, marcoTranscript(ctx)); }" "s#    try { registrarRecusaTeste(pend, marcoTranscript(ctx)); }#    try { }#"
 sabota "AJDR D1 skill só a partir de 3 recusas" "const MIN_RECUSAS_SKILL = 2;" "s#const MIN_RECUSAS_SKILL = 2;#const MIN_RECUSAS_SKILL = 3;#"
 sabota "AJDR D1 GREEN aceito não zera o contador" "try { zerarDepuracao(pend.teste); }" "s#try { zerarDepuracao(pend.teste); }#try { }#"
 # REV-M1: a Skill só vale depois da última recusa (marco do transcript na depuração e na pendência de revisão).
 sabota "REV-M1 marco ignorado (Skill de antes da recusa vale)" "    const desde = marco && marco.arquivo === transcript" "s#    const desde = marco \&\& marco.arquivo === transcript#    const desde = false \&\& marco.arquivo === transcript#"
 sabota "REV-M1 depuração não guarda o marco" "recusas: d.recusas + 1, marco: marco || null });" "s#recusas: d.recusas + 1, marco: marco || null });#recusas: d.recusas + 1, marco: null });#"
-sabota "REV-M1 revisão não guarda o marco" "{ textos, mantidos, marco: marcoTranscript(ctx && ctx.transcript) }" "s#{ textos, mantidos, marco: marcoTranscript(ctx \&\& ctx.transcript) }#{ textos, mantidos, marco: null }#"
+sabota "REV-M1 revisão não guarda o marco" "{ textos, mantidos, marco: marcoTranscript(ctx) }" "s#{ textos, mantidos, marco: marcoTranscript(ctx) }#{ textos, mantidos, marco: null }#"
 # REV-M2/M3: falha de gravação falha fechada (recusa normal + tentativa; pendência de revisão com marcador).
 sabota "REV-M2 falha do estado de depuração vira erro interno" "catch (e) { process.stderr.write('balcão: estado de depuração não gravado: '" "s#catch (e) { process.stderr.write('balcão: estado de depuração não gravado: '#catch (e) { throw e; process.stderr.write('balcão: estado de depuração não gravado: '#"
 sabota "REV-M3 pendência não gravada sem marcador" "          marcarRevisaoNaoGravada(pend); // REV-M3: falha fechada" "s#          marcarRevisaoNaoGravada(pend); // REV-M3: falha fechada#          // sem marcador#"
@@ -701,12 +711,12 @@ sabota "REV-M5 recusa do plano não fala do plano anterior" "' O plano aprovado 
 # AJDR NB: NÃO-burocracia — GREEN certo de primeira não recebe exigência nova nem espera nova (provaNaoBurocracia)
 sabota "AJDR NB espera de 2 s antes do cronômetro" "  let dep;" "s#^  let dep;#  let dep; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);#"
 # AJDR D2 (item 4): skill systematic-debugging no transcript do chamador com 2+ recusas (provaDepuracaoSkill)
-sabota "AJDR D2 skill não é exigida" "if (dep.exige && !skillNoTranscript(" "s#if (dep.exige \&\& !skillNoTranscript(#if (false \&\& !skillNoTranscript(#"
-sabota "AJDR D2 skill exigida já com 0-1 recusas" "if (dep.exige && !skillNoTranscript(" "s#if (dep.exige \&\& !skillNoTranscript(#if (!skillNoTranscript(#"
+sabota "AJDR D2 skill não é exigida" "const skDep = dep.exige ? await skillDeQuemChama(ctx, SKILL_DEPURACAO, dep.marco) : null;" "s#const skDep = dep.exige ? await#const skDep = false ? await#"
+sabota "AJDR D2 skill exigida já com 0-1 recusas" "const skDep = dep.exige ? await skillDeQuemChama(ctx, SKILL_DEPURACAO, dep.marco) : null;" "s#const skDep = dep.exige ? await#const skDep = true ? await#"
 sabota "AJDR D2 sem transcript conta como cumprido" "if (typeof transcript !== 'string' || !path.isAbsolute(transcript)) return false;" "s#if (typeof transcript !== 'string' || !path.isAbsolute(transcript)) return false;#if (typeof transcript !== 'string' || !path.isAbsolute(transcript)) return true;#"
 sabota "AJDR D2 caminho relativo do transcript é seguido" "|| !path.isAbsolute(transcript)) return false;" "s#|| !path.isAbsolute(transcript)) return false;#) return false;#"
 sabota "AJDR D2 nome da skill em texto basta" "let o; try { o = JSON.parse(l); }" "s#let o; try { o = JSON.parse(l); }#if (l.includes(skill)) return true; let o; try { o = JSON.parse(l); }#"
-sabota "AJDR D2 qualquer skill vale" "b.input.skill === skill &&" "s#b.input.skill === skill \&\&##"
+sabota "AJDR D2 qualquer skill vale" "b.input && (b.input.skill === skill || (curto && b.input.skill === curto)) &&" "s#b.input \&\& (b.input.skill === skill || (curto \&\& b.input.skill === curto)) \&\&#b.input \&\&#;s#aceita.aceitaSkill(b.input.skill, skill, #aceita.aceitaSkill(skill, skill, #"
 sabota "AJDR D2 Skill com erro vale" "b.is_error !== true &&" "s#b.is_error !== true \&\&##"
 # AJDR R1 (decisão da coordenadora, opção 1): o autor vê só os bloqueantes numerados; motivos e nits só em recusas.log (0600)
 sabota "AJDR R1 recusa não grava recusas.log" "registrarRecusaRevisor(pend, parecer);" "s#registrarRecusaRevisor(pend, parecer);##"
@@ -744,9 +754,10 @@ sabota "AJDR R3 recusa não avisa a escalada" "escalada = '\nrevisao_escalada" "
 sabota "REV-I1 GREEN ignora a escalada" "  if (revisaoEscalada(pend)) return recusa('revisao_escalada" "s#  if (revisaoEscalada(pend)) return recusa('revisao_escalada#  if (false) return recusa('revisao_escalada#"
 sabota "REV-I1 marcador ilegível destrava o GREEN" "try { fs.lstatSync(arq); return true; } catch (e) { return e.code !== 'ENOENT'; }" "s#try { fs.lstatSync(arq); return true; } catch (e) { return e.code !== 'ENOENT'; }#try { JSON.parse(fs.readFileSync(arq, 'utf8')); return true; } catch (e) { return false; }#"
 # AJDR R4: skill receiving-code-review no transcript do chamador quando há pendência de revisão (provaRevisaoSkill).
-sabota "AJDR R4 skill não é exigida" "if (revAnterior && !skillNoTranscript(" "s#if (revAnterior \&\& !skillNoTranscript(#if (false \&\& !skillNoTranscript(#"
-sabota "AJDR R4 skill exigida sem pendência" "if (revAnterior && !skillNoTranscript(" "s#if (revAnterior \&\& !skillNoTranscript(#if (!skillNoTranscript(#"
-sabota "AJDR R4 qualquer skill do método vale" "(ctx && ctx.transcript, SKILL_REVISAO, revAnterior.marco || null)) return recusa(" "s#(ctx \&\& ctx.transcript, SKILL_REVISAO, revAnterior.marco || null)) return recusa(#(ctx \&\& ctx.transcript, SKILL_DEPURACAO, revAnterior.marco || null)) return recusa(#"
+sabota "AJDR R4 skill não é exigida" "const skRev = revAnterior ? await skillDeQuemChama(ctx, SKILL_REVISAO, revAnterior.marco || null) : null;" "s#const skRev = revAnterior ? await#const skRev = false ? await#"
+sabota "AJDR R4 skill exigida sem pendência" "const skRev = revAnterior ? await skillDeQuemChama(ctx, SKILL_REVISAO, revAnterior.marco || null) : null;" "s#const skRev = revAnterior ? await skillDeQuemChama(ctx, SKILL_REVISAO, revAnterior.marco || null)#const skRev = true ? await skillDeQuemChama(ctx, SKILL_REVISAO, (revAnterior \&\& revAnterior.marco) || null)#"
+# "aceita as DUAS skills": a certa continua valendo, então só o caso da skill errada (transcript novo) reprova.
+sabota "AJDR R4 qualquer skill do método vale" "const skRev = revAnterior ? await skillDeQuemChama(ctx, SKILL_REVISAO, revAnterior.marco || null) : null;" "s#const skRev = revAnterior ? await skillDeQuemChama(ctx, SKILL_REVISAO, revAnterior.marco || null) : null;#const skRev = revAnterior ? [await skillDeQuemChama(ctx, SKILL_REVISAO, revAnterior.marco || null), await skillDeQuemChama(ctx, SKILL_DEPURACAO, revAnterior.marco || null)].reduce((a, b) => (a.ok ? a : b)) : null;#"
 sabota "AJDR R4 skill de nome errado" "const SKILL_REVISAO = 'superpowers:receiving-code-review';" "s#const SKILL_REVISAO = 'superpowers:receiving-code-review';#const SKILL_REVISAO = 'superpowers:requesting-code-review';#"
 
 # AJ-SAB: prazo estourado não é mordida. Cada peça do julgamento desligada tem de reprovar tools/sabotar_prazo.sh.
@@ -1067,7 +1078,111 @@ sabota "JUNTAR PRINCIPAL sim curto com qualquer palavra vale" "!palavras.every(w
 sabota "JUNTAR PRINCIPAL sim curto a pergunta que nao e a ultima frase vale" "  const ultima = corpo.slice(0, -1).split(" "s#  const ultima = corpo.slice(0, -1).split(/\[.!?\\\\n\]/).pop();#  const ultima = corpo;#"
 sabota "JUNTAR PRINCIPAL sim curto a pergunta de ajudante vale" "    if (o && o.type === 'assistant' && !o.isSidechain && o.message) {" "s#o.type === 'assistant' \&\& !o.isSidechain \&\& o.message#o.type === 'assistant' \&\& o.message#"
 sabota "JUNTAR PRINCIPAL sim curto a pergunta sem horario vale" "!(Number.isFinite(pergunta.ms) && pergunta.ms > desdeMs)" "s#!(Number.isFinite(pergunta.ms) \&\& pergunta.ms > desdeMs)#!(!Number.isFinite(pergunta.ms) || pergunta.ms > desdeMs)#"
-sabota_desp "JUNTAR PRINCIPAL despacho sem juntar_principal" "'mcp__balcao__abrir_pr', 'mcp__balcao__juntar_principal']" "s#, 'mcp__balcao__juntar_principal'##"
+# AUTORIZAÇÃO PRÉVIA (20/12, desenho 2026-12-20-publicar): lerAutorizacaoPrevia + juntar_principal. Uma por regra.
+sabota "AUTORIZACAO PREVIA aceita texto que não é de mensagem humana" "  const iguais = humanas.filter(h => h.texto === aut);" "s#  const iguais = humanas.filter(h => h.texto === aut);#  if (lerAutorizacaoPrevia(aut, 'juntar').motivo === null \&\& !humanas.some(h => h.texto === aut)) humanas.push({ texto: aut, ms: 0, pergunta: null }); const iguais = humanas.filter(h => h.texto === aut);#"
+sabota "AUTORIZACAO PREVIA condição desconhecida vale" "  codex: '(?:(?:so )?(?:quando|" "s#  codex: '(?:(?:so )?(?:quando|#  codex: '(?:quando o [a-z]+ [a-z]+|(?:so )?(?:quando|#"
+sabota "AUTORIZACAO PREVIA ignora a condição merge" "if (!porquePrevia && p.condicoes.has('merge')) return" "s#if (!porquePrevia \&\& p.condicoes.has('merge')) return#if (false) return#"
+sabota "AUTORIZACAO PREVIA veredito do leitor ignorado quando cita o Codex" "if (!porquePrevia && p.condicoes.has('codex')) previa" "s#if (!porquePrevia \&\& p.condicoes.has('codex')) previa#if (p.condicoes.has('codex')) previa#"
+sabota "AUTORIZACAO PREVIA ressalva retirada mesmo excluindo a ação" "A.verbos.includes(objeto) ? m : antes" "s#A.verbos.includes(objeto) ? m : antes#antes#"
+sabota "AUTORIZACAO PREVIA condição emendada em outra vale" "'))[ .!]*\$');" "s#'))\[ .!\]\*\$');#'))[ .!]*');#"
+sabota "AUTORIZACAO PREVIA outro PR vale" "porquePrevia = p.motivo || (outroPr !== undefined ?" "s#porquePrevia = p.motivo || (outroPr !== undefined ?#porquePrevia = p.motivo || (false ?#"
+# Revisão 1 da Task 3 (20/12): forma fechada, negação, uso único, vencida, revogação, sem_acao, jeito, sem horário.
+sabota "JUNTAR PRINCIPAL prévia fora da forma fechada vale" "  if (!m) return nega('forma'," "s#  if (!m) return nega('forma',#  if (!m \&\& !condicoes.size) return nega('forma',#;s#condicoes: new Set(\[m\[1\] !== undefined ? 'codex' : 'merge'\])#condicoes: m ? new Set([m[1] !== undefined ? 'codex' : 'merge']) : condicoes#"
+sabota "JUNTAR PRINCIPAL prévia negação no leitor ignorada" "  if (neg) return nega('negacao'," "s#  if (neg) return nega('negacao',#  if (false) return nega('negacao',#"
+sabota "JUNTAR PRINCIPAL prévia usada de novo vale" "      if (usada) return recusaS('autorizacao_previa_ja_usada" "s#      if (usada) return#      if (false) return#"
+sabota "JUNTAR PRINCIPAL prévia sem número anterior à última juntada vale" "      if (vencida) return recusaS('autorizacao_previa_vencida" "s#      if (vencida) return#      if (false) return#"
+sabota "JUNTAR PRINCIPAL prévia revogada vale" "      if (revoga) return recusaS('autorizacao_previa_revogada" "s#      if (revoga) return#      if (false) return#"
+sabota "JUNTAR PRINCIPAL prévia revogada só por menção (retratação ignorada)" "  return NEGACAO_PREVIA.test(t) || " "s#  return NEGACAO_PREVIA.test(t) || #  return #"
+sabota "JUNTAR PRINCIPAL prévia que só cita publicar cai em outro motivo" "if (!previa && p.codigo === 'sem_acao' && p.condicoes.size) return" "s#if (!previa \&\& p.codigo === 'sem_acao' \&\& p.condicoes.size) return#if (false) return#"
+sabota "JUNTAR PRINCIPAL registro da prévia sem jeito previa" "    jeito: previa ? 'previa' : 'na_hora'," "s#jeito: previa ? 'previa' : 'na_hora',#jeito: 'na_hora',#"
+sabota "JUNTAR PRINCIPAL prévia sem horário vale" "    const comHora = iguais.filter(h => Number.isFinite(h.ms));" "s#const comHora = iguais.filter(h => Number.isFinite(h.ms));#const comHora = iguais;#"
+# 2ª revisão do uso-normal (3642956): "sem achados" do bot editado (updated_at ≠ created_at) não conta; o não editado conta.
+sabota "JUNTAR PRINCIPAL codex editado conta como sem achados" "if (!editado) semAchados.push(c.created_at); }" "s#{ if (!editado) semAchados.push(c.created_at); }#{ semAchados.push(c.created_at); }#"
+sabota "JUNTAR PRINCIPAL codex editado no mesmo dia conta" "const editado = c.updated_at !== undefined && c.updated_at !== c.created_at;" "s#c.updated_at !== undefined && c.updated_at !== c.created_at;#c.updated_at !== undefined \&\& String(c.updated_at).slice(0, 10) !== String(c.created_at).slice(0, 10);#"
+sabota "JUNTAR PRINCIPAL codex editado: todo comentário com updated_at vira editado" "const editado = c.updated_at !== undefined && c.updated_at !== c.created_at;" "s#const editado = c.updated_at !== undefined && c.updated_at !== c.created_at;#const editado = c.updated_at !== undefined;#"
+sabota_desp "JUNTAR PRINCIPAL despacho sem juntar_principal" "'mcp__balcao__juntar_principal', 'mcp__balcao__publicar']" "s#'mcp__balcao__juntar_principal', ##"
+sabota_desp "PUBLICAR despacho sem publicar" "'mcp__balcao__juntar_principal', 'mcp__balcao__publicar']" "s#, 'mcp__balcao__publicar'##"
+# PUBLICAR (Task 4, desenho 2026-12-20-publicar): a ferramenta publicar (deploy); uma sabotagem por regra.
+# Mordida = balcao.test.js (provaPublicar) falha.
+sabota "PUBLICAR ajudante ou sem despacho publica (não é só do principal)" "fn: publicar, principal: true, semLimpar: true }" "s#fn: publicar, principal: true, semLimpar: true }#fn: publicar, semLimpar: true }#"
+sabota "PUBLICAR sem deploy configurado segue" "if (!Array.isArray(deploy) || !deploy.length) return recusaS('sem_deploy" "s#if (!Array.isArray(deploy) || !deploy.length) return recusaS('sem_deploy#if (false) return recusaS('sem_deploy#"
+sabota "PUBLICAR fora do alvo publica" "if (!alvo || ramo !== alvo) return recusaS('fora_do_alvo" "s#if (!alvo || ramo !== alvo) return recusaS('fora_do_alvo#if (false) return recusaS('fora_do_alvo#"
+sabota "PUBLICAR com mudança pendente publica" "if (pendente) return recusaS('mudanca_pendente" "s#if (pendente) return recusaS('mudanca_pendente#if (false) return recusaS('mudanca_pendente#"
+sabota "PUBLICAR busca falhando segue" "if (busca.error || busca.status !== 0) return recusaS('busca_falhou" "s#if (busca.error || busca.status !== 0) return recusaS('busca_falhou#if (false) return recusaS('busca_falhou#"
+sabota "PUBLICAR HEAD diferente do origin publica" "if (O !== H) return recusaS('head_diferente" "s#if (O !== H) return recusaS('head_diferente#if (false) return recusaS('head_diferente#"
+sabota "PUBLICAR autorização ausente segue" "o Ewerton digitou autorizando publicar o '" "/autorizando publicar o '/s#if (!aut) return#if (false) return#"
+sabota "PUBLICAR autorização não encontrada (não humana) segue" "pergunte a ele se pode publicar o ' + alvo + ' e copie o texto dele, igual.');" "/se pode publicar o ' + alvo + ' e copie/s#if (!iguais.length) return#if (false) return#"
+sabota "PUBLICAR prévia sem merge registrado do HEAD publica" "if (!porqueP && !mergeH) return recusaS('condicao_nao_cumprida" "s#if (!porqueP \&\& !mergeH) return#if (false) return#"
+sabota "PUBLICAR merge registrado de outro sha vale" "filter(x => x && x.merge === H && Number.isFinite" "s#filter(x => x \&\& x.merge === H \&\& Number.isFinite#filter(x => x \&\& x.merge \&\& Number.isFinite#"
+sabota "PUBLICAR na hora anterior ao merge do HEAD vale" "const desdeMs = mergeH ? Date.parse(mergeH.data) : " "s#const desdeMs = mergeH ? Date.parse(mergeH.data) : #const desdeMs = #"
+sabota "PUBLICAR resposta sem pergunta vale" "if (!p.endsWith('?')) return nao;" "s#if (!p.endsWith('?')) return nao;#if (false) return nao;#"
+sabota "PUBLICAR resposta a pergunta sobre juntar vale" "if (!ACOES_AUTORIZACAO.publicar.verbos.some(w => palavraEm(ultima, w))) return nao;" "s#if (!ACOES_AUTORIZACAO.publicar.verbos.some(w => palavraEm(ultima, w))) return nao;#if (false) return nao;#"
+sabota "PUBLICAR resposta a pergunta com alternativa (ou) vale" " || palavraEm(ultima, 'ou')) return nao;" "s# || palavraEm(ultima, 'ou')) return nao;#) return nao;#"
+sabota "PUBLICAR resposta que é pergunta vale" "if (bruto.includes('?')) return 'é uma pergunta, não uma autorização.';" "s#if (bruto.includes('?')) return 'é uma pergunta#if (false) return 'é uma pergunta#"
+sabota "PUBLICAR na hora por extenso fora da forma vale" "formaSemCondicao(A).test(resto) ?" "s#formaSemCondicao(A).test(resto) ?#true ?#"
+sabota "PUBLICAR na hora por extenso na forma recusada" "'(?: (?:o |no )?(?:principal|main))?(?: agora)?[ .!]*\$'" "s#'(?: (?:o |no )?(?:principal|main))?(?: agora)?#'(?: agora)?#"
+sabota "PUBLICAR prévia que só cita juntar autoriza publicar" "const p = lerAutorizacaoPrevia(aut, 'publicar');" "s#const p = lerAutorizacaoPrevia(aut, 'publicar');#const p = lerAutorizacaoPrevia(aut, 'juntar');#"
+sabota "PUBLICAR prévia de outro PR vale" "if (outroPr !== undefined) porqueP =" "s#if (outroPr !== undefined) porqueP =#if (false) porqueP =#"
+sabota "PUBLICAR prévia sem horário vale" "if (!porqueP && !comHora.length) porqueP =" "s#if (!porqueP \&\& !comHora.length) porqueP =#if (false) porqueP =#"
+sabota "PUBLICAR prévia usada de novo vale" "') já rodou o deploy do ' + usada.sha + ' em '" "/já rodou o deploy do ' + usada.sha/s#if (usada) return#if (false) return#"
+sabota "PUBLICAR deploy que falhou não gasta a autorização" "filter(x => x && Number.isInteger(x.codigo));" "s#filter(x => x \&\& Number.isInteger(x.codigo));#filter(x => x \&\& x.codigo === 0);#"
+sabota "PUBLICAR pergunta na hora sem citar o alvo vale" "if (!nomes.some(n => " "s#if (!nomes.some(n => #if (false \&\& !nomes.some(n => #"
+sabota "PUBLICAR autorização na hora usada de novo vale" "let quem = validas.filter(h => !usadaPor(h)).pop() || null" "s#let quem = validas.filter(h => !usadaPor(h)).pop() || null#let quem = validas.pop() || null#"
+sabota "PUBLICAR prévia anterior à última publicação vale" "é anterior à última publicação desta sessão" "/anterior à última publicação desta sessão/s#if (!p.prs.length#if (false \&\& !p.prs.length#"
+sabota "PUBLICAR prévia revogada vale" "(negação, espera ou menção a publicar/deploy)" "/menção a publicar.deploy/s#if (revoga) return#if (false) return#"
+sabota "PUBLICAR segredo sai sem máscara" ".filter(v => v.length >= 6).sort(" "s#.filter(v => v.length >= 6).sort(#.filter(v => false).sort(#"
+sabota "PUBLICAR segredo curto mascara a saída" ".filter(v => v.length >= 6).sort(" "s#.filter(v => v.length >= 6).sort(#.filter(v => v.length >= 1).sort(#"
+sabota "PUBLICAR segredo com acesso de outros aceito" "(st.mode & 0o077) !== 0) return { erro: 'segredo_inseguro" "s#(st.mode \& 0o077) !== 0#(st.mode \& 0o000) !== 0#"
+sabota "PUBLICAR segredo de outro dono aceito" "if (!st.isFile() || st.uid !== 0 || (st.mode & 0o077) !== 0) return { erro: 'segredo_inseguro" "s#if (!st.isFile() || st.uid !== 0 || (st.mode \& 0o077) !== 0) return { erro#if (!st.isFile() || false || (st.mode \& 0o077) !== 0) return { erro#"
+sabota "PUBLICAR segredo por link aceito" "fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK" "s#fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK#fs.constants.O_RDONLY | fs.constants.O_NONBLOCK#"
+sabota "PUBLICAR segredo com linha ruim ignorada" "if (!m) return { erro: 'segredo_invalido" "s#if (!m) return { erro: 'segredo_invalido#if (!m) continue; if (false) return { erro: 'segredo_invalido#"
+sabota "PUBLICAR segredo fora do env do deploy" "Object.assign(env, seg.vars);" "s#Object.assign(env, seg.vars);#Object.assign(env, {});#"
+sabota "PUBLICAR env do balcão vaza ao deploy" "const env = { PATH: PATH_LIMPO, LANG: 'C.UTF-8', HOME: homeDeploy," "s#const env = { PATH: PATH_LIMPO, LANG: 'C.UTF-8', HOME: homeDeploy,#const env = { ...process.env, PATH: PATH_LIMPO, LANG: 'C.UTF-8', HOME: homeDeploy,#"
+sabota "PUBLICAR deploy roda como balcao (mesmo uid do agente)" "'-u', USUARIO_DEPLOY, '--', ...deploy]" "s#'-u', USUARIO_DEPLOY, '--', ...deploy]#'-u', USUARIO, '--', ...deploy]#"
+sabota "PUBLICAR runuser troca o env limpo pelo do passwd" "BIN.runuser, '-m', '-u', USUARIO_DEPLOY" "s#BIN.runuser, '-m', '-u', USUARIO_DEPLOY#BIN.runuser, '-u', USUARIO_DEPLOY#"
+sabota "PUBLICAR deploy com HOME /tmp compartilhado" "LANG: 'C.UTF-8', HOME: homeDeploy, TMPDIR: copia.tmp," "s#LANG: 'C.UTF-8', HOME: homeDeploy, TMPDIR: copia.tmp,#LANG: 'C.UTF-8', HOME: '/tmp', TMPDIR: copia.tmp,#"
+sabota "PUBLICAR deploy lê o .npmrc do usuário" "TMPDIR: copia.tmp, NPM_CONFIG_USERCONFIG: '/dev/null'," "s#TMPDIR: copia.tmp, NPM_CONFIG_USERCONFIG: '/dev/null',#TMPDIR: copia.tmp,#"
+sabota "PUBLICAR HOME do deploy não é apagado" "try { fs.rmSync(homeDeploy, { recursive: true, force: true }); }" "s#try { fs.rmSync(homeDeploy, { recursive: true, force: true }); }#try { }#"
+sabota "PUBLICAR na hora ignora revogação" "const revoga = humanas.slice(humanas.indexOf(quem) + 1).find(" "s#const revoga = humanas.slice(humanas.indexOf(quem) + 1).find(#const revoga = [].find(#"
+sabota "PUBLICAR deploy roda como root" "BIN.runuser, '-m', '-u', USUARIO_DEPLOY, '--', ...deploy]" "s#BIN.runuser, '-m', '-u', USUARIO_DEPLOY, '--', ...deploy\]#BIN.runuser, '-m', '-u', 'root', '--', ...deploy]#"
+sabota "PUBLICAR deploy fora da raiz" "{ cwd: copia.obra, env, timeout: TEMPO_DEPLOY_MS," "s#{ cwd: copia.obra, env, timeout: TEMPO_DEPLOY_MS,#{ cwd: '/', env, timeout: TEMPO_DEPLOY_MS,#"
+sabota "PUBLICAR deploy sem tempo-limite" "{ cwd: copia.obra, env, timeout: TEMPO_DEPLOY_MS," "s#{ cwd: copia.obra, env, timeout: TEMPO_DEPLOY_MS,#{ cwd: copia.obra, env, timeout: 0,#"
+sabota "PUBLICAR tempo-limite não mata a árvore do deploy" "BIN.unshare, '--pid', '--fork', '--kill-child', '--', BIN.runuser, '-m', '-u', USUARIO_DEPLOY, '--', ...deploy]" "s#BIN.unshare, '--pid', '--fork', '--kill-child', '--', BIN.runuser, '-m', '-u', USUARIO_DEPLOY, '--', ...deploy\]#BIN.runuser, '-m', '-u', USUARIO_DEPLOY, '--', ...deploy]#"
+sabota "PUBLICAR tempo-limite vira código 0" "const codigo = r.status === null ? 124 : r.status;" "s#const codigo = r.status === null ? 124 : r.status;#const codigo = r.status === null ? 0 : r.status;#"
+sabota "PUBLICAR deploy que falha vira PUBLICADO" "if (codigo !== 0) return recusaS('deploy_falhou" "s#if (codigo !== 0) return recusaS('deploy_falhou#if (false) return recusaS('deploy_falhou#"
+sabota "PUBLICAR sem registro em publicar.jsonl" "try { anotarPareceres('publicar.jsonl', reg); }" "s#try { anotarPareceres('publicar.jsonl', reg); }#try { }#"
+sabota "PUBLICAR registro com jeito fixo" "codigo, jeito, autorizacao: aut," "s#codigo, jeito, autorizacao: aut,#codigo, jeito: 'na_hora', autorizacao: aut,#"
+sabota "PUBLICAR deploy roda na raiz em vez da cópia limpa" "{ cwd: copia.obra, env, timeout: TEMPO_DEPLOY_MS" "s#{ cwd: copia.obra, env, timeout: TEMPO_DEPLOY_MS#{ cwd: raiz(), env, timeout: TEMPO_DEPLOY_MS#"
+sabota "PUBLICAR TMPDIR fora do HOME privado" "HOME: homeDeploy, TMPDIR: copia.tmp," "s#HOME: homeDeploy, TMPDIR: copia.tmp,#HOME: homeDeploy, TMPDIR: '/tmp',#"
+sabota "PUBLICAR na hora aceita o alvo como pedaço de outro nome" "0-9._/-])').test(ultima)" "s#0-9._/-])').test(ultima)#0-9])').test(ultima)#"
+sabota "PUBLICAR na hora só revoga por palavras" "find(h => h.texto !== aut);" "s#find(h => h.texto !== aut);#find(h => h.texto !== aut \\&\\& revogaPreviaPublicar(h.texto));#"
+sabota "PUBLICAR início sem fim não gasta a autorização" "inicios.find(x => x.autorizacao === aut" "s#inicios.find(x => x.autorizacao === aut#inicios.find(x => false \\&\\& x.autorizacao === aut#"
+sabota "PUBLICAR roda sem registrar o início" "    return recusaS('registro_falhou" "s#    return recusaS('registro_falhou#    if (false) return recusaS('registro_falhou#"
+sabota "PUBLICAR cópia não confere o hash dos objetos" "    if (h !== sha) throw new Error('hash não confere" "s#    if (h !== sha) throw new Error('hash não confere#    if (false) throw new Error('hash não confere#"
+sabota "PUBLICAR cópia lê o .git da raiz com replace" "GIT_DIR: vazio, GIT_OBJECT_DIRECTORY" "s#GIT_DIR: vazio, GIT_OBJECT_DIRECTORY#GIT_DIR: comum, GIT_OBJECT_DIRECTORY#;s#, GIT_NO_REPLACE_OBJECTS: '1' };# };#"
+sabota "PUBLICAR não instala as dependências travadas" "const temLock = fs.existsSync(path.join(copia.obra, 'package-lock.json'));" "s#const temLock = fs.existsSync(path.join(copia.obra, 'package-lock.json'));#const temLock = false;#"
+sabota "PUBLICAR cópia lê o .git como root" "  const r = spawnSync(BIN.runuser, ['-m', '-u', USUARIO, '--', BIN.git, ...args]," "s#  const r = spawnSync(BIN.runuser, \\['-m', '-u', USUARIO, '--', BIN.git, ...args\\],#  const r = spawnSync(BIN.git, [...args],#"
+sabota "PUBLICAR cópia não conta entradas" "        entradas += es.length * mult;" "s#        entradas += es.length \\* mult;#        entradas += 0;#"
+sabota "PUBLICAR cópia sem teto de bytes" "    if (total > LIMITE_COPIA.bytes)" "s#    if (total > LIMITE_COPIA.bytes)#    if (false)#"
+sabota "PUBLICAR aceita lockfile inseguro" "    if (ml) {" "s#    if (ml) {#    if (false) {#"
+sabota "PUBLICAR npm ci lê o .npmrc do projeto" "let tem = false; try { fs.lstatSync(npmrc); tem = true; }" "s#let tem = false; try { fs.lstatSync(npmrc); tem = true; }#let tem = false; try { fs.lstatSync(npmrc); } catch (e) {}; try { throw 0; }#"
+sabota "PUBLICAR npx pode instalar pacote" "    NPM_CONFIG_CACHE: homeDeploy + '/.npm', NPM_CONFIG_YES: 'false' };" "s#NPM_CONFIG_YES: 'false' };#NPM_CONFIG_YES_X: 'false' };#"
+sabota "PUBLICAR aceita inBundle no nível do projeto" "|| []).length < 2 || e.resolved !== undefined) return k" "s#|| \[\]).length < 2 || e.resolved !== undefined) return k#|| []).length < 0 \&\& e.resolved !== undefined) return k#"
+sabota "PUBLICAR ignora o npm-shrinkwrap.json" "  if (opcoes && opcoes.shrinkwrap) return" "s#  if (opcoes \\&\\& opcoes.shrinkwrap) return#  if (false) return#"
+sabota "PUBLICAR npx aceita pacote que começa com -" "!/^(@[a-z0-9][a-z0-9._-]*\\/)?[a-z0-9][a-z0-9._-]*\$/i.test(pac)" "s#!/^(@\\[a-z0-9\\]\\[a-z0-9._-\\]\\*\\\\/)?\\[a-z0-9\\]\\[a-z0-9._-\\]\\*\\\$/i.test(pac)#!/^-?[a-z0-9-]+\$/i.test(pac)#"
+sabota "PUBLICAR root devolve o .npmrc pela cópia trocada" "    if (!inst.error && !(depois && depois.isDirectory()" "s#    if (!inst.error \\&\\& !(depois#    if (false \\&\\& !(depois#;s#const dv = spawnSync(BIN.runuser, \\['-u', USUARIO_DEPLOY, '--', '/bin/cp', '-P',#const dv = spawnSync('/bin/cp', ['-P',#"
+sabota "PUBLICAR npm sem package.json na cópia sobe até /tmp" "  if (opcoes && opcoes.semPackageJson && (usaNpm" "s#  if (opcoes \\&\\& opcoes.semPackageJson \\&\\& (usaNpm#  if (false \\&\\& (usaNpm#"
+sabota "PUBLICAR não confere as pastas acima da cópia" "throw new Error('pasta acima da cópia gravável" "s#throw new Error('pasta acima da cópia gravável#void ('pasta acima da cópia gravável#"
+sabota "PUBLICAR cópia de volta em /tmp" "  const h = fs.mkdtempSync(path.join(base, 'home-'));" "s#  const h = fs.mkdtempSync(path.join(base, 'home-'));#  const h = fs.mkdtempSync('/tmp/balcao-deploy-home-');#"
+# EXDEV 2: o .npmrc sai da cópia sem rename (o rename entre pastas depende de como a máquina monta /tmp e /var/lib).
+sabota "PUBLICAR guarda do .npmrc volta ao rename" "guardarNpmrc(npmrc, path.join(guarda, 'npmrc'));" "s#guardarNpmrc(npmrc, path.join(guarda, 'npmrc'));#fs.renameSync(npmrc, path.join(guarda, 'npmrc'));#"
+# Cada proteção de guardarNpmrc sozinha (provaGuardarNpmrc): a cópia roda como root e a guarda é legível por outros.
+sabota "PUBLICAR guarda do .npmrc segue o link" "  const st = fs.lstatSync(origem);" "s#^  const st = fs.lstatSync(origem);#  const st = fs.statSync(origem);#;s#fs.openSync(origem, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | #fs.openSync(origem, fs.constants.O_RDONLY | #"
+sabota "PUBLICAR guarda do .npmrc descarta o link" "fs.symlinkSync(fs.readlinkSync(origem), destino);" "s#fs.symlinkSync(fs.readlinkSync(origem), destino);#;#"
+sabota "PUBLICAR guarda do .npmrc aceita fifo" "  } else if (st.isFile()) {" "s#^  } else if (st.isFile()) {#  } else if (st.isFile() || st.isFIFO()) {#;s#if (!f.isFile() || f.ino !== st.ino#if (!(f.isFile() || f.isFIFO()) || f.ino !== st.ino#"
+sabota "PUBLICAR guarda do .npmrc sem conferir o fstat" "if (!f.isFile() || f.ino !== st.ino || f.dev !== st.dev) throw" "s#if (!f.isFile() || f.ino !== st.ino || f.dev !== st.dev) throw#if (false) throw#"
+sabota "PUBLICAR guarda do .npmrc abre link trocado" "fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK" "s#fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK#fs.constants.O_NONBLOCK#"
+sabota "PUBLICAR guarda do .npmrc trava em fifo trocada" "fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK" "s#fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK#fs.constants.O_NOFOLLOW#"
 
 # COBERTURA (19/12, achado em trabalho real): teste de cobertura para comportamento que JÁ existe (registrar_cobertura).
 # Só o teste declarado ("cobertura:") no passo do plano aprovado, só acréscimo, sem produção, só se passar no HEAD; vira
@@ -1192,6 +1307,55 @@ sabota_portaagent "SKILLS TODAS Agent recusa cita só a primeira falta" "  const
 sabota_portaagent "SKILLS TODAS Agent ajudante ignora as skills do próprio arquivo" "    for (const [s, mids] of doAjudante.aceitas) aceitas.set(s, new Set([...(aceitas.get(s) || []), ...mids]))" "s#^    for (const \[s, mids\] of doAjudante.aceitas) .*#    // sabotado#"
 sabota_portaagent "SKILLS TODAS Agent OU: alternativa na mesma resposta derruba a anterior" "    else if (midProprio !== null && !mids.some(m => m !== midProprio)) mesma.push(g)" "s#!mids.some(m => m !== midProprio)#mids.some(m => m === midProprio)#"
 sabota_portaagent "SKILLS TODAS Agent recusa anterior gruda no Agent" "  const faltam = [], mesma = []" "s#^  const faltam = \[\], mesma = \[\]#&; if (fs.readFileSync(tp, 'utf8').includes('\"is_error\":true')) faltam.push(EXIGIDAS[0])#"
+# USO NORMAL (Tarefa 5) — família "GITHUB LIVRE": a conferência pura da ferramenta github (no balcao.js), julgada por
+# github_livre.test.js e, se ela não pegar, pelo balcão inteiro (provaGitHubLivre).
+sabota_ghl 'GITHUB LIVRE canônico sem decodificar' 'try { c = decodeURIComponent(c) }' 's#try { c = decodeURIComponent(c) }#try { c = c }#'
+sabota_ghl 'GITHUB LIVRE canônico sem minúscula' 'return { ok: true, canon: c.toLowerCase(), consulta' 's#canon: c.toLowerCase(), consulta#canon: c, consulta#'
+sabota_ghl 'GITHUB LIVRE denylist sem contents' '/(contents|git/(refs|commits' 's#/(contents|git/(refs#/(git/(refs#'
+sabota_ghl 'GITHUB LIVRE denylist sem git/refs' 'git/(refs|commits|trees|blobs|tags)' 's#git/(refs|commits|#git/(commits|#'
+sabota_ghl 'GITHUB LIVRE sem pulls/N/merge' '  if (MERGE_PR.test(canon)) {' 's#if (MERGE_PR.test(canon)) {#if (false) {#'
+sabota_ghl 'GITHUB LIVRE sem protection' 'branches/.+/protection|rulesets' 's#branches/\.+/protection|rulesets#rulesets#'
+sabota_ghl 'GITHUB LIVRE sem /repositories/' '  /^\/repositories(\/|$)/' 's#^  /^\\/repositories#  /^\\/nada-repositories#'
+sabota_ghl 'GITHUB LIVRE sem /graphql' '  /^\/graphql$/,' 's#^  /^\\/graphql\$/,#  /^\\/nada-graphql$/,#'
+sabota_ghl 'GITHUB LIVRE repo da trava sensível à caixa' 'return { ok: true, canon: c.toLowerCase(), consulta' "s#canon: c.toLowerCase(), consulta#canon: c.split('/').map((s, i) => i === 3 ? s : s.toLowerCase()).join('/'), consulta#"
+sabota_ghl 'GITHUB LIVRE @codex só no body' 'if (/@codex\b/i.test(texto) || /@codex\b/i.test(canon)) {' 's#test(texto) || /@codex#test(String((corpo \&\& corpo.body) || "")) || /@codex#'
+sabota_ghl 'GITHUB LIVRE corte desligado' 'if (corpo.length > LIMITE_RESPOSTA) {' 's#if (corpo.length > LIMITE_RESPOSTA) {#if (false) {#'
+sabota_ghl 'GITHUB LIVRE erro só a partir de 500' 'status === 0 || status >= 400 }' 's#status >= 400 }#status >= 500 }#'
+sabota_ghl 'GITHUB LIVRE balcão chama fn sem a conferência de escrita' 'const m = motivoEscritaGitHub(metodo, c.canon, corpo, c.consulta);' 's#const m = motivoEscritaGitHub(metodo, c.canon, corpo, c.consulta);#const m = null;#'
+# REVISÃO FINAL (uso normal): as defesas novas da conferência do GitHub livre.
+sabota_ghl 'GITHUB LIVRE curl sem --globoff' "const args = ['-sS', '--globoff', '--proto'" "s#\['-sS', '--globoff', '--proto'#['-sS', '--proto'#"
+sabota_ghl 'GITHUB LIVRE chaves e colchetes aceitos' 'if (/[{}[\]]/.test(c)) return' 's#if (/\[{}\[\\\]\]/.test(c)) return#if (false) return#'
+sabota_ghl 'GITHUB LIVRE @codex na consulta ignorado' "if (/@codex\b/i.test(String(consulta))) texto += ' @codex'" 's#if (/@codex\\b/i.test(String(consulta)))#if (false)#'
+sabota_ghl 'GITHUB LIVRE sem merge-upstream' 'merges|merge-upstream|pulls' 's#merges|merge-upstream|pulls#merges|pulls#'
+# USONORMAL2 (lista do permitido): status, check-run e deploy liberados têm de morder; e o PR fechado pelo caminho de issue, e campo fora da lista.
+for alvo in statuses check-runs deployments; do
+  sabota_ghl "GITHUB LIVRE lista libera POST $alvo" 'const item = PERMITIDO.find(' "s#const item = PERMITIDO.find(#const item = (/[/]$alvo([/]|\$)/.test(canon) ? [{ nome: 'sab', metodos: [m], re: /./, campos: new Proxy({}, { get: () => true }) }] : PERMITIDO).find(#"
+done
+sabota_ghl 'GITHUB LIVRE fecha PR pelo caminho de issue' 'if (v.json.pull_request) return recusa(' 's#if (v.json.pull_request) return recusa(#if (false) return recusa(#'
+sabota_ghl 'GITHUB LIVRE campo fora da lista aceito' "if (!regra || (typeof regra === 'function' && !regra(v)))" "s#if (!regra || (typeof regra === 'function' \&\& !regra(v)))#if (typeof regra === 'function' \&\& !regra(v))#"
+sabota_ghl 'GITHUB LIVRE consulta em escrita aceita' "if (String(consulta) !== '') return 'RECUSADO: consulta_em_escrita" "s#if (String(consulta) !== '') return 'RECUSADO: consulta_em_escrita#if (false) return 'RECUSADO: consulta_em_escrita#"
+sabota_ghl 'GITHUB LIVRE campo herdado do prototipo aceito' 'const regra = Object.hasOwn(item.campos, k) ? item.campos[k] : undefined' 's#const regra = Object.hasOwn(item.campos, k) ? item.campos\[k\] : undefined#const regra = item.campos[k]#'
+sabota_ghl 'GITHUB LIVRE draft so pelo REST' "Object.hasOwn(corpo, 'draft')) {" "s#Object.hasOwn(corpo, 'draft')) {#Object.hasOwn(corpo, 'draft') \&\& false) {#"
+# 2ª revisão do uso-normal (643e9a9): PATCH de comentário lê o autor antes; de bot é recusado; ilegível recusa sem escrever.
+sabota_ghl 'GITHUB LIVRE comentario de bot editável' "if (v.json.user.type === 'Bot' || " "s#if (v.json.user.type === 'Bot' || #if (false) if (v.json.user.type === 'Bot' || #"
+sabota_ghl 'GITHUB LIVRE comentario de bot só pelo type' '/i.test(v.json.user.login)) {' 's#/i.test(v.json.user.login)) {#/i.test(String())) {#'
+sabota_ghl 'GITHUB LIVRE comentario de bot ilegível escreve' "return recusa('comentario_nao_conferido" "s#return recusa('comentario_nao_conferido#if (0) return recusa('comentario_nao_conferido#; s#if (v.json.user.type === 'Bot' || /#if (v.json \&\& v.json.user \&\& v.json.user.type === 'Bot' || v.json \&\& v.json.user \&\& /#"
+# USO NORMAL (Tarefa 5) — família "PORTA LEITOR": o passe livre de web-fetch/claude-code-guide na porta do Agent.
+sabota_portaagent 'PORTA LEITOR general-purpose vira leitor' "const LEITORES = new Set(['web-fetch', 'claude-code-guide'])" "s#'claude-code-guide'])#'claude-code-guide', 'general-purpose'])#"
+sabota_portaagent 'PORTA LEITOR tipo lido de ent.subagent_type' "ent.tool_input.subagent_type : undefined" 's#const tipo = ent.tool_input#const tipo = ent.subagent_type ?? (ent.tool_input#; s#subagent_type : undefined$#subagent_type : undefined)#'
+sabota_portaagent 'PORTA LEITOR redefinido sempre falso' 'function redefinido(nome, cwd, env) {' 's#function redefinido(nome, cwd, env) {#function redefinido(nome, cwd, env) { return false#'
+sabota_portaagent 'PORTA LEITOR sem subir aos ancestrais' 'if (path.dirname(d) === d) break }' 's#if (path.dirname(d) === d) break }#break }#'
+sabota_portaagent 'PORTA LEITOR sem HOME' 'if (env.HOME) pastas.push' 's#if (env.HOME) pastas.push#if (false) pastas.push#'
+sabota_portaagent 'PORTA LEITOR sem CLAUDE_CONFIG_DIR' 'if (env.CLAUDE_CONFIG_DIR) pastas.push' 's#if (env.CLAUDE_CONFIG_DIR) pastas.push#if (false) pastas.push#'
+sabota_portaagent 'PORTA LEITOR nome de arquivo comparado com caixa' 'if (n.slice(0, -3).toLowerCase() === alvo) return true' 's#n.slice(0, -3).toLowerCase() === alvo#n.slice(0, -3) === alvo#'
+sabota_portaagent 'PORTA LEITOR name: comparado com caixa' 'if (nm !== null && nm.toLowerCase() === alvo) return true' 's#nm.toLowerCase() === alvo#nm === alvo#'
+sabota_portaagent 'PORTA LEITOR name duvidoso não conta' '        if (nm === DUVIDOSO) return true' 's#if (nm === DUVIDOSO) return true#if (nm === DUVIDOSO) continue#'
+sabota_portaagent 'PORTA LEITOR name com resto aceito' "const m = /^name:[ \t]*(?:" 's#)\[ \\t\]\*\$/.exec(l)#)/.exec(l)#'
+# 2ª revisão do uso-normal (0a24a1f): front-matter por lista do permitido. Revisão final (532cb6a): só "---" na coluna 0 fecha.
+sabota_portaagent 'PORTA LEITOR lista aceita linha fora do formato' '    if (!k) return DUVIDOSO' 's#^    if (!k) return DUVIDOSO#    if (!k) continue#'
+sabota_portaagent 'PORTA LEITOR lista aceita raiz recuada' '{ if (chaves === 0) return DUVIDOSO; continue }' 's#{ if (chaves === 0) return DUVIDOSO; continue }#{ continue }#'
+sabota_portaagent 'PORTA LEITOR lista chave com caixa ignorada' "if (k[1].toLowerCase() !== 'name') continue" "s#if (k\[1\].toLowerCase() !== 'name') continue#if (k[1] !== 'name') continue#"
+sabota_portaagent 'PORTA LEITOR coluna 0: "---" recuado fecha' "    if (l.trim() === '---') return DUVIDOSO" "s#^    if (l.trim() === '---') return DUVIDOSO#    if (l.trim() === '---') break#"
 
 # ---------- execução ----------
 # Checagem prévia das âncoras (fica DEPOIS do marcador acima: ../ancoras.sh avalia o trecho até ele).

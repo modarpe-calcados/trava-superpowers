@@ -3,9 +3,10 @@
   "esquema": 1,
   "raiz": "/home/user/worker-estoque-calcados",
   "claude": "/root/.claude",
-  "alvo": "trava/e2e-estoque",
+  "alvo": "feat/sistema-novo-estoque",
   "testes": { "pasta": "test", "padrao": "*.mjs" },
   "codigo": ["novo/src", "novo/teste"],
   "extensoes": [".js", ".mjs"],
-  "teste": ["node"]
+  "teste": ["node"],
+  "deploy": ["npx", "wrangler", "deploy"]
 }

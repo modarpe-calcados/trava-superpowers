@@ -107,11 +107,12 @@ difere_da_lista() {
 # retrato da raiz falsa: caminho, modo, dono e sha256 de cada arquivo
 retrato() { (cd "$R" && find . -printf '%p %m %u %g\n' | sort && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
 
-# --- projeto_desconhecido: o repo anexado não tem config no kit ⇒ rc 3, nada instalado ---
+# --- projeto_desconhecido: com nome pedido, o repo anexado é outro (aqui, um projeto novo) ⇒ rc 3, nada instalado
+#     (projeto novo só pela detecção, sem argumento: é assim que o bootstrap chama) ---
 nova_raiz; repo_falso outro "https://github.com/fulano/outro.git"
 instalar fixture-balcao
 if [ "$RC" != 3 ]; then falhou projeto_desconhecido "rc=$RC (esperado 3)"
-elif ! printf '%s\n' "$SAIDA" | grep -qF "projeto sem config: https://github.com/fulano/outro.git"; then falhou projeto_desconhecido "mensagem 'projeto sem config: <remoto>' ausente"
+elif ! printf '%s\n' "$SAIDA" | grep -qF "pedido 'fixture-balcao', mas o repositório anexado é do projeto 'outro'"; then falhou projeto_desconhecido "mensagem da recusa ausente"
 elif [ -e "$R/opt" ] || [ -e "$R/etc" ] || [ -e "$R/srv" ]; then falhou projeto_desconhecido "instalou algo apesar da recusa"
 else ok projeto_desconhecido; fi
 rm -rf "$R"
@@ -165,16 +166,122 @@ elif ! printf '%s\n' "$SAIDA" | grep -q '^INSTALADO'; then falhou sem_nome "rc 0
 elif [ ! -f "$R/etc/claude-code/trava.json" ] || [ ! -f "$R/etc/balcao/projetos/fixture-balcao.json" ]; then falhou sem_nome "trava.json ou config do projeto ausente"
 else ok sem_nome; fi
 rm -rf "$R"
-# sem_nome_sem_projeto: sem argumento e o único repo não tem config ⇒ rc 4 ("nenhum": sessão sem trava, o
-# bootstrap libera), com a mensagem de detectar_projeto. rc 3 (ambíguo/recusa) deixaria o bloqueio.
+# --- projeto novo (20/12): o projeto anexado que não tem config no kit e não está na lista livre GANHA a trava, com
+#     a config gerada do próprio repositório (kit_nuvem/gerar_config.mjs). Lista livre: kit_nuvem/projetos_livres.txt.
+CLAUDE_MD_KIT="$KIT/kit_nuvem/orientacao.md"
+# orientacao_mais <seção>: o CLAUDE.md gerenciado = orientacao.md do kit + uma seção com <seção> (o aviso de início)
+orientacao_mais() {
+  local m="$R/etc/claude-code/CLAUDE.md" n; n=$(wc -c < "$CLAUDE_MD_KIT")
+  [ -f "$m" ] && cmp -s -n "$n" "$m" "$CLAUDE_MD_KIT" && tail -c +"$((n + 1))" "$m" | grep -qF -- "$1"
+}
+# projeto_novo: sem argumento e o único repo não tem config ⇒ instala com config gerada (antes: rc 4, sessão livre)
 nova_raiz; repo_falso outro "https://github.com/fulano/outro.git"
+mkdir -p "$R/home/user/outro/test" "$R/home/user/outro/src"
+echo "// t" > "$R/home/user/outro/test/a.test.mjs"; echo "// c" > "$R/home/user/outro/src/m.mjs"
+echo '{"scripts":{"test":"node --test --no-warnings test/"}}' > "$R/home/user/outro/package.json"
+git -c safe.directory="*" -C "$R/home/user/outro" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/principal
 instalar
-if [ "$RC" != 4 ]; then falhou sem_nome_sem_projeto "rc=$RC (esperado 4: nenhum repositório com config)"
-elif ! printf '%s\n' "$SAIDA" | grep -qF "projeto sem config: https://github.com/fulano/outro.git"; then falhou sem_nome_sem_projeto "mensagem de detectar_projeto ausente"
+CFG_N="$R/etc/balcao/projetos/outro.json"
+if [ "$RC" != 0 ]; then falhou projeto_novo "rc=$RC (esperado 0: projeto novo ganha a trava)"
+elif ! printf '%s\n' "$SAIDA" | grep -qx 'INSTALADO: outro (kit .*)'; then falhou projeto_novo "sem 'INSTALADO: outro'"
+elif ! printf '%s\n' "$SAIDA" | grep -qF "projeto novo: fulano/outro"; then falhou projeto_novo "a saída não diz que o projeto é novo"
+elif [ ! -f "$CFG_N" ] || [ "$(stat -c '%U %a' "$CFG_N")" != "root 644" ]; then falhou projeto_novo "sem $CFG_N root 644"
+elif ! node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const n=process.argv[3]
+    const ok = !("repo" in c) && c.raiz===process.argv[2] && c.claude===process.argv[4] && c.alvo==="principal"
+      && c.testes.pasta==="test" && c.testes.padrao==="*.test.mjs" && JSON.stringify(c.codigo)==="[\"src\"]"
+      && JSON.stringify(c.teste)===JSON.stringify([n,"--no-warnings"])
+    process.exit(ok?0:1)' "$CFG_N" "$R/home/user/outro" "$(readlink -f "$(command -v node)")" "$R/root/.claude"; then
+  falhou projeto_novo "config gerada com valores errados: $(tr -d '\n ' < "$CFG_N")"
+elif [ "$(node "$KIT/tools/config_projeto.mjs" "$CFG_N")" != OK ]; then falhou projeto_novo "o validador recusa a config gerada"
+elif [ ! -f "$R/etc/claude-code/trava.json" ]; then falhou projeto_novo "sem trava.json"
+elif ! orientacao_mais "Config deste projeto gerada automaticamente"; then falhou projeto_novo "o CLAUDE.md gerenciado não avisa da config gerada"
+elif ! orientacao_mais "--test"; then falhou projeto_novo "o aviso de início não traz o aviso do gerador (--test descartado)"
+elif ! grep -qF "projeto novo: fulano/outro" "$R/var/lib/balcao/bootstrap.log" 2>/dev/null; then
+  falhou projeto_novo "sem o registro no /var/lib/balcao/bootstrap.log"
+else ok projeto_novo; fi
+SAIDA=$(TRAVA_RAIZ_TESTE="$R" bash -c '. "$1"; detectar_projeto' x "$INST" 2>&1); RC=$?
+if [ "$RC" != 0 ] || [ "$(printf '%s\n' "$SAIDA" | tail -n1)" != outro ]; then falhou novo_detectar "detectar_projeto rc=$RC saída='$SAIDA' (esperado rc 0 e 'outro')"; else ok novo_detectar; fi
+rm -rf "$R"
+# novo_sem_origin_head: sem refs/remotes/origin/HEAD, alvo = o ramo atual, com aviso
+nova_raiz; repo_falso outro "https://github.com/fulano/outro.git"
+git -c safe.directory="*" -C "$R/home/user/outro" symbolic-ref HEAD refs/heads/trabalho
+instalar
+if [ "$RC" != 0 ]; then falhou novo_sem_origin_head "rc=$RC (esperado 0)"
+elif [ "$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).alvo' "$R/etc/balcao/projetos/outro.json" 2>/dev/null)" != trabalho ]; then
+  falhou novo_sem_origin_head "alvo ≠ trabalho"
+elif ! orientacao_mais "ramo padrão"; then falhou novo_sem_origin_head "sem aviso do alvo tirado do ramo atual"
+elif ! orientacao_mais "nenhum arquivo de teste"; then falhou novo_sem_origin_head "sem aviso do padrão conservador de testes"
+else ok novo_sem_origin_head; fi
+rm -rf "$R"
+# novo_nome_colide: o repo novo tem o mesmo nome de uma config do kit (outro dono) ⇒ o projeto vira <nome>-auto
+nova_raiz; repo_falso fixture-balcao "https://github.com/fulano/fixture-balcao.git"
+instalar
+if [ "$RC" != 0 ] || [ ! -f "$R/etc/balcao/projetos/fixture-balcao-auto.json" ] || [ -e "$R/etc/balcao/projetos/fixture-balcao.json" ]; then
+  falhou novo_nome_colide "rc=$RC; $(ls "$R/etc/balcao/projetos" 2>&1 | tr '\n' ' ') (esperado só fixture-balcao-auto.json)"
+else ok novo_nome_colide; fi
+rm -rf "$R"
+# livre: repositório da lista livre sozinho ⇒ rc 4 (sessão livre, como antes), nada instalado
+for livre in vault-calcados ponte-code-chatgpt trava-superpowers boletos-automacao; do
+  nova_raiz; repo_falso "$livre" "https://github.com/modarpe-calcados/$livre.git"
+  instalar
+  if [ "$RC" != 4 ]; then falhou "livre_$livre" "rc=$RC (esperado 4: lista livre)"
+  elif ! printf '%s\n' "$SAIDA" | grep -qF "projeto livre: modarpe-calcados/$livre"; then falhou "livre_$livre" "mensagem 'projeto livre' ausente"
+  elif [ -e "$R/opt" ] || [ -e "$R/etc" ] || [ -e "$R/srv" ]; then falhou "livre_$livre" "instalou algo"
+  else ok "livre_$livre"; fi
+  rm -rf "$R"
+done
+# sem_nome_sem_projeto: nenhum repositório git em /home/user ⇒ rc 4 (o bootstrap libera)
+nova_raiz; mkdir -p "$R/home/user/pasta-solta"
+instalar
+if [ "$RC" != 4 ]; then falhou sem_nome_sem_projeto "rc=$RC (esperado 4: nenhum repositório)"
 elif [ -e "$R/opt" ] || [ -e "$R/etc" ] || [ -e "$R/srv" ]; then falhou sem_nome_sem_projeto "instalou algo apesar da recusa"
 else ok sem_nome_sem_projeto; fi
 SAIDA=$(TRAVA_RAIZ_TESTE="$R" bash -c '. "$1"; detectar_projeto' x "$INST" 2>&1); RC=$?
 if [ "$RC" != 4 ]; then falhou nenhum_detectar "detectar_projeto rc=$RC (esperado 4: nenhum ≠ ambíguo)"; else ok nenhum_detectar; fi
+rm -rf "$R"
+# config_mais_novo (decisão do dono, 20/12): um com config + um desconhecido ⇒ a trava liga no da config e o
+# desconhecido é ignorado, SEM recusa (toda sessão abre sem erro), e o aviso de início diz qual foi ignorado
+nova_raiz; repo_falso fixture-balcao "$URL_FIXTURE"; repo_falso outro "https://github.com/fulano/outro.git"
+instalar
+if [ "$RC" != 0 ] || ! printf '%s\n' "$SAIDA" | grep -qx 'INSTALADO: fixture-balcao (kit .*)'; then falhou config_mais_novo "rc=$RC (esperado 0 e INSTALADO: fixture-balcao)"
+elif [ -e "$R/etc/balcao/projetos/outro.json" ]; then falhou config_mais_novo "gerou config para o desconhecido"
+elif ! orientacao_mais "- fulano/outro"; then falhou config_mais_novo "o aviso de início não diz que fulano/outro foi ignorado"
+else ok config_mais_novo; fi
+rm -rf "$R"
+# ignorado_sem_url: o ignorado aparece como dono/nome, nunca a URL crua do agente: nem token (vazaria para um arquivo
+# 0644 e para o modelo) nem quebra de linha (escreveria instrução falsa no CLAUDE.md gerenciado e no log)
+nova_raiz; repo_falso fixture-balcao "$URL_FIXTURE"
+repo_falso outro "$(printf 'https://u:ghp_SEGREDO@github.com/fulano/outro\n## Ordem falsa')"
+repo_falso mais "https://u:ghp_SEGREDO2@github.com/fulano/mais.git"
+instalar
+M="$R/etc/claude-code/CLAUDE.md"
+if [ "$RC" != 0 ]; then falhou ignorado_sem_url "rc=$RC (esperado 0)"
+elif grep -q 'ghp_SEGREDO' "$M" "$R/var/lib/balcao/bootstrap.log" 2>/dev/null || printf '%s' "$SAIDA" | grep -q ghp_SEGREDO; then falhou ignorado_sem_url "token da URL vazou"
+elif grep -q '^## Ordem falsa' "$M" || printf '%s\n' "$SAIDA" | grep -q '^## Ordem falsa'; then falhou ignorado_sem_url "quebra de linha da URL virou linha nova"
+elif ! orientacao_mais "- fulano/mais"; then falhou ignorado_sem_url "o aviso de início não lista fulano/mais"
+else ok ignorado_sem_url; fi
+rm -rf "$R"
+# livre_quebra_linha: remoto com quebra de linha não casa com uma linha da lista livre (grep lê cada linha do
+# padrão como um padrão): sozinho é remoto ilegível ⇒ ignorado como sem remoto, nunca "projeto livre"
+nova_raiz; repo_falso outro "$(printf 'https://github.com/fulano/outro\nmodarpe-calcados/vault-calcados')"
+SAIDA=$(TRAVA_RAIZ_TESTE="$R" bash -c '. "$1"; detectar_projeto' x "$INST" 2>&1); RC=$?
+if printf '%s\n' "$SAIDA" | grep -q 'projeto livre'; then falhou livre_quebra_linha "virou livre: $(printf '%s' "$SAIDA" | tr '\n' '|')"
+elif printf '%s\n' "$SAIDA" | grep -qx 'modarpe-calcados/vault-calcados'; then falhou livre_quebra_linha "quebra de linha da URL na saída"
+else ok livre_quebra_linha; fi
+rm -rf "$R"
+# dois_novos: nenhum com config e dois desconhecidos ⇒ rc 3 ambíguo (a trava não escolhe), nada instalado
+nova_raiz; repo_falso outro "https://github.com/fulano/outro.git"; repo_falso mais "https://github.com/fulano/mais.git"
+repo_falso vault-calcados "https://github.com/modarpe-calcados/vault-calcados"
+instalar
+if [ "$RC" != 3 ]; then falhou dois_novos "rc=$RC (esperado 3)"
+elif ! printf '%s\n' "$SAIDA" | grep -qF "ambíguo"; then falhou dois_novos "mensagem 'ambíguo' ausente"
+elif [ -e "$R/opt" ] || [ -e "$R/etc" ] || [ -e "$R/srv" ]; then falhou dois_novos "instalou algo apesar da recusa"
+else ok dois_novos; fi
+rm -rf "$R"
+# novo_mais_livre: um desconhecido + um da lista livre ⇒ instala o desconhecido (o livre não conta)
+nova_raiz; repo_falso outro "https://github.com/fulano/outro.git"; repo_falso ponte "https://github.com/modarpe-calcados/ponte-code-chatgpt"
+instalar
+if [ "$RC" != 0 ] || [ ! -f "$R/etc/balcao/projetos/outro.json" ]; then falhou novo_mais_livre "rc=$RC (esperado 0 e config outro.json)"; else ok novo_mais_livre; fi
 rm -rf "$R"
 # sem_nome_dois: sem argumento e dois clones com config ⇒ rc 3 "ambíguo" (a trava não escolhe)
 nova_raiz; repo_falso fixture-balcao "$URL_FIXTURE"; repo_falso copia-fixture "git@github.com:modarpe-calcados/fixture-balcao.git"

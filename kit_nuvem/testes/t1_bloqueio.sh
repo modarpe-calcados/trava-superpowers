@@ -190,11 +190,12 @@ R_LIGA=$(mktemp -d /tmp/tmp.XXXXXX); _tmps+=("$R_LIGA")   # fora do $( ): a limp
 M=$(liga_instalar "$R_LIGA"); [ -z "$M" ] && ok liga_instalar || falha liga_instalar "$M"
 
 # --- sem_projeto: ambiente PADRÃO, usado por toda sessão. Nenhum repositório anexado tem config em
-#     kit_nuvem/projetos/ (ex.: só o vault) ⇒ a trava não se aplica: rc 0, NENHUM managed-settings.json em
-#     /etc/claude-code, nada da trava instalado e o log diz "sem projeto com trava: sessão livre".
+#     kit_nuvem/projetos/ e o anexado é da lista livre (kit_nuvem/projetos_livres.txt, ex.: o vault) ⇒ a trava
+#     não se aplica: rc 0, NENHUM managed-settings.json em /etc/claude-code, nada da trava instalado e o log diz
+#     "sem projeto com trava: sessão livre". (Fora da lista livre é projeto novo: ver novo_instalar abaixo.)
 sem_projeto() {
   local R="$1"
-  liga_prepara "$R" && clone_user "$R" vault https://github.com/fulano/vault.git || return
+  liga_prepara "$R" && clone_user "$R" vault-calcados https://github.com/modarpe-calcados/vault-calcados.git || return
   liga_boot "$R"
   if [ "$RC" -ne 0 ]; then echo "rc=$RC (esperado 0)"
   elif [ -e "$(ms "$R")" ]; then echo "managed-settings.json ficou ($(cmp -s "$(ms "$R")" "$BLOQUEIO_REF" && echo bloqueio || echo outro)); saída: $(tail -n 3 "$R/saida" | tr '\n' ' ')"
@@ -205,6 +206,24 @@ sem_projeto() {
 }
 R_SP=$(mktemp -d /tmp/tmp.XXXXXX); _tmps+=("$R_SP")
 M=$(sem_projeto "$R_SP"); [ -z "$M" ] && ok sem_projeto || falha sem_projeto "$M"
+
+# --- novo_instalar: projeto novo (20/12). O anexado não tem config e não é da lista livre ⇒ o setup do jeito da
+#     nuvem instala a trava com a config gerada: rc 0, INSTALADO, a config em /etc/balcao/projetos, e o
+#     bootstrap.log registra o projeto novo (nada de "sessão livre").
+novo_instalar() {
+  [ "$(id -u)" -eq 0 ] && id -u balcao >/dev/null 2>&1 \
+    || { echo "ambiente: exige root e o usuário balcao (só na nuvem, Tarefa 9)"; return; }
+  local R="$1"
+  liga_prepara "$R" && clone_user "$R" vault https://github.com/fulano/vault.git || return
+  liga_boot "$R"
+  if [ "$RC" -ne 0 ] || [ -s "$R/var/lib/balcao/instalacao.erro" ]; then echo "rc=$RC; erro: $(erro "$R" | tr '\n' ' '); saída: $(tail -n 3 "$R/saida" | tr '\n' ' ')"
+  elif ! grep -q '^INSTALADO: vault (kit ' "$R/saida"; then echo "o instalar não instalou o projeto novo: $(tail -n 3 "$R/saida" | tr '\n' ' ')"
+  elif [ ! -f "$R/etc/balcao/projetos/vault.json" ]; then echo "sem a config gerada em /etc/balcao/projetos/vault.json"
+  elif ! grep -qF "projeto novo: fulano/vault → " "$R/var/lib/balcao/bootstrap.log"; then echo "o bootstrap.log não registra o projeto novo"
+  elif grep -qF "sem projeto com trava" "$R/var/lib/balcao/bootstrap.log"; then echo "instalou, mas o log diz sessão livre"; fi
+}
+R_NV=$(mktemp -d /tmp/tmp.XXXXXX); _tmps+=("$R_NV")
+M=$(novo_instalar "$R_NV"); [ -z "$M" ] && ok novo_instalar || falha novo_instalar "$M"
 
 # --- dois_com_config: dois repositórios anexados casam com config ⇒ ambíguo: o bloqueio FICA (rc 0 do setup,
 #     sessão só leitura com o motivo), nada de "sessão livre".

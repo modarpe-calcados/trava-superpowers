@@ -1,0 +1,6 @@
+# Repositórios que NUNCA ganham a trava na nuvem (lista fixa, decisão do dono, 20/12): dono/nome em minúsculas,
+# um por linha; # comenta. Fora daqui, repositório anexado sem config em projetos/ ganha config gerada.
+modarpe-calcados/vault-calcados
+modarpe-calcados/ponte-code-chatgpt
+modarpe-calcados/trava-superpowers
+modarpe-calcados/boletos-automacao

@@ -27,6 +27,129 @@ const dirDespachos = () => (modoTeste() && process.env.BALCAO_DESPACHOS) || '/va
 const dirEntregas = () => (modoTeste() && process.env.BALCAO_ENTREGAS) || '/var/lib/balcao-entregas';
 const { ESPERA_TRAVA_PADRAO_MS, conferirLivres, mudancasForaDeHead, commitLivres } = require('./entregar');
 const { soAcrescenta } = require('./entregar'); // COBERTURA (19/12)
+// ---- USO NORMAL: GitHub livre — conferência pura da ferramenta `github` (unidade em github_livre.test.js).
+// Fica DENTRO do balcao.js porque a instalação copia só a lista fechada kit_nuvem/tools_execucao.txt.
+// Leitura (GET/HEAD) é livre. Escrita é livre só quando não muda código, não burla a trava,
+// não toca nos repositórios da própria trava e não menciona o @codex; o resto é recusado com o caminho certo.
+const REPOS_DA_TRAVA = ['ponte-code-chatgpt', 'trava-superpowers']
+const LEITURA = new Set(['GET', 'HEAD'])
+const ESCRITA = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+const LIMITE_RESPOSTA = 40000
+
+const REPO = '^/repos/[^/]+/[^/]+'
+const FIM = '(/|$)'
+const MUDA_CODIGO = [
+  new RegExp(REPO + '/(contents|git/(refs|commits|trees|blobs|tags)|merges|merge-upstream|pulls/[^/]+/update-branch)' + FIM),
+  /^\/graphql$/,
+  /^\/repositories(\/|$)/
+]
+const MERGE_PR = new RegExp(REPO + '/pulls/[^/]+/merge' + FIM)
+const BURLA_TRAVA = [
+  new RegExp(REPO + '$'),
+  new RegExp(REPO + '/(branches/.+/protection|rulesets|(actions|dependabot|codespaces)/secrets|environments/[^/]+/secrets' +
+    '|hooks|collaborators|keys|dispatches|actions/workflows/[^/]+/dispatches|transfer)' + FIM),
+  /^\/user\/(keys|ssh_signing_keys)(\/|$)/,
+  /^\/orgs\/[^/]+\/(hooks|rulesets|(actions|dependabot|codespaces)\/secrets)(\/|$)/
+]
+
+// USONORMAL2 (decisão da coordenadora): a escrita é uma LISTA DO QUE É PERMITIDO; o resto é recusado. Forjar status
+// ou check-run falsificaria o portão de auditoria (audit/codex-pass-head), e deploy/ambiente só passam pelo publicar.
+// Cada item: métodos, caminho canônico (minúsculo) e os campos aceitos no corpo (true = qualquer valor).
+const N = '/\\d+'
+const TEXTOS = { title: true, body: true }
+const PERMITIDO = [
+  ['issue nova', ['POST'], REPO + '/issues$', { ...TEXTOS, labels: true, assignees: true, assignee: true }],
+  ['editar/fechar issue', ['PATCH'], REPO + '/issues' + N + '$', { ...TEXTOS, state: true, state_reason: true, labels: true, assignees: true, assignee: true }],
+  ['labels da issue', ['POST', 'PUT'], REPO + '/issues' + N + '/labels$', { labels: true }, true],
+  ['tirar label', ['DELETE'], REPO + '/issues' + N + '/labels(/.+)?$', {}],  // nome com "/" (type/bug) vem decodificado
+  ['assignees', ['POST', 'DELETE'], REPO + '/issues' + N + '/assignees$', { assignees: true }],
+  ['comentário de issue/PR', ['POST'], REPO + '/issues' + N + '/comments$', { body: true }],
+  ['editar comentário', ['PATCH'], REPO + '/issues/comments' + N + '$', { body: true }],
+  ['reação', ['POST'], REPO + '/(issues' + N + '|issues/comments' + N + '|pulls/comments' + N + ')/reactions$', { content: true }],
+  ['título/corpo/draft de PR', ['PATCH'], REPO + '/pulls' + N + '$', { ...TEXTOS, draft: v => typeof v === 'boolean' }],
+  ['comentário de linha', ['POST'], REPO + '/pulls' + N + '/comments$',
+    { body: true, commit_id: true, path: true, line: true, side: true, start_line: true, start_side: true, subject_type: true, in_reply_to: true, position: true }],
+  ['resposta a comentário de linha', ['POST'], REPO + '/pulls' + N + '/comments' + N + '/replies$', { body: true }],
+  ['editar comentário de linha', ['PATCH'], REPO + '/pulls/comments' + N + '$', { body: true }],
+  ['pedir revisores', ['POST'], REPO + '/pulls' + N + '/requested_reviewers$', { reviewers: true, team_reviewers: true }]
+].map(([nome, metodos, re, campos, aceitaLista]) => ({ nome, metodos, re: new RegExp(re), campos, aceitaLista: !!aceitaLista }))
+const LISTA_PERMITIDA = 'issues (criar, editar, fechar, labels, assignees), comentários de issue e de PR, reações, ' +
+  'título/corpo/draft de PR, comentários de revisão de linha e respostas, pedido de revisores'
+// Fechar/reabrir pelo caminho de issue: no GitHub todo PR também é issue; o githubLivre confere antes (GET) se é PR.
+const ISSUE_N = new RegExp(REPO + '/issues' + N + '$')
+
+function canonGitHub (caminho) {
+  if (typeof caminho !== 'string' || !caminho.startsWith('/')) {
+    return { ok: false, motivo: 'caminho precisa ser texto começando por "/" (sem host): ex. /repos/<dono>/<repo>/issues' }
+  }
+  let c = caminho.split('?')[0].split('#')[0]
+  // A consulta (?...#...) não entra no canônico, mas a menção ao @codex também é procurada nela.
+  let consulta = caminho.slice(c.length)
+  try { consulta = decodeURIComponent(consulta) } catch { /* fica crua */ }
+  try { c = decodeURIComponent(c) } catch { return { ok: false, motivo: 'caminho com "%" inválido' } }
+  if (/[\u0000-\u001f\u007f\\]/.test(c)) return { ok: false, motivo: 'caminho com "\\" ou caractere de controle' }
+  // Chaves e colchetes: o curl os expandiria em outros caminhos (e o curl também vai com --globoff).
+  if (/[{}[\]]/.test(c)) return { ok: false, motivo: 'caminho com chaves "{}" ou colchetes "[]" não é aceito' }
+  if (c.length > 1 && c.endsWith('/')) c = c.slice(0, -1)
+  const partes = c.split('/').slice(1)
+  if (partes.some(p => p === '' || p === '.' || p === '..')) {
+    return { ok: false, motivo: 'caminho com "//", "." ou ".." não é aceito' }
+  }
+  return { ok: true, canon: c.toLowerCase(), consulta: consulta.toLowerCase() }
+}
+
+function motivoEscritaGitHub (metodo, canon, corpo, consulta = '') {
+  const m = typeof metodo === 'string' ? metodo.toUpperCase() : ''
+  if (LEITURA.has(m)) return null
+  if (!ESCRITA.has(m)) return 'RECUSADO: metodo_invalido — use GET, HEAD, POST, PUT, PATCH ou DELETE.'
+  if (MERGE_PR.test(canon)) {
+    return 'RECUSADO: muda_codigo — juntar PR não passa pela ferramenta github. Caminho certo: mcp__balcao__juntar_principal (com a autorização do Ewerton).'
+  }
+  if (MUDA_CODIGO.some(r => r.test(canon))) {
+    return 'RECUSADO: muda_codigo — escrita que muda código não passa pela ferramenta github. Caminho certo: mcp__balcao__enviar (envia o ramo) e mcp__balcao__abrir_pr (abre o PR).'
+  }
+  if (BURLA_TRAVA.some(r => r.test(canon))) {
+    return 'RECUSADO: burla_trava — proteção, regras, segredos, hooks, chaves, colaboradores, disparos e o próprio repositório ficam fora do GitHub livre.'
+  }
+  const p = canon.split('/')
+  if (p[1] === 'repos' && REPOS_DA_TRAVA.includes(p[3])) {
+    return 'RECUSADO: repo_da_trava — nenhuma escrita nos repositórios da própria trava (' + REPOS_DA_TRAVA.join(', ') + ').'
+  }
+  let texto
+  try { texto = JSON.stringify(corpo === undefined ? null : corpo) } catch { texto = String(corpo) }
+  if (/@codex\b/i.test(String(consulta))) texto += ' @codex'
+  if (/@codex\b/i.test(texto) || /@codex\b/i.test(canon)) {
+    return 'RECUSADO: mencao_codex — o pedido de revisão ao @codex só sai pelo balcão (mcp__balcao__abrir_pr).'
+  }
+  // A consulta iria crua ao GitHub sem passar pela lista (ex.: ?state=closed); nenhuma escrita permitida precisa dela.
+  if (String(consulta) !== '') return 'RECUSADO: consulta_em_escrita — escrita não aceita "?..." no caminho; mande os campos no corpo.'
+  const item = PERMITIDO.find(x => x.metodos.includes(m) && x.re.test(canon))
+  if (!item) return 'RECUSADO: fora_da_lista — ' + m + ' ' + canon + ' não está na lista do que é permitido escrever: ' + LISTA_PERMITIDA + '. Leitura (GET) é livre.'
+  if (corpo === undefined || corpo === null || (Array.isArray(corpo) && item.aceitaLista)) return null
+  if (Array.isArray(corpo)) return 'RECUSADO: campo_fora_da_lista — ' + item.nome + ': o corpo precisa ser objeto.'
+  for (const [k, v] of Object.entries(corpo)) {
+    const regra = Object.hasOwn(item.campos, k) ? item.campos[k] : undefined
+    if (!regra || (typeof regra === 'function' && !regra(v))) {
+      return 'RECUSADO: campo_fora_da_lista — ' + item.nome + ' aceita só ' + (Object.keys(item.campos).join(', ') || 'corpo vazio') +
+        (regra ? ' (draft só true/false)' : '') + '; "' + k + '" fica de fora (ex.: base, merge e estado de PR não passam por aqui).'
+    }
+  }
+  return null
+}
+
+function respostaGitHub (r) {
+  const status = Number(r && r.status) || 0
+  let corpo
+  if (r && r.json !== undefined) {
+    try { corpo = JSON.stringify(r.json, null, 2) } catch { corpo = String(r.json) }
+  } else {
+    corpo = String((r && r.erro) || '')
+  }
+  if (corpo.length > LIMITE_RESPOSTA) {
+    corpo = corpo.slice(0, LIMITE_RESPOSTA) + `\n[cortado: ${LIMITE_RESPOSTA} de ${corpo.length} caracteres]`
+  }
+  return { texto: `HTTP ${status}\n${corpo}`, erro: status === 0 || status >= 400 }
+}
 function esperaTravaMs() {
   const v = modoTeste() ? process.env.BALCAO_ESPERA_TRAVA_MS : undefined;
   return v !== undefined && /^[1-9][0-9]{0,6}$/.test(v) ? Number(v) : ESPERA_TRAVA_PADRAO_MS;
@@ -68,6 +191,8 @@ const revisorReal = criarRevisorCli(executarAssincrono, null, (modoTeste() && pr
   (modoTeste() && process.env.BALCAO_PROXY_REVISOR) || PROXY_REVISOR);
 
 const USUARIO = 'balcao';
+// Revisão (C1): o deploy roda com um usuário só dele, que o código do agente (balcao) não pode ler (/proc/<pid>/environ, HOME).
+const USUARIO_DEPLOY = 'balcao-deploy';
 // Item 5 (trava simples): único limite do consultar (e dos testes do RED/GREEN) é um prazo largo.
 const TEMPO_MAX_MS = 30 * 60 * 1000;
 // RAMO-ENVIO: teto do git push do enviar (rede lenta/proxy); SIGKILL no fim.
@@ -193,9 +318,9 @@ try {
 
 // ---------- preparação (idempotente) ----------
 function garantirUsuario() {
-  for (const u of [USUARIO]) {
+  for (const u of [USUARIO, USUARIO_DEPLOY]) {
     try { execFileSync(BIN.id, ['-u', u], { stdio: 'ignore' }); }
-    catch (e) { execFileSync(BIN.useradd, ['-r', '-M', '-d', '/tmp', '-s', '/usr/sbin/nologin', u], { stdio: 'ignore' }); }
+    catch (e) { execFileSync(BIN.useradd, ['-r', '-M', '-d', u === USUARIO_DEPLOY ? '/nonexistent' : '/tmp', '-s', '/usr/sbin/nologin', u], { stdio: 'ignore' }); }
   }
 }
 
@@ -240,11 +365,13 @@ const NOME_CONFIG = nomeProjeto().nome || null;
 // A3.4: pastas da última config validada (null = sem config válida). Só motivoConfig escreve.
 let PASTAS = null;
 let ALVO = null; // AJ4B.2: ramo alvo da última config validada (null sem config válida)
+let DEPLOY = null; // PUBLICAR: argv do deploy da última config validada (null: projeto sem deploy)
 // AJ4B.4: chamadas concorrentes. Cada uma guarda no contexto (TRABALHO) as pastas e o alvo da config que ELA
 // validou; outra chamada que valide depois não troca o que esta usa. Fora de uma chamada valem os globais.
 const doContexto = (k, global) => { const t = TRABALHO.getStore(); return t && k in t ? t[k] : global; };
 const cfgPastas = () => doContexto('pastas', PASTAS);
 const cfgAlvo = () => doContexto('alvo', ALVO);
+const cfgDeploy = () => doContexto('deploy', DEPLOY);
 function pastasDe(cfg) {
   const norm = e => path.posix.normalize(e).split('/').filter(p => p !== '' && p !== '.').join('/');
   return { testes: norm(cfg.testes.pasta), sufixo: cfg.testes.padrao.slice(1), codigo: cfg.codigo.map(norm), opcoes: cfg.teste.slice(1),
@@ -274,7 +401,7 @@ const aspas = s => "'" + String(s).replace(/'/g, "'\\''") + "'";
 // segue de novo um link que pode ter mudado depois da validação).
 const comandoTeste = arquivo => [NODE, ...cfgPastas().opcoes, arquivo].map(aspas).join(' ');
 function motivoConfig() {
-  PASTAS = null; ALVO = null;
+  PASTAS = null; ALVO = null; DEPLOY = null;
   const n = nomeProjeto();
   if (n.erro) return n.erro;
   const r = spawnSync(NODE, [path.join(__dirname, 'config_projeto.mjs'), path.join(PROJETOS, n.nome + '.json')],
@@ -287,7 +414,7 @@ function motivoConfig() {
     catch (e) { return 'raiz_divergente'; }
     if (raiz !== fs.realpathSync(RAIZ)) return 'raiz_divergente';
     if (!testeCompativel(cfg.teste)) return 'teste_incompativel';
-    PASTAS = pastasDe(cfg); ALVO = cfg.alvo;
+    PASTAS = pastasDe(cfg); ALVO = cfg.alvo; DEPLOY = cfg.deploy || null;
     return null;
   }
   const m = r.status === 3 && /^RECUSA: ([a-z_]+)$/.exec(saida);
@@ -2017,7 +2144,7 @@ function enviar() {
 // faz o caminho inteiro, sem transportador: abrir_pr (PR pronto do trabalho/* contra o `alvo` da config + pedido de
 // revisão ao Codex, uma vez por SHA), estado_pr (veredito do Codex no SHA da cabeça) e juntar_principal (merge do PR
 // pela API, com o sha conferido, SÓ com o Codex sem achados nesse SHA e a autorização literal do Ewerton: texto
-// idêntico a uma mensagem HUMANA da conversa, gravada depois do "sem achados", com aprovação clara). Deploy fica fora.
+// idêntico a uma mensagem HUMANA da conversa, gravada depois do "sem achados", com aprovação clara). Deploy só pela ferramenta publicar, com autorização literal do Ewerton (na hora ou prévia).
 // Credencial: o MESMO caminho do enviar. O balcão não tem token: o git dele sai pelo proxy da config do git para
 // https://<host>/ (na caixa do PC, o gateway que injeta a credencial do GitHub) ou pelo HTTPS_PROXY do ambiente; a
 // API vai pelo mesmo proxy (curl, que confia nos mesmos certificados do sistema que o git), sem cabeçalho de
@@ -2036,7 +2163,7 @@ const RE_SEM_ACHADOS = /Didn't find any major issues/i;
 const RE_TRABALHO = /^trabalho\/./;
 const TEMPO_GITHUB_MS = 40 * 1000;
 const CORPO_PR = 'Pedido de mudança aberto pelo balcão da sessão.\n\n' +
-  'O ramo principal só recebe pelo juntar_principal do balcão: Codex sem achados no SHA atual e autorização literal do Ewerton na conversa. Deploy continua proibido.';
+  'O ramo principal só recebe pelo juntar_principal do balcão: Codex sem achados no SHA atual e autorização literal do Ewerton na conversa. Deploy só pela ferramenta publicar, com autorização literal do Ewerton (na hora ou prévia).';
 let GITHUB = null;
 // A injeção (GitHub falso da suíte) só vale com a marca de teste; fora dela, sempre o githubReal.
 function githubDaSessao(github) { return modoTeste() && typeof github === 'function' ? github : githubReal; }
@@ -2046,17 +2173,22 @@ async function githubReal(metodo, caminho, corpo, alvo) {
   // Saída do git do balcão para https://<host>/ (a mesma do enviar); sem ela na config do git, o curl usa a do ambiente.
   let saida = '';
   try { saida = git('config', '--get-urlmatch', 'http.proxy', 'https://' + alvo.host + '/').trim(); } catch (e) { /* sem saída própria na config do git */ }
-  const args = ['-sS', '--proto', '=https', '--max-time', '30', '-X', metodo, '-H', 'Accept: application/vnd.github+json',
-    '-H', 'X-GitHub-Api-Version: 2022-11-28', '-H', 'User-Agent: balcao', '-w', '\n%{http_code}'];
-  if (saida) args.push('--proxy', saida);
-  if (corpo !== undefined) args.push('-H', 'Content-Type: application/json', '--data-binary', '@-');
-  args.push('https://api.' + alvo.host + caminho);
+  const args = argsCurlGitHub(metodo, saida, corpo, 'https://api.' + alvo.host + caminho);
   const r = await executarAssincrono(curl, args, { env: process.env, encoding: 'utf8', timeout: TEMPO_GITHUB_MS, killSignal: 'SIGKILL',
     maxBuffer: 16 * 1024 * 1024, input: corpo === undefined ? '' : JSON.stringify(corpo) });
   if (r.error || r.status !== 0) return { status: 0, erro: semSegredo(((r.stderr || '') + (r.error ? ' ' + r.error.message : '')).trim()).slice(0, 300) || 'curl saiu com ' + r.status };
   const i = r.stdout.lastIndexOf('\n');
   let json = null; try { json = JSON.parse(r.stdout.slice(0, i)); } catch (e) { /* corpo ilegível */ }
   return { status: Number(r.stdout.slice(i + 1)), json };
+}
+// --globoff: sem ele o curl expande {a,b} e [a-z] da URL e a escrita iria a caminhos que a conferência não viu.
+function argsCurlGitHub(metodo, saida, corpo, url) {
+  const args = ['-sS', '--globoff', '--proto', '=https', '--max-time', '30', '-X', metodo, '-H', 'Accept: application/vnd.github+json',
+    '-H', 'X-GitHub-Api-Version: 2022-11-28', '-H', 'User-Agent: balcao', '-w', '\n%{http_code}'];
+  if (saida) args.push('--proxy', saida);
+  if (corpo !== undefined) args.push('-H', 'Content-Type: application/json', '--data-binary', '@-');
+  args.push(url);
+  return args;
 }
 // Toda chamada ao GitHub passa aqui. Trava da menção: só o pedido de revisão (pedidoRevisao) leva a menção, e com o
 // corpo exato; qualquer outro texto com ela não sai.
@@ -2126,7 +2258,10 @@ async function vereditoCodex(gh, n, cabeca) {
     const s = shaRevisado(c.body);
     if (!s) continue;
     if (!cabeca.startsWith(s)) { if (RE_SEM_ACHADOS.test(c.body)) velhos.push(s); continue; }
-    if (RE_SEM_ACHADOS.test(c.body)) semAchados.push(c.created_at);
+    // 2ª revisão do uso-normal (crítico): quem tem escrita no repo edita o comentário do bot e o autor não muda.
+    // "Sem achados" de comentário editado (updated_at ≠ created_at) não conta — fica PENDENTE (falha fechada).
+    const editado = c.updated_at !== undefined && c.updated_at !== c.created_at;
+    if (RE_SEM_ACHADOS.test(c.body)) { if (!editado) semAchados.push(c.created_at); }
     else if (/!\[P\d Badge\]/.test(c.body)) achados.push('comentário: ' + resumoAchado(c.body));
   }
   if (achados.length) return { tipo: 'ACHADOS', achados };
@@ -2169,6 +2304,68 @@ function motivoSemAprovacao(texto, numero, pergunta, desdeMs) {
   const consente = CONSENTE_AUTORIZACAO.some(tem), citaJuntar = JUNTAR_AUTORIZACAO.some(tem), citaPr = refs.includes(numero);
   if (!(IMPERATIVO_AUTORIZACAO.some(tem) || consente && (citaJuntar || citaPr))) return motivoRespostaCurta(bruto, numero, pergunta, desdeMs);
   return null;
+}
+// AUTORIZAÇÃO PRÉVIA (desenho 2026-12-20-publicar): a mensagem do Ewerton autoriza a ação DE ANTEMÃO, sem depender
+// de pergunta do agente. Revisão 1 (20/12, coordenação): no lugar do saco de palavras, FORMA FECHADA — o texto inteiro
+// (normalizado) tem de ser "[sim,] pode|autorizo|autorizado [a] <ação> [o PR #N][,] <condição conhecida>[.!]", ou
+// "<substantivo> autorizado [o PR #N] <condição>" ("merge autorizado depois que o Codex aprovar"). Nada antes nem depois.
+// verbos = palavras que citam a ação (só diagnóstico: "não cita a ação"; e revogação); forma = o começo aceito.
+const ACOES_AUTORIZACAO = {
+  juntar: { verbos: [...JUNTAR_AUTORIZACAO, ...IMPERATIVO_AUTORIZACAO, 'mergear'], forma: '(?:(?:pode|autorizo|autorizado)(?: a)? (?:juntar|fazer o merge|mergear)|merge autorizado)' },
+  publicar: { verbos: ['publicar', 'publique', 'publica', 'publicacao', 'publicado', 'deploy', 'deployar', 'deploye'], forma: '(?:(?:pode|autorizo|autorizado)(?: a)? (?:publicar|fazer o deploy|deployar)|deploy autorizado)' },
+};
+// Condições conhecidas (a única coisa que a forma aceita depois da ação). Quem chama confere se estão cumpridas.
+const CONDICOES_PREVIA = {
+  codex: '(?:(?:so )?(?:quando|assim que|depois que|apos|se) o codex (?:passar|aprovar|liberar|der sem achados|ficar sem achados)|com o codex sem achados|depois do codex)',
+  merge: '(?:(?:so )?(?:(?:depois|apos) (?:do|o) (?:merge|juntar)|(?:depois|assim) que juntar|depois de juntar))',
+};
+// Negações e retratações (revisão 1, C1): palavra inteira em QUALQUER parte do texto recusa a prévia (e, numa mensagem
+// humana posterior, a revoga). Os prefixos pegam as flexões (proibido/proibida, cancela/cancelar, adia/adiar...).
+const NEGACAO_PREVIA = /(^|[^a-z0-9])(?:n|num|nao|nunca|not|no|don['’]?t|errei|brincadeira|falso|(?:proibid|vetad|bloque|cancel|esquec|impedi|revert|adi|segur)[a-z]*)(?=$|[^a-z0-9])/;
+const normalizarAutorizacao = texto => String(texto).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const palavraEm = (t, w) => new RegExp('(^|[^a-z0-9])' + w + '($|[^a-z0-9])').test(t);
+const formaPrevia = A => new RegExp('^(?:sim,? )?' + A.forma + '(?: (?:o )?pr #?\\d+)?,? (?:(' + CONDICOES_PREVIA.codex + ')|(' + CONDICOES_PREVIA.merge + '))[ .!]*$');
+// PUBLICAR na hora (Task 4): a mesma forma fechada SEM condição — "[sim,] pode publicar [o|no principal|main] [agora][.!]",
+// "deploy autorizado" —, para a resposta do Ewerton à pergunta do agente. Com condição, é a prévia (forma de cima).
+const formaSemCondicao = A => new RegExp('^(?:sim,? )?' + A.forma + '(?: (?:o |no )?(?:principal|main))?(?: agora)?[ .!]*$');
+// lerAutorizacaoPrevia(texto, acao) → { motivo: string|null, condicoes: Set<'codex'|'merge'>, codigo, prs }.
+// motivo null = o texto autoriza a ação; condicoes = a condição conhecida que ele impôs (quem chama confere se está
+// cumprida; na recusa, as condições citadas em qualquer lugar). codigo: null | 'acao_desconhecida' | 'longo' |
+// 'pergunta' | 'negacao' | 'sem_acao' | 'forma'. prs = números de PR citados (quem chama recusa PR de outro número).
+// Só lê o TEXTO: a origem humana (humanasComHorario) é conferida por quem chama.
+// op.semCondicao (PUBLICAR na hora): só a forma SEM condição vale (formaSemCondicao); condicoes volta vazio.
+function lerAutorizacaoPrevia(texto, acao, op) {
+  const condicoes = new Set();
+  const nega = (codigo, motivo, prs) => ({ motivo, condicoes, codigo, prs: prs || [] });
+  const A = Object.prototype.hasOwnProperty.call(ACOES_AUTORIZACAO, acao) ? ACOES_AUTORIZACAO[acao] : null;
+  if (!A) return nega('acao_desconhecida', 'ação desconhecida para autorização prévia: ' + String(acao) + '.');
+  const bruto = normalizarAutorizacao(texto);
+  if (bruto.length > 300) return nega('longo', 'texto longo demais para uma autorização (até 300 caracteres).');
+  // A ressalva "mas sem deploy/publicar" só sai se não excluir a PRÓPRIA ação (no publicar ela exclui: fica, e a forma recusa).
+  const resto = bruto.replace(RESSALVA_AUTORIZACAO, (m, antes, _mas, _art, objeto) => A.verbos.includes(objeto) ? m : antes).replace(/[\s,;]+$/, '').trim();
+  for (const nome of Object.keys(CONDICOES_PREVIA)) if (new RegExp('(^|[^a-z0-9])' + CONDICOES_PREVIA[nome] + '(?=$|[^a-z0-9])').test(resto)) condicoes.add(nome);
+  const prs = [...resto.matchAll(/(?:#|(?:^|[^a-z0-9])pr #?) ?(\d+)/g)].map(m => Number(m[1]));
+  if (resto.includes('?')) return nega('pergunta', 'é uma pergunta, não uma autorização.', prs);
+  const neg = NEGACAO_PREVIA.exec(resto);
+  if (neg) return nega('negacao', 'tem "' + neg[0].trim() + '" (negação ou retratação).', prs);
+  if (!A.verbos.some(w => palavraEm(resto, w))) return nega('sem_acao', 'não cita ' + (acao === 'juntar' ? 'juntar/merge' : 'publicar/deploy') + '.', prs);
+  if (op && op.semCondicao) return formaSemCondicao(A).test(resto) ? { motivo: null, condicoes: new Set(), codigo: null, prs } :
+    nega('forma', 'fora da forma fechada da autorização na hora (ex.: "pode ' + (acao === 'juntar' ? 'juntar' : 'publicar') + '", sem condição nem mais nada).', prs);
+  const m = formaPrevia(A).exec(resto);
+  if (!m) return nega('forma', 'fora da forma fechada da autorização prévia (ex.: "pode ' + (acao === 'juntar' ? 'juntar' : 'publicar') + ' o PR #N quando o Codex passar": nada além da ação, do PR e da condição conhecida).', prs);
+  return { motivo: null, condicoes: new Set([m[1] !== undefined ? 'codex' : 'merge']), codigo: null, prs };
+}
+// Revogação (revisão 1, I3): mensagem humana POSTERIOR à prévia que tenha negação/retratação, palavra da
+// BARRA_AUTORIZACAO (espera, ainda, mas...) ou cite juntar/merge/PR invalida a prévia (quem chama exclui o texto idêntico).
+const CITA_JUNTAR_PREVIA = [...ACOES_AUTORIZACAO.juntar.verbos, 'pr'];
+function revogaPrevia(texto) {
+  const t = normalizarAutorizacao(texto);
+  return NEGACAO_PREVIA.test(t) || BARRA_AUTORIZACAO.some(w => palavraEm(t, w)) || CITA_JUNTAR_PREVIA.some(w => palavraEm(t, w));
+}
+// PUBLICAR: a mesma revogação, com publicar/deploy no lugar de juntar/merge/PR.
+function revogaPreviaPublicar(texto) {
+  const t = normalizarAutorizacao(texto);
+  return NEGACAO_PREVIA.test(t) || BARRA_AUTORIZACAO.some(w => palavraEm(t, w)) || ACOES_AUTORIZACAO.publicar.verbos.some(w => palavraEm(t, w));
 }
 // Regra (b), 18/12 (coordenadora): consentimento CURTO (sim/pode/ok/manda...; até 40 caracteres; sem negação, "mas",
 // pergunta nem condição — aqui o "mas sem deploy" não é ressalva aceita) vale quando responde DIRETAMENTE à pergunta
@@ -2293,20 +2490,588 @@ async function juntarPrincipal(args, ctx) {
   const iguais = humanas.filter(h => h.texto === aut);
   if (!iguais.length) return recusaS('autorizacao_nao_encontrada — o texto não é idêntico a nenhuma mensagem que o Ewerton digitou nesta conversa (notificação, outra sessão, ajudante e resultado de ferramenta não valem). Nada juntado. Próximo passo: peça a autorização ao Ewerton e copie o texto dele, igual.');
   const depois = iguais.filter(h => Number.isFinite(h.ms) && h.ms > v.ms);
-  if (!depois.length) return recusaS('autorizacao_anterior — a mensagem do Ewerton não é posterior ao "sem achados" do Codex no ' + H + ' (' + new Date(v.ms).toISOString() + '). Nada juntado. Próximo passo: mostre o estado_pr ao Ewerton e peça a autorização de novo.');
-  // Vale a 1ª mensagem humana (igual e posterior) que autoriza; a pergunta é a DESTA mensagem, não do texto igual.
+  // NA HORA: vale a 1ª mensagem humana (igual e posterior) que autoriza; a pergunta é a DESTA mensagem, não do texto igual.
   const motivos = depois.map(h => motivoSemAprovacao(aut, pr.number, h.pergunta, v.ms));
-  const semAprov = motivos.includes(null) ? null : motivos[motivos.length - 1];
+  const naHora = motivos.includes(null);
+  // PRÉVIA (desenho 2026-12-20-publicar): se nenhuma humana igual passa na hora, a mensagem (de qualquer horário; as
+  // iguais têm o mesmo texto) vale se autoriza o juntar condicionando ao Codex. A condição "Codex" já está cumprida
+  // (só se chega aqui com SEM ACHADOS no SHA atual); "depois do merge" não pode estar (o merge é o que se pede).
+  // Sem condição, mensagem anterior ao "sem achados" continua recusada (autorizacao_anterior): ela não viu o Codex.
+  // Revisão 1: só mensagem com horário (M3); vale UMA vez (I2); sem número de PR, só depois da última juntada da
+  // sessão (I2); mensagem humana posterior que negue, peça espera ou cite juntar/merge/PR a revoga (I3).
+  let previa = null, porquePrevia = '';
+  if (!naHora) {
+    const p = lerAutorizacaoPrevia(aut, 'juntar');
+    const outroPr = p.prs.find(x => x !== pr.number);
+    porquePrevia = p.motivo || (outroPr !== undefined ? 'cita o PR #' + outroPr + ', não o #' + pr.number + '.' : '');
+    if (!porquePrevia && p.condicoes.has('merge')) return recusaS('condicao_nao_cumprida — a autorização "' + aut + '" é para DEPOIS do merge, e o merge é o que o juntar_principal faria. Nada juntado. Próximo passo: peça ao Ewerton a autorização para juntar o PR #' + pr.number + '; a resposta dele vale como vier.');
+    const comHora = iguais.filter(h => Number.isFinite(h.ms));
+    if (!porquePrevia && !comHora.length) porquePrevia = 'a mensagem não tem horário na conversa (sem horário não dá para saber se veio antes ou depois de outra juntada).';
+    if (!porquePrevia && p.condicoes.has('codex')) previa = comHora[comHora.length - 1];
+    else if (!porquePrevia) porquePrevia = 'não condiciona ao Codex (ex.: "pode juntar quando o Codex passar").';
+    if (!previa && p.codigo === 'sem_acao' && p.condicoes.size) return recusaS('autorizacao_previa_sem_acao — a autorização prévia "' + aut + '" não cita juntar/merge (publicar/deploy não autoriza juntar). Nada juntado. Próximo passo: pergunte ao Ewerton se pode juntar o PR #' + pr.number + ' no principal; a resposta dele vale como vier.');
+    if (previa) {
+      const em = Number.isFinite(previa.ms) ? new Date(previa.ms).toISOString() : null;
+      const log = lerPareceres('juntar_principal.jsonl');
+      const usada = log.find(x => x.jeito === 'previa' && x.autorizacao === aut && x.autorizacao_em === em);
+      if (usada) return recusaS('autorizacao_previa_ja_usada — a autorização prévia "' + aut + '" (' + em + ') já juntou o PR #' + usada.pr + ' em ' + usada.data + '; a prévia vale uma vez. Nada juntado. Próximo passo: pergunte ao Ewerton se pode juntar o PR #' + pr.number + ' no principal; a resposta dele vale como vier.');
+      const sessao = (ctx && ctx.sessao) || null;
+      const juntadas = log.filter(x => x.sessao === sessao && Number.isFinite(Date.parse(x.data))).sort((a, b) => Date.parse(a.data) - Date.parse(b.data));
+      const ultima = juntadas[juntadas.length - 1];
+      const vencida = !p.prs.length && ultima && !(previa.ms > Date.parse(ultima.data));
+      if (vencida) return recusaS('autorizacao_previa_vencida — a autorização prévia "' + aut + '" não cita o número do PR e é anterior à última juntada desta sessão (PR #' + ultima.pr + ' em ' + ultima.data + '): pode ter sido para aquele PR. Nada juntado. Próximo passo: pergunte ao Ewerton se pode juntar o PR #' + pr.number + ' no principal; a resposta dele vale como vier.');
+      const revoga = humanas.slice(humanas.indexOf(previa) + 1).find(h => h.texto !== aut && revogaPrevia(h.texto));
+      if (revoga) return recusaS('autorizacao_previa_revogada — depois da autorização prévia "' + aut + '" o Ewerton escreveu "' + String(revoga.texto).slice(0, 120) + '" (negação, espera ou menção a juntar/merge/PR), e isso a invalida. Nada juntado. Próximo passo: pergunte ao Ewerton se pode juntar o PR #' + pr.number + ' no principal; a resposta dele vale como vier.');
+    }
+  }
+  if (!naHora && !previa && !depois.length) return recusaS('autorizacao_anterior — a mensagem do Ewerton não é posterior ao "sem achados" do Codex no ' + H + ' (' + new Date(v.ms).toISOString() + '), e como autorização prévia não vale: ' + porquePrevia + ' Nada juntado. Próximo passo: mostre o estado_pr ao Ewerton e peça a autorização de novo.');
+  const semAprov = naHora || previa ? null : motivos[motivos.length - 1];
   if (semAprov) return recusaS('autorizacao_sem_aprovacao — ' + semAprov + ' Nada juntado. Próximo passo: na conversa, pergunte ao Ewerton se pode juntar o PR #' + pr.number + ' no principal; a resposta dele vale como vier (sem ditar frase). Chame de novo com o texto dele, igual.');
   // Merge comum do PR, com o sha conferido: se a cabeça andou, o GitHub recusa. Sem force; o ramo não é apagado.
   const r = await chamarGitHub(gh, 'PUT', caminhoRepo(gh) + '/pulls/' + pr.number + '/merge',
     { sha: H, merge_method: 'merge', commit_title: semMencao('JUNTAR PRINCIPAL: PR #' + pr.number + ' (' + ramo + ')') });
   if (r.status !== 200 || !r.json || r.json.merged !== true) return recusaS('merge_falhou — o GitHub não juntou o PR #' + pr.number + ' no ' + H + ': ' + motivoGitHub(r) + '. Nada registrado. Próximo passo: mcp__balcao__estado_pr; se a cabeça mudou, enviar + abrir_pr e nova autorização.');
   const reg = { data: new Date().toISOString(), pr: pr.number, sha: H, merge: r.json.sha || null, base: cfgAlvo(), ramo, autorizacao: aut,
-    autorizacao_em: new Date(depois[depois.length - 1].ms).toISOString(), codex_em: new Date(v.ms).toISOString(), sessao: (ctx && ctx.sessao) || null };
+    jeito: previa ? 'previa' : 'na_hora',
+    autorizacao_em: previa ? (Number.isFinite(previa.ms) ? new Date(previa.ms).toISOString() : null) : new Date(depois[depois.length - 1].ms).toISOString(), codex_em: new Date(v.ms).toISOString(), sessao: (ctx && ctx.sessao) || null };
   let aviso = '';
   try { anotarPareceres('juntar_principal.jsonl', reg); } catch (e) { aviso = '\nAVISO: o registro em <PARECERES>/juntar_principal.jsonl falhou (' + String(e && e.message).slice(0, 200) + ').'; }
-  return okS('JUNTADO: PR #' + pr.number + ' (' + ramo + ' → ' + cfgAlvo() + ') no ' + H + '; merge ' + (r.json.sha || '?') + '. Autorização: "' + aut + '". Deploy continua fora deste caminho: não faça.' + aviso);
+  return okS('JUNTADO: PR #' + pr.number + ' (' + ramo + ' → ' + cfgAlvo() + ') no ' + H + '; merge ' + (r.json.sha || '?') + '. Autorização' + (previa ? ' prévia' : '') + ': "' + aut + '".' + aviso);
+}
+
+// ---------- PUBLICAR (desenho 2026-12-20-publicar, pedido do Ewerton) ----------
+// Só o principal. Roda o `deploy` da config (argv, sem shell) na raiz, como o usuário sem privilégio (nunca código do
+// projeto como root), SÓ: no ramo alvo, sem mudança pendente e com o HEAD igual ao origin/<alvo> recém-buscado — e com
+// a autorização do Ewerton: NA HORA (mensagem humana, depois do merge/commit do HEAD, respondendo à pergunta do agente
+// sobre publicar) ou PRÉVIA (forma fechada de lerAutorizacaoPrevia(…, 'publicar'); a condição "Codex"/"merge" só se
+// cumpre com uma linha do juntar_principal.jsonl com merge === HEAD). Cada autorização publica uma vez (deploy com
+// código 0). Não faz push, merge nem commit. Registra cada execução em <PARECERES>/publicar.jsonl.
+const SEGREDOS = (modoTeste() && process.env.BALCAO_SEGREDOS) || '/etc/balcao/segredos';
+const TEMPO_DEPLOY_MS = (modoTeste() && Number(process.env.BALCAO_TEMPO_DEPLOY_MS)) || 15 * 60 * 1000;
+// Rede e certificados do deploy: só estas variáveis do processo do balcão passam ao deploy (se existirem).
+const REDE_DEPLOY = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE'];
+// Segredos do deploy: <SEGREDOS>/<config>.env. Sem arquivo, roda sem. Se existe: arquivo comum (link não), do root,
+// sem acesso de grupo nem de outros — senão segredo_inseguro. Linhas CHAVE=valor (# e vazias ignoradas; aspas
+// externas retiradas); linha fora disso → segredo_invalido, citando só o número da linha (nunca o valor).
+function lerSegredos() {
+  const arq = path.join(SEGREDOS, NOME_CONFIG + '.env');
+  let fd;
+  try { fd = fs.openSync(arq, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); }
+  catch (e) {
+    if (e.code === 'ENOENT') return { vars: {} };
+    return { erro: 'segredo_inseguro — ' + arq + ' não abre como arquivo comum (' + e.code + '). Nada rodou.' };
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.uid !== 0 || (st.mode & 0o077) !== 0) return { erro: 'segredo_inseguro — ' + arq + ' tem de ser arquivo comum do root, sem acesso de grupo nem de outros (0600). Nada rodou.' };
+    const vars = {};
+    const linhas = fs.readFileSync(fd, 'utf8').split('\n');
+    for (let i = 0; i < linhas.length; i++) {
+      const l = linhas[i].replace(/\r$/, '').trim();
+      if (!l || l.startsWith('#')) continue;
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(l);
+      if (!m) return { erro: 'segredo_invalido — ' + arq + ', linha ' + (i + 1) + ': fora do formato CHAVE=valor. Nada rodou.' };
+      let v = m[2];
+      if (v.length >= 2 && (v[0] === '"' || v[0] === "'") && v[v.length - 1] === v[0]) v = v.slice(1, -1);
+      vars[m[1]] = v;
+    }
+    return { vars };
+  } finally { fs.closeSync(fd); }
+}
+// Saída do deploy: cada valor de segredo com 6+ caracteres vira [segredo] (os mais longos antes: um valor contido em
+// outro não deixa pedaço à mostra; valor curto, como "1", não apaga a saída), depois semSegredo. Quem chama corta.
+const mascararSegredos = (texto, vars) => semSegredo(Object.values(vars).filter(v => v.length >= 6).sort((a, b) => b.length - a.length)
+  .reduce((t, v) => t.split(v).join('[segredo]'), String(texto)));
+// Revisão (C1): HOME novo por deploy, do balcao-deploy e 0700 (nem o balcao nem outro deploy o leem); apagado no fim.
+const BASE_DEPLOY = (modoTeste() && process.env.BALCAO_DEPLOY_BASE) || '/var/lib/balcao-deploy';
+// EXDEV 2: tira o .npmrc da cópia SEM rename (o rename entre pastas falha com EXDEV quando elas estão em sistemas de arquivos
+// diferentes, e isso depende de como cada máquina monta /tmp e /var/lib). Link: guarda o próprio link (o cp -P da devolução
+// o recria como link). Arquivo comum: lê pelo fd aberto com O_NOFOLLOW, confere que é o mesmo inode do lstat, grava na guarda
+// do root com 'wx' (nunca sobrescreve nem segue link). Outra coisa (pasta, fifo...): erro, nada roda. Só depois apaga da cópia.
+function guardarNpmrc(origem, destino) {
+  const st = fs.lstatSync(origem);
+  if (st.isSymbolicLink()) {
+    fs.symlinkSync(fs.readlinkSync(origem), destino);
+  } else if (st.isFile()) {
+    const fd = fs.openSync(origem, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    let dados;
+    try {
+      const f = fs.fstatSync(fd);
+      if (!f.isFile() || f.ino !== st.ino || f.dev !== st.dev) throw new Error('.npmrc trocado durante a cópia');
+      dados = fs.readFileSync(fd);
+    } finally { fs.closeSync(fd); }
+    fs.writeFileSync(destino, dados, { flag: 'wx', mode: (st.mode & 0o755) | 0o444 });
+    fs.chmodSync(destino, (st.mode & 0o755) | 0o444);
+  } else {
+    throw new Error('.npmrc não é arquivo nem link');
+  }
+  fs.unlinkSync(origem);
+}
+function homePrivadoDeploy() {
+  const uid = Number(execFileSync(BIN.id, ['-u', USUARIO_DEPLOY], { encoding: 'utf8' }).trim());
+  const gid = Number(execFileSync(BIN.id, ['-g', USUARIO_DEPLOY], { encoding: 'utf8' }).trim());
+  if (!Number.isInteger(uid) || uid <= 0 || !Number.isInteger(gid)) throw new Error('uid de ' + USUARIO_DEPLOY + ' inválido');
+  // Re-revisão 5: fora de /tmp. npm (workspaces, node_modules/.bin no PATH), require do node e wrangler sobem pelas pastas acima
+  // da cópia; nenhuma delas pode ser gravável por quem não é root (o agente plantaria package.json, node_modules, wrangler.toml).
+  const base = BASE_DEPLOY;
+  fs.mkdirSync(base, { recursive: true, mode: 0o755 });
+  for (let d = base; ; d = path.dirname(d)) {
+    const st = fs.lstatSync(d);
+    if (!st.isDirectory() || st.uid !== 0 || (st.mode & 0o022)) throw new Error('pasta acima da cópia gravável por outros ou não é do root: ' + d);
+    if (d === path.dirname(d)) break;
+  }
+  const h = fs.mkdtempSync(path.join(base, 'home-'));
+  fs.chmodSync(h, 0o700); fs.chownSync(h, uid, gid);
+  return h;
+}
+// Revisões N1/N2: o deploy roda numa cópia limpa do HEAD dentro do HOME privado (0700 do balcao-deploy), fora da raiz.
+// Nem arquivos ignorados da raiz (.env, node_modules), nem o código do agente mexendo na raiz depois da conferência chegam a ele.
+// Revisões C1/C2 (re-revisão N): o agente controla o .git da raiz, então a cópia não faz checkout nele (filtros smudge, eol,
+// refs/replace, promisor). Um repositório vazio do balcão lê só os objetos da raiz (GIT_OBJECT_DIRECTORY) com cat-file --batch,
+// sem filtros nem replace, e cada objeto, de H até os blobs, tem o hash recalculado; o balcão escreve a árvore ele mesmo.
+// Re-revisão N1: o root não interpreta o .git do agente. rev-parse e cat-file rodam como balcao (o mesmo usuário do agente,
+// então não ganham nada que ele não tenha; alternates para pastas do root não abrem). Só os bytes que eles devolvem chegam ao
+// root, e cada objeto tem o sha1 recalculado aqui. Re-revisão N3: tetos de entradas, bytes e tamanho por blob, contados antes de
+// escrever (git bomb: árvores repetidas contam com a multiplicidade), e um prazo para a cópia toda.
+const MODOS_COPIA = { '100644': 0o644, '100664': 0o644, '100755': 0o755, '120000': 'link', '40000': 'pasta', '160000': 'sub' };
+const LIMITE_COPIA = {
+  entradas: (modoTeste() && Number(process.env.BALCAO_COPIA_MAX_ENTRADAS)) || 200000,
+  bytes: (modoTeste() && Number(process.env.BALCAO_COPIA_MAX_BYTES)) || 1024 * 1024 * 1024,
+  blob: 128 * 1024 * 1024, lote: 64 * 1024 * 1024, prazoMs: 10 * 60 * 1000, profundidade: 256,
+};
+function gitComoBalcao(args, ambiente, entrada, prazo, maxBuffer) {
+  const resta = prazo - Date.now();
+  if (resta <= 0) throw new Error('prazo da cópia esgotado');
+  const r = spawnSync(BIN.runuser, ['-m', '-u', USUARIO, '--', BIN.git, ...args],
+    { input: entrada, env: ambiente, cwd: '/', timeout: Math.min(resta, 120000), killSignal: 'SIGKILL', maxBuffer: maxBuffer || 16 * 1024 * 1024 });
+  if (r.error || r.status !== 0) throw new Error('git ' + args[0] + ' (como ' + USUARIO + ') falhou: ' + (r.error ? r.error.message : 'código ' + r.status + ' ' + String(r.stderr || '').slice(0, 200)));
+  return r.stdout;
+}
+function lerObjetosVerificados(ambiente, shas, prazo, maxBuffer) {
+  const buf = gitComoBalcao(['cat-file', '--batch'], ambiente, shas.join('\n') + '\n', prazo, maxBuffer), mapa = new Map();
+  let pos = 0;
+  for (const sha of shas) {
+    const fim = buf.indexOf(0x0a, pos);
+    if (fim < 0) throw new Error('saída do cat-file cortada no objeto ' + sha);
+    const cab = buf.slice(pos, fim).toString('latin1').split(' ');
+    if (cab[0] !== sha || cab.length !== 3 || !/^\d+$/.test(cab[2])) throw new Error('objeto ausente ou ilegível: ' + sha);
+    const tam = Number(cab[2]), dados = buf.slice(fim + 1, fim + 1 + tam);
+    if (dados.length !== tam) throw new Error('saída do cat-file cortada no objeto ' + sha);
+    const h = crypto.createHash('sha1').update(cab[1] + ' ' + tam + '\0').update(dados).digest('hex');
+    if (h !== sha) throw new Error('hash não confere no objeto ' + sha + ' (o .git da raiz tem objeto adulterado)');
+    mapa.set(sha, { tipo: cab[1], dados });
+    pos = fim + 1 + tam + 1;
+  }
+  return mapa;
+}
+function entradasDaArvore(dados, sha) {
+  const out = [], nomes = new Set();
+  let pos = 0;
+  while (pos < dados.length) {
+    const esp = dados.indexOf(0x20, pos), nul = dados.indexOf(0, esp + 1);
+    if (esp < 0 || nul < 0 || nul + 21 > dados.length) throw new Error('árvore ' + sha + ' malformada');
+    const modo = dados.slice(pos, esp).toString('latin1'), cru = dados.slice(esp + 1, nul), nome = cru.toString('utf8');
+    const filho = dados.slice(nul + 1, nul + 21).toString('hex');
+    pos = nul + 21;
+    if (!(modo in MODOS_COPIA)) throw new Error('modo ' + modo + ' não suportado na árvore ' + sha);
+    if (!Buffer.from(nome, 'utf8').equals(cru)) throw new Error('nome que não é UTF-8 válido na árvore ' + sha);
+    if (!nome || nome === '.' || nome === '..' || nome.includes('/') || nome.toLowerCase() === '.git' || nomes.has(nome))
+      throw new Error('nome inválido na árvore ' + sha + ': ' + JSON.stringify(nome));
+    nomes.add(nome); out.push({ modo, nome, sha: filho });
+  }
+  return out;
+}
+function copiaLimpaDeploy(h, sha) {
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('formato de objeto não suportado (só sha1): ' + sha);
+  const prazo = Date.now() + LIMITE_COPIA.prazoMs;
+  const { uid, gid } = fs.statSync(h);
+  const obra = path.join(h, 'obra'), tmp = path.join(h, 'tmp');
+  fs.mkdirSync(obra, { mode: 0o700 }); fs.mkdirSync(tmp, { mode: 0o700 });
+  // Repositório vazio do root (0755: o balcao lê, não escreve); a config do agente nunca entra.
+  const vazio = fs.mkdtempSync('/tmp/balcao-objetos-');
+  try {
+    const base = { PATH: PATH_LIMPO, HOME: vazio, LANG: 'C.UTF-8', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
+      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '*' };
+    execFileSync(BIN.git, ['init', '-q', '--bare', vazio], { env: base, timeout: 30000, killSignal: 'SIGKILL', stdio: 'ignore' });
+    fs.chmodSync(vazio, 0o755);
+    const comum = gitComoBalcao(['-C', raiz(), ...GIT_SEGURO, 'rev-parse', '--path-format=absolute', '--git-common-dir'], base, '', prazo).toString('utf8').trim();
+    if (!path.isAbsolute(comum) || comum.includes('\n')) throw new Error('git-common-dir inesperado');
+    const ambiente = { ...base, GIT_DIR: vazio, GIT_OBJECT_DIRECTORY: path.join(comum, 'objects'), GIT_NO_REPLACE_OBJECTS: '1' };
+    const commit = lerObjetosVerificados(ambiente, [sha], prazo).get(sha);
+    const m = commit.tipo === 'commit' && /^tree ([0-9a-f]{40})\n/.exec(commit.dados.toString('latin1'));
+    if (!m) throw new Error(sha + ' não é um commit');
+    // 1) Lê todas as árvores (cada uma uma vez) e conta as entradas com multiplicidade, antes de escrever qualquer coisa.
+    const arvores = new Map();
+    let nivel = new Map([[m[1], 1]]), entradas = 0, prof = 0;
+    while (nivel.size) {
+      if (++prof > LIMITE_COPIA.profundidade) throw new Error('árvore com mais de ' + LIMITE_COPIA.profundidade + ' níveis');
+      const faltam = [...nivel.keys()].filter(t => !arvores.has(t));
+      if (faltam.length) for (const [t, o] of lerObjetosVerificados(ambiente, faltam, prazo, LIMITE_COPIA.lote)) {
+        if (o.tipo !== 'tree') throw new Error(t + ' não é uma árvore');
+        arvores.set(t, entradasDaArvore(o.dados, t));
+      }
+      const prox = new Map();
+      for (const [t, mult] of nivel) {
+        const es = arvores.get(t);
+        entradas += es.length * mult;
+        if (entradas > LIMITE_COPIA.entradas) throw new Error('árvore com mais de ' + LIMITE_COPIA.entradas + ' entradas');
+        for (const e of es) if (MODOS_COPIA[e.modo] === 'pasta') prox.set(e.sha, (prox.get(e.sha) || 0) + mult);
+      }
+      nivel = prox;
+    }
+    // 2) Pastas e lista de arquivos (já limitada pela contagem).
+    const arquivos = [];
+    const montar = (t, dir) => {
+      for (const e of arvores.get(t)) {
+        const alvoArq = path.join(dir, e.nome), tipo = MODOS_COPIA[e.modo];
+        if (tipo === 'pasta') { fs.mkdirSync(alvoArq, { mode: 0o755 }); montar(e.sha, alvoArq); }
+        else if (tipo === 'sub') fs.mkdirSync(alvoArq, { mode: 0o755 });
+        else arquivos.push({ sha: e.sha, alvo: alvoArq, tipo });
+      }
+    };
+    montar(m[1], obra);
+    // 3) Tamanhos (declarados pelo leitor; o conteúdo é conferido depois), tetos de bytes, e escrita em lotes de até 64 MiB.
+    const unicos = [...new Set(arquivos.map(a => a.sha))];
+    const tam = new Map();
+    const chk = gitComoBalcao(['cat-file', '--batch-check'], ambiente, unicos.join('\n') + '\n', prazo).toString('latin1').split('\n');
+    unicos.forEach((u, k) => {
+      const c = (chk[k] || '').split(' ');
+      if (c[0] !== u || c[1] !== 'blob' || !/^\d+$/.test(c[2] || '')) throw new Error('objeto ausente ou que não é blob: ' + u);
+      if (Number(c[2]) > LIMITE_COPIA.blob) throw new Error('blob ' + u + ' com mais de ' + LIMITE_COPIA.blob + ' bytes');
+      tam.set(u, Number(c[2]));
+    });
+    const total = arquivos.reduce((s, a) => s + tam.get(a.sha), 0);
+    if (total > LIMITE_COPIA.bytes) throw new Error('cópia com mais de ' + LIMITE_COPIA.bytes + ' bytes (' + total + ')');
+    let lote = [], soma = 0;
+    const escrever = () => {
+      if (!lote.length) return;
+      const shas = [...new Set(lote.map(a => a.sha))];
+      const objs = lerObjetosVerificados(ambiente, shas, prazo, shas.reduce((s, x) => s + tam.get(x) + 128, 1024));
+      for (const a of lote) {
+        const o = objs.get(a.sha);
+        if (o.tipo !== 'blob') throw new Error(a.sha + ' não é um blob');
+        if (a.tipo === 'link') fs.symlinkSync(o.dados.toString('utf8'), a.alvo);
+        else fs.writeFileSync(a.alvo, o.dados, { flag: 'wx', mode: a.tipo });
+      }
+      lote = []; soma = 0;
+    };
+    for (const a of arquivos) {
+      if (lote.length && (soma + tam.get(a.sha) > LIMITE_COPIA.lote || lote.length >= 2000)) escrever();
+      lote.push(a); soma += tam.get(a.sha);
+    }
+    escrever();
+  } finally { try { fs.rmSync(vazio, { recursive: true, force: true }); } catch (e) { /* sobra 0755 do root, vazia */ } }
+  const dono = (d) => { fs.lchownSync(d, uid, gid); for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) dono(f); else fs.lchownSync(f, uid, gid); } };
+  fs.chmodSync(obra, 0o755); dono(obra); fs.lchownSync(tmp, uid, gid);
+  return { obra, tmp };
+}
+// Re-revisão N2: o que o npm ci pode instalar. Só fontes conferidas pelo lockfile: registry https com integrity, ou link
+// relativo dentro do projeto (file: de pasta, sem scripts). git:, http, tarball sem integrity e caminhos para fora são recusados
+// (dependência git roda o prepare mesmo com --ignore-scripts). Com npx, o pacote do deploy tem de estar travado no lockfile.
+// Devolve null (aceito) ou o motivo.
+function motivoLockfileDeploy(texto, deploy, opcoes) {
+  // Re-revisão 3 B: o npm ci usa o npm-shrinkwrap.json no lugar do package-lock.json; ele não é conferido, então é recusado.
+  // Re-revisão 4: sem package.json (arquivo comum) na cópia, o npm sobe pelas pastas até /tmp, que o agente grava, e usaria o
+  // package.json, o lockfile, o .npmrc e o node_modules de lá. Com npm/npx no deploy ou com lockfile, ele é obrigatório.
+  const usaNpm = Array.isArray(deploy) && ['npx', 'npm'].includes(path.basename(String(deploy[0])));
+  if (opcoes && opcoes.semPackageJson && (usaNpm || (texto !== null && texto !== undefined)))
+    return 'a cópia do HEAD não tem package.json (arquivo comum): o npm subiria pelas pastas e usaria outro projeto';
+  if (opcoes && opcoes.shrinkwrap) return 'o projeto tem npm-shrinkwrap.json (o npm ci usaria ele no lugar do package-lock.json conferido)';
+  const npx = Array.isArray(deploy) && path.basename(String(deploy[0])) === 'npx';
+  if (texto === null || texto === undefined) return npx ? 'o deploy usa npx e o projeto não tem package-lock.json' : null;
+  let lk; try { lk = JSON.parse(texto); } catch (e) { return 'package-lock.json ilegível'; }
+  if (!lk || typeof lk !== 'object' || !(lk.lockfileVersion >= 2) || !lk.packages || typeof lk.packages !== 'object') return 'package-lock.json sem lockfileVersion ≥ 2 e packages';
+  const relativoDentro = (c) => typeof c === 'string' && c !== '' && !path.isAbsolute(c) && !c.includes('\\') && !c.split('/').includes('..') && !/^[a-z][a-z0-9+.-]*:/i.test(c);
+  for (const [k, e] of Object.entries(lk.packages)) {
+    if (k === '') continue;
+    if (!relativoDentro(k) || !e || typeof e !== 'object') return 'entrada estranha no lockfile: ' + JSON.stringify(k);
+    if (!/(^|\/)node_modules\//.test(k)) continue; // pasta do próprio projeto (alvo de link)
+    // Re-revisão 3 A: inBundle só vem dentro do tarball de outro pacote (conferido pela integrity dele): abaixo de um pai que
+    // não é o projeto e sem resolved próprio; senão o npm instala pelo resolved (file: roda o prepare).
+    if (e.inBundle === true) {
+      if ((k.match(/(^|\/)node_modules\//g) || []).length < 2 || e.resolved !== undefined) return k + ': inBundle fora de um pacote conferido';
+      continue;
+    }
+    if (e.link === true) { if (!relativoDentro(e.resolved)) return k + ': link para fora do projeto (' + JSON.stringify(e.resolved) + ')'; continue; }
+    if (typeof e.resolved !== 'string' || !e.resolved.startsWith('https://') || typeof e.integrity !== 'string' || !e.integrity)
+      return k + ': fonte não conferida (' + JSON.stringify(e.resolved || null) + (e.integrity ? '' : ', sem integrity') + ')';
+  }
+  if (npx) {
+    const pac = deploy[1];
+    if (typeof pac !== 'string' || !/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(pac)) return 'npx sem o nome do pacote logo depois (' + JSON.stringify(pac) + ')';
+    if (!lk.packages['node_modules/' + pac]) return 'o pacote ' + pac + ' do npx não está no package-lock.json';
+  }
+  return null;
+}
+const NPM_DEPLOY = (modoTeste() && process.env.BALCAO_NPM_DEPLOY) || path.join(path.dirname(NODE), 'npm');
+// Consentimento curto do publicar na hora: as palavras de CURTO_AUTORIZACAO/PARES_CURTO_AUTORIZACAO (as do juntar), até
+// 40 caracteres, nada além delas.
+function consentimentoCurto(bruto) {
+  if (bruto.length > 40) return false;
+  const pares = PARES_CURTO_AUTORIZACAO.map(par => par.replace(' ', ''));
+  const juntos = PARES_CURTO_AUTORIZACAO.reduce((s, par) => s.replace(new RegExp('(^|[^a-z0-9])' + par + '(?=$|[^a-z0-9])', 'g'), '$1' + par.replace(' ', '')), bruto);
+  const palavras = juntos.split(/[^a-z0-9]+/).filter(Boolean);
+  return palavras.length > 0 && palavras.every(w => CURTO_AUTORIZACAO.includes(w) || pares.includes(w));
+}
+// NA HORA: a mensagem humana h (texto idêntico a aut) vale se é posterior a desdeMs (merge registrado do HEAD ou commit
+// do HEAD), responde à pergunta do agente (o último texto dele antes dela, também posterior a desdeMs) cuja última
+// frase termina em "?", cita publicar/deploy e não nega, adia, condiciona nem oferece alternativa ("ou"); e o texto é
+// consentimento curto ou "pode publicar" na forma fechada sem condição. Devolve null (vale) ou o motivo.
+function motivoNaHoraPublicar(aut, h, desdeMs) {
+  const nao = 'não responde à sua pergunta sobre publicar (a última que você fez antes dela, depois do merge do HEAD, terminando em "posso publicar o <alvo>?").';
+  if (!(Number.isFinite(h.ms) && h.ms > desdeMs)) return 'a mensagem é anterior ao merge/commit do HEAD (' + new Date(desdeMs).toISOString() + ').';
+  const bruto = normalizarAutorizacao(aut);
+  if (bruto.includes('?')) return 'é uma pergunta, não uma autorização.';
+  const pg = h.pergunta;
+  if (!pg || !(Number.isFinite(pg.ms) && pg.ms > desdeMs)) return nao;
+  const p = normalizarAutorizacao(pg.texto).replace(/[*_`>#\s]+$/, '');
+  if (!p.endsWith('?')) return nao;
+  const ultima = p.slice(0, -1).split(/[.!?]/).pop();
+  if (!ACOES_AUTORIZACAO.publicar.verbos.some(w => palavraEm(ultima, w))) return nao;
+  if (BARRA_AUTORIZACAO.some(w => palavraEm(ultima, w)) || palavraEm(ultima, 'ou')) return nao;
+  // A pergunta tem de nomear o alvo ou o projeto: um "sim" sobre outro projeto não autoriza este.
+  const nomes = [cfgAlvo(), nomeProjeto().nome].filter(x => typeof x === 'string' && x).map(x => normalizarAutorizacao(x));
+  const esc = x => x.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+  // Revisão N3: '-', '_', '.' e '/' fazem parte de nomes de ramo/projeto: "main-velho" não cita "main".
+  if (!nomes.some(n => new RegExp('(^|[^a-z0-9._/-])' + esc(n) + '($|[^a-z0-9._/-])').test(ultima))) return nao;
+  if (consentimentoCurto(bruto)) return null;
+  const l = lerAutorizacaoPrevia(aut, 'publicar', { semCondicao: true });
+  return l.motivo === null && !l.condicoes.size ? null : 'não é consentimento curto ("sim", "pode"...) nem "pode publicar" sem condição: ' + l.motivo;
+}
+async function publicar(args, ctx) {
+  const deploy = cfgDeploy();
+  if (!Array.isArray(deploy) || !deploy.length) return recusaS('sem_deploy — projeto sem deploy configurado (a config ' + NOME_CONFIG + ' não tem "deploy"). Nada rodou.' + PROX_AVISAR);
+  const alvo = cfgAlvo(), ramo = ramoAtual();
+  if (!alvo || ramo !== alvo) return recusaS('fora_do_alvo — publicar só no ramo alvo da config (' + alvo + '); ramo atual: ' + (ramo || 'HEAD destacado') + '. Nada rodou. Próximo passo: mcp__balcao__ramo com nome ' + alvo + '.');
+  // Mudança rastreada ou arquivo novo fora do HEAD: o agente acha que publica o que vê, mas o deploy roda o HEAD (cópia limpa).
+  // Ignorados (.env, node_modules) nem chegam à cópia (revisões N1/N2). Só a pasta do próprio balcão (servidor dentro da raiz, como
+  // nos testes) fica de fora.
+  const proprio = path.relative(fs.realpathSync(raiz()), fs.realpathSync(__dirname));
+  const fora = proprio && !proprio.startsWith('..') && !path.isAbsolute(proprio) ? [':(exclude)' + proprio + '/'] : [];
+  const pendente = git('status', '--porcelain', '--untracked-files=all', '--', '.', ...fora).trim();
+  if (pendente) return recusaS('mudanca_pendente — a raiz tem mudança fora do HEAD; publicar roda só o que está no git:\n' + pendente.split('\n').slice(0, 20).join('\n') + '\nNada rodou.' + PROX_AVISAR);
+  const busca = spawnSync(BIN.git, ['-C', raiz(), ...GIT_SEGURO, 'fetch', 'origin', '+refs/heads/' + alvo + ':refs/remotes/origin/' + alvo],
+    { encoding: 'utf8', timeout: TEMPO_GITHUB_MS, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 });
+  if (busca.error || busca.status !== 0) return recusaS('busca_falhou — git fetch origin ' + alvo + (busca.error ? ' (' + semSegredo(busca.error.message).slice(0, 200) + ')' : ' (código ' + busca.status + ')') + ':\n' +
+    semSegredo(((busca.stdout || '') + (busca.stderr || '')).trim()).slice(-1500) + '\nNada rodou.' + PROX_AVISAR);
+  const H = git('rev-parse', 'HEAD').trim();
+  let O = '';
+  try { O = git('rev-parse', '-q', '--verify', 'refs/remotes/origin/' + alvo).trim(); } catch (e) { /* sem o alvo no origin */ }
+  if (O !== H) return recusaS('head_diferente — o HEAD local ' + H + ' não é o origin/' + alvo + ' (' + (O || 'ausente') + '): publicar roda exatamente o que está no GitHub, e aqui não há push. Nada rodou.' + PROX_AVISAR);
+  const aut = args && typeof args.autorizacao === 'string' ? args.autorizacao.trim() : '';
+  if (!aut) return recusaS('autorizacao_ausente — autorizacao: copie o texto que o Ewerton digitou autorizando publicar o ' + alvo + '. Nada rodou. Próximo passo: pergunte a ele na conversa se pode publicar o ' + alvo + '.');
+  let humanas;
+  try { humanas = humanasComHorario(ctx && ctx.transcript); } catch (e) { return recusaS('autorizacao_nao_encontrada — não consegui ler a conversa da sessão (' + String(e && e.message).slice(0, 200) + '). Nada rodou.' + PROX_AVISAR); }
+  const iguais = humanas.filter(h => h.texto === aut);
+  if (!iguais.length) return recusaS('autorizacao_nao_encontrada — o texto não é idêntico a nenhuma mensagem que o Ewerton digitou nesta conversa (notificação, outra sessão, ajudante e resultado de ferramenta não valem). Nada rodou. Próximo passo: pergunte a ele se pode publicar o ' + alvo + ' e copie o texto dele, igual.');
+  // Só mensagens com horário (sem horário não dá para saber se veio antes ou depois do merge ou de outra publicação).
+  const comHora = iguais.filter(h => Number.isFinite(h.ms));
+  const iso = ms => new Date(ms).toISOString();
+  const mergeH = lerPareceres('juntar_principal.jsonl').filter(x => x && x.merge === H && Number.isFinite(Date.parse(x.data)))
+    .sort((a, b) => Date.parse(a.data) - Date.parse(b.data)).pop() || null;
+  const desdeMs = mergeH ? Date.parse(mergeH.data) : Number(git('log', '-1', '--format=%ct', 'HEAD').trim()) * 1000;
+  const sessao = (ctx && ctx.sessao) || null;
+  const publicadas = lerPareceres('publicar.jsonl').filter(x => x && x.codigo === 0);
+  // Revisão (I3): toda execução gasta a autorização, com sucesso ou não (deploy_falhou, tempo-limite): repetir pede nova fala.
+  const executadas = lerPareceres('publicar.jsonl').filter(x => x && Number.isInteger(x.codigo));
+  // Revisão N4: o início de cada deploy é registrado antes de rodar; um início sem fim (balcão caiu no meio) também gasta.
+  const inicios = lerPareceres('publicar_inicio.jsonl').filter(x => x && typeof x.autorizacao === 'string');
+  const usadaPor = h => executadas.find(x => x.autorizacao === aut && x.autorizacao_em === iso(h.ms)) ||
+    inicios.find(x => x.autorizacao === aut && x.autorizacao_em === iso(h.ms));
+  const comoAcabou = u => Number.isInteger(u.codigo) ? 'código ' + u.codigo : 'iniciado, sem fim registrado';
+  const naoRodou = ' Nada rodou. Próximo passo: pergunte ao Ewerton se pode publicar o ' + alvo + '; a resposta dele vale como vier.';
+  // NA HORA: a última mensagem igual que vale e ainda não publicou.
+  const motivos = comHora.map(h => motivoNaHoraPublicar(aut, h, desdeMs));
+  const validas = comHora.filter((h, i) => motivos[i] === null);
+  let quem = validas.filter(h => !usadaPor(h)).pop() || null, jeito = quem ? 'na_hora' : null;
+  if (!quem && validas.length) {
+    const u = usadaPor(validas[validas.length - 1]);
+    return recusaS('autorizacao_ja_usada — a autorização "' + aut + '" (' + u.autorizacao_em + ') já rodou o deploy do ' + u.sha + ' em ' + u.data + ' (' + comoAcabou(u) + '); vale uma vez, mesmo se o deploy falhou.' + naoRodou);
+  }
+  // Revisões C2/N5: na hora, o "sim" tem de ser a última fala do Ewerton; qualquer humana posterior (outro texto) o invalida.
+  if (quem) {
+    const revoga = humanas.slice(humanas.indexOf(quem) + 1).find(h => h.texto !== aut);
+    if (revoga) return recusaS('autorizacao_revogada — depois da autorização "' + aut + '" (' + iso(quem.ms) + ') o Ewerton escreveu "' +
+      String(revoga.texto).slice(0, 120) + '"; na hora, a autorização tem de ser a última fala dele.' + naoRodou);
+  }
+  let porque = motivos.length ? 'na hora, ' + motivos[motivos.length - 1] : '';
+  if (!quem) {
+    // PRÉVIA: o mesmo leitor do juntar_principal (forma fechada, negação, ressalva), com a ação publicar.
+    const p = lerAutorizacaoPrevia(aut, 'publicar');
+    let porqueP = p.codigo === 'sem_acao' ? 'não cita publicar/deploy (autorização para juntar não autoriza publicar).' : p.motivo;
+    if (!porqueP && !comHora.length) porqueP = 'a mensagem não tem horário na conversa.';
+    if (!porqueP && !mergeH) return recusaS('condicao_nao_cumprida — a autorização prévia "' + aut + '" depende do Codex/merge, e o juntar_principal não registrou merge com o HEAD ' + H + ' (merge feito fora do balcão não conta).' + naoRodou);
+    const outroPr = porqueP ? undefined : p.prs.find(x => x !== mergeH.pr);
+    if (outroPr !== undefined) porqueP = 'cita o PR #' + outroPr + ', mas o HEAD ' + H + ' é o merge do PR #' + mergeH.pr + '.';
+    if (!porqueP) {
+      const previa = comHora[comHora.length - 1], em = iso(previa.ms);
+      const usada = usadaPor(previa);
+      if (usada) return recusaS('autorizacao_previa_ja_usada — a autorização prévia "' + aut + '" (' + em + ') já rodou o deploy do ' + usada.sha + ' em ' + usada.data + ' (' + comoAcabou(usada) + '); a prévia vale uma vez, mesmo se o deploy falhou.' + naoRodou);
+      const ultima = publicadas.filter(x => x.sessao === sessao && Number.isFinite(Date.parse(x.data))).sort((a, b) => Date.parse(a.data) - Date.parse(b.data)).pop();
+      if (!p.prs.length && ultima && !(previa.ms > Date.parse(ultima.data))) return recusaS('autorizacao_previa_vencida — a autorização prévia "' + aut + '" (' + em + ') é anterior à última publicação desta sessão (' + ultima.sha + ' em ' + ultima.data + '): pode ter sido para aquela.' + naoRodou);
+      const revoga = humanas.slice(humanas.indexOf(previa) + 1).find(h => h.texto !== aut && revogaPreviaPublicar(h.texto));
+      if (revoga) return recusaS('autorizacao_previa_revogada — depois da autorização prévia "' + aut + '" o Ewerton escreveu "' + String(revoga.texto).slice(0, 120) + '" (negação, espera ou menção a publicar/deploy), e isso a invalida.' + naoRodou);
+      quem = previa; jeito = 'previa';
+    } else porque = (porque ? porque + ' Como prévia, ' : 'como prévia, ') + porqueP;
+  }
+  if (!quem) return recusaS('autorizacao_sem_aprovacao — ' + porque + naoRodou + ' (Ou, de antemão: "pode publicar quando o Codex passar".)');
+  const seg = lerSegredos();
+  if (seg.erro) return recusaS(seg.erro + PROX_AVISAR);
+  let homeDeploy;
+  try { homeDeploy = homePrivadoDeploy(); } catch (e) { return recusaS('deploy_indisponivel — não consegui preparar o usuário ' + USUARIO_DEPLOY + ' (' + String(e && e.message).slice(0, 200) + '). Nada rodou.' + PROX_AVISAR); }
+  let copia;
+  try { copia = copiaLimpaDeploy(homeDeploy, H); } catch (e) {
+    try { fs.rmSync(homeDeploy, { recursive: true, force: true }); } catch (e2) { /* sobra 0700 */ }
+    return recusaS('deploy_indisponivel — não consegui copiar o HEAD ' + H.slice(0, 12) + ' (' + semSegredo(String(e && e.message)).slice(0, 200) + '). Nada rodou.' + PROX_AVISAR);
+  }
+  // Re-revisão N2: o lockfile da cópia (arquivo comum, sem seguir link) passa pela regra antes de qualquer coisa rodar.
+  {
+    const arqLock = path.join(copia.obra, 'package-lock.json');
+    let texto = null, st = null;
+    try { st = fs.lstatSync(arqLock); } catch (e) { /* sem lockfile */ }
+    if (st && !st.isFile()) texto = '{';
+    else if (st) texto = fs.readFileSync(arqLock, 'utf8');
+    let shrink = false; try { fs.lstatSync(path.join(copia.obra, 'npm-shrinkwrap.json')); shrink = true; } catch (e) { /* sem shrinkwrap */ }
+    let semPkg = true; try { semPkg = !fs.lstatSync(path.join(copia.obra, 'package.json')).isFile(); } catch (e) { /* sem package.json */ }
+    const ml = motivoLockfileDeploy(texto, deploy, { shrinkwrap: shrink, semPackageJson: semPkg });
+    if (ml) {
+      try { fs.rmSync(homeDeploy, { recursive: true, force: true }); } catch (e) { /* sobra 0700 */ }
+      return recusaS('lockfile_inseguro — ' + ml + '. Nada rodou e a autorização não foi gasta. Próximo passo: corrija o package-lock.json no projeto (com revisão) ou avise o coordenador.');
+    }
+  }
+  const env = { PATH: PATH_LIMPO, LANG: 'C.UTF-8', HOME: homeDeploy, TMPDIR: copia.tmp, NPM_CONFIG_USERCONFIG: '/dev/null',
+    NPM_CONFIG_CACHE: homeDeploy + '/.npm', NPM_CONFIG_YES: 'false' };
+  for (const k of REDE_DEPLOY) if (typeof process.env[k] === 'string') env[k] = process.env[k];
+  // Revisão I1: com package-lock.json, o npm ci roda sem o .npmrc do projeto: ele vai para uma pasta do root (0755, o
+  // balcao-deploy lê) antes do registro de início, e volta depois, copiado pelo próprio balcao-deploy (re-revisão 3 C: o root
+  // nunca escreve através da cópia, que é do balcao-deploy). A pasta fica ao lado do HOME, em path.dirname(homeDeploy)
+  // (base do deploy, do root), só para o publicar deixar tudo num lugar: onde ela fica não é regra de segurança.
+  // EXDEV 2: não usa rename (se duas pastas estão no mesmo disco depende da máquina): guardarNpmrc copia sem seguir
+  // links e apaga da cópia.
+  const temLock = fs.existsSync(path.join(copia.obra, 'package-lock.json'));
+  const npmrc = path.join(copia.obra, '.npmrc');
+  let guarda = null;
+  if (temLock) {
+    let tem = false; try { fs.lstatSync(npmrc); tem = true; } catch (e) { /* sem .npmrc */ }
+    if (tem) {
+      try { guarda = fs.mkdtempSync(path.join(path.dirname(homeDeploy), 'npmrc-')); fs.chmodSync(guarda, 0o755); guardarNpmrc(npmrc, path.join(guarda, 'npmrc')); }
+      catch (e) {
+        try { if (guarda) fs.rmSync(guarda, { recursive: true, force: true }); fs.rmSync(homeDeploy, { recursive: true, force: true }); } catch (e2) { /* sobra 0700 */ }
+        return recusaS('deploy_indisponivel — não consegui separar o .npmrc da cópia (' + String(e && e.message).slice(0, 200) + '). Nada rodou.' + PROX_AVISAR);
+      }
+    }
+  }
+  // Revisão N4 + re-revisão N2: registra o início antes de rodar qualquer coisa do projeto (npm ci incluído); sem esse registro,
+  // nada roda. Daqui em diante a autorização está gasta, mesmo que a instalação falhe.
+  try { anotarPareceres('publicar_inicio.jsonl', { data: new Date().toISOString(), sha: H, alvo, argv: deploy, jeito, autorizacao: aut, autorizacao_em: iso(quem.ms), sessao }); }
+  catch (e) {
+    try { if (guarda) fs.rmSync(guarda, { recursive: true, force: true }); fs.rmSync(homeDeploy, { recursive: true, force: true }); } catch (e2) { /* sobra 0700 */ }
+    return recusaS('registro_falhou — não consegui registrar o início em <PARECERES>/publicar_inicio.jsonl (' + String(e && e.message).slice(0, 200) + '). Nada rodou.' + PROX_AVISAR);
+  }
+  // Revisão I1: a cópia limpa não tem node_modules; com package-lock.json, npm ci instala as versões travadas. Sem os segredos,
+  // sem scripts, sem git (NPM_CONFIG_GIT=/bin/false) e sem o .npmrc do projeto (guardado numa pasta do root e devolvido para
+  // o deploy), mesmo isolamento do deploy.
+  if (temLock) {
+    const antes = fs.lstatSync(copia.obra);
+    let inst;
+    try {
+      inst = await executarAssincrono(BIN.setpriv, ['--pdeathsig', 'KILL', '--', BIN.unshare, '--pid', '--fork', '--kill-child', '--', BIN.runuser, '-m', '-u', USUARIO_DEPLOY, '--',
+        NPM_DEPLOY, 'ci', '--ignore-scripts', '--no-audit', '--no-fund'],
+        { cwd: copia.obra, env: { ...env, NPM_CONFIG_GIT: '/bin/false', NPM_CONFIG_IGNORE_SCRIPTS: 'true' }, timeout: TEMPO_DEPLOY_MS, killSignal: 'SIGKILL', encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    } catch (e) { inst = { status: null, stdout: '', stderr: '', error: e }; }
+    // A árvore do npm ci já morreu (unshare --kill-child). A cópia tem de ser o mesmo diretório de antes (nada trocou por link).
+    let depois = null; try { depois = fs.lstatSync(copia.obra); } catch (e) { /* sumiu */ }
+    if (!inst.error && !(depois && depois.isDirectory() && depois.dev === antes.dev && depois.ino === antes.ino))
+      inst = { status: null, stdout: '', stderr: '', error: new Error('a cópia foi trocada durante o npm ci') };
+    if (guarda) {
+      if (!inst.error && inst.status === 0) {
+        const dv = spawnSync(BIN.runuser, ['-u', USUARIO_DEPLOY, '--', '/bin/cp', '-P', '--remove-destination', path.join(guarda, 'npmrc'), npmrc],
+          { cwd: '/', env: { PATH: PATH_LIMPO, LANG: 'C.UTF-8' }, timeout: 30000, killSignal: 'SIGKILL', encoding: 'utf8' });
+        if (dv.error || dv.status !== 0) inst = { status: null, stdout: '', stderr: '', error: new Error('não consegui devolver o .npmrc: ' + (dv.error ? dv.error.message : String(dv.stderr).slice(0, 200))) };
+      }
+      try { fs.rmSync(guarda, { recursive: true, force: true }); } catch (e) { /* sobra 0755 do root */ }
+    }
+    if (inst.error || inst.status !== 0) {
+      try { fs.rmSync(homeDeploy, { recursive: true, force: true }); } catch (e) { /* sobra 0700 */ }
+      const saidaI = semSegredo((inst.stdout || '') + (inst.stderr || '') + (inst.error ? '\n' + inst.error.message : '')).slice(-2000);
+      return recusaS('instalacao_falhou — npm ci na cópia do HEAD ' + H.slice(0, 12) + ' saiu com ' + (inst.status === null ? 'tempo-limite/erro' : 'código ' + inst.status) +
+        ':\n' + saidaI + '\nO deploy não rodou, mas o início foi registrado e a autorização foi gasta: para tentar de novo, mostre isto ao Ewerton e peça nova autorização.' +
+        ' Próximo passo: corrija o package-lock.json no projeto (com revisão) ou avise o coordenador.');
+    }
+  }
+  Object.assign(env, seg.vars);
+  // Como os testes (comoBalcao): o unshare --kill-child leva a árvore inteira do deploy no tempo-limite (SIGKILL).
+  let r;
+  try {
+    r = await executarAssincrono(BIN.setpriv, ['--pdeathsig', 'KILL', '--', BIN.unshare, '--pid', '--fork', '--kill-child', '--', BIN.runuser, '-m', '-u', USUARIO_DEPLOY, '--', ...deploy],
+      { cwd: copia.obra, env, timeout: TEMPO_DEPLOY_MS, killSignal: 'SIGKILL', encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  } catch (e) { r = { status: null, stdout: '', stderr: '', error: e }; }
+  finally { try { fs.rmSync(homeDeploy, { recursive: true, force: true }); } catch (e) { /* sobra em /tmp, 0700 do balcao-deploy */ } }
+  const codigo = r.status === null ? 124 : r.status;
+  const saida = mascararSegredos((r.stdout || '') + (r.stderr || '') + (r.error ? '\n' + r.error.message : ''), seg.vars).slice(-3000);
+  const reg = { data: new Date().toISOString(), sha: H, alvo, argv: deploy, codigo, jeito, autorizacao: aut, autorizacao_em: iso(quem.ms), sessao };
+  let aviso = '';
+  try { anotarPareceres('publicar.jsonl', reg); } catch (e) { aviso = '\nAVISO: o registro em <PARECERES>/publicar.jsonl falhou (' + String(e && e.message).slice(0, 200) + ').'; }
+  if (codigo !== 0) return recusaS('deploy_falhou (código ' + codigo + ') — ' + deploy.join(' ') + ' no ' + H + (codigo === 124 ? ' (tempo-limite de ' + Math.round(TEMPO_DEPLOY_MS / 1000) + ' s, ou saída grande demais)' : '') +
+    '. Próximo passo: mostre a saída ao Ewerton antes de tentar de novo.' + aviso + '\n' + saida);
+  return okS('PUBLICADO: ' + alvo + ' no ' + H + ' (' + deploy.join(' ') + '; autorização ' + (jeito === 'previa' ? 'prévia' : 'na hora') + ': "' + aut + '").' + aviso + '\n' + saida);
+}
+
+// USO NORMAL: GitHub livre. Lê qualquer coisa e escreve o que não é código (issues, comentários, labels, revisões),
+// do principal ou de ajudante, sem despacho, sem config e sem trava: não toca no projeto. A conferência fica em
+// conferência do USO NORMAL (topo do arquivo); a recusa vem ANTES de qualquer chamada. Mesmo host e mesma saída do enviar (githubReal).
+async function githubLivre(args) {
+  const { metodo, caminho, corpo } = args || {};
+  const c = canonGitHub(caminho);
+  if (!c.ok) return recusa('caminho — ' + c.motivo);
+  if (corpo !== undefined && (corpo === null || typeof corpo !== 'object')) return recusa('corpo — precisa ser objeto JSON (ou ficar de fora).');
+  const m = motivoEscritaGitHub(metodo, c.canon, corpo, c.consulta);
+  if (m) return { content: [{ type: 'text', text: m }], isError: true };
+  const M = metodo.toUpperCase();
+  let r;
+  // USONORMAL2: todo PR também é issue; estado (fechar/reabrir) pelo caminho de issue só se NÃO for PR.
+  if (M === 'PATCH' && ISSUE_N.test(c.canon) && corpo && ('state' in corpo || 'state_reason' in corpo)) {
+    let v;
+    try { v = await chamarGitHub({ host: 'github.com' }, 'GET', caminho.split('?')[0].split('#')[0], undefined, false); } catch (e) { v = { status: 0, erro: String(e && e.message) }; }
+    if (!v || v.status !== 200 || !v.json || typeof v.json !== 'object') return recusa('issue_nao_conferida — não deu para conferir se é issue ou PR (HTTP ' + (v && v.status) + '); nada foi escrito.');
+    if (v.json.pull_request) return recusa('fora_da_lista — #' + v.json.number + ' é PR: de PR só título, corpo e draft passam aqui; fechar/reabrir PR não está na lista do que é permitido.');
+  }
+  // 2ª revisão do uso-normal (crítico): editar comentário de OUTRA conta — o do bot do Codex — forjaria o veredito
+  // (o autor não muda ao editar). Lê o comentário antes; de bot é recusado; se não der para ler, nada é escrito.
+  if (M === 'PATCH' && /^\/repos\/[^/]+\/[^/]+\/(issues|pulls)\/comments\/\d+$/.test(c.canon)) {
+    let v;
+    try { v = await chamarGitHub({ host: 'github.com' }, 'GET', caminho.split('?')[0].split('#')[0], undefined, false); } catch (e) { v = { status: 0, erro: String(e && e.message) }; }
+    if (!v || v.status !== 200 || !v.json || typeof v.json !== 'object' || !v.json.user || typeof v.json.user.login !== 'string') {
+      return recusa('comentario_nao_conferido — não deu para ler o comentário e conferir o autor (HTTP ' + (v && v.status) + '); nada foi escrito.');
+    }
+    if (v.json.user.type === 'Bot' || /\[bot\]$/i.test(v.json.user.login)) {
+      return recusa('comentario_de_outra_conta — o comentário é de ' + v.json.user.login + ' (bot); editar comentário de bot não está na lista do que é permitido (forjaria o veredito da revisão).');
+    }
+  }
+  // Revisão USONORMAL2: o REST ignora "draft" no PATCH de PR (devolve 200 e nada muda). O draft vai por uma das duas
+  // mutações do GraphQL, só ela e só para este PR (node_id lido do próprio PR); os outros campos seguem no PATCH.
+  let corpoEnv = corpo, notaDraft = '';
+  if (M === 'PATCH' && /^\/repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(c.canon) && corpo && Object.hasOwn(corpo, 'draft')) {
+    let v;
+    try { v = await chamarGitHub({ host: 'github.com' }, 'GET', caminho.split('?')[0].split('#')[0], undefined, false); } catch (e) { v = { status: 0, erro: String(e && e.message) }; }
+    if (!v || v.status !== 200 || !v.json || typeof v.json.node_id !== 'string') return recusa('pr_nao_conferido — não deu para ler o PR (HTTP ' + (v && v.status) + '); nada foi escrito.');
+    if (v.json.draft !== corpo.draft) {
+      const mut = corpo.draft ? 'convertPullRequestToDraft' : 'markPullRequestReadyForReview';
+      let g;
+      try { g = await chamarGitHub({ host: 'github.com' }, 'POST', '/graphql', { query: 'mutation($id: ID!) { ' + mut + '(input: { pullRequestId: $id }) { pullRequest { isDraft } } }', variables: { id: v.json.node_id } }, false); }
+      catch (e) { g = { status: 0, erro: String(e && e.message) }; }
+      const ok = g && g.status === 200 && g.json && !g.json.errors && g.json.data && g.json.data[mut];
+      if (!ok) return { content: [{ type: 'text', text: semSegredo('draft não mudou — ' + (g && g.json && g.json.errors ? JSON.stringify(g.json.errors).slice(0, 300) : motivoGitHub(g || {}))) }], isError: true };
+      notaDraft = 'draft: ' + corpo.draft + ' (GraphQL ' + mut + ')\n';
+    } else notaDraft = 'draft já era ' + corpo.draft + '\n';
+    corpoEnv = Object.fromEntries(Object.entries(corpo).filter(([k]) => k !== 'draft'));
+    if (!Object.keys(corpoEnv).length) return { content: [{ type: 'text', text: notaDraft.trim() }] };
+  }
+  try { r = await chamarGitHub({ host: 'github.com' }, M, caminho, M === 'GET' || M === 'HEAD' ? undefined : corpoEnv, false); }
+  catch (e) { return recusa('mencao_codex — ' + String(e && e.message).slice(0, 300)); }
+  const x = respostaGitHub(r);
+  if (notaDraft) x.texto = notaDraft + x.texto;
+  return { content: [{ type: 'text', text: semSegredo(x.texto) }], ...(x.erro ? { isError: true } : {}) };
 }
 
 const FERRAMENTAS = [
@@ -2329,8 +3094,14 @@ const FERRAMENTAS = [
     inputSchema: { type: 'object', properties: {} }, fn: abrirPr, principal: true },
   { name: 'estado_pr', description: 'Lê o PR do ramo atual e o veredito do Codex no SHA da cabeça (revisões, comentários de linha e comentários gerais): PENDENTE, SEM ACHADOS no <sha> ou ACHADOS (lista). Só leitura.',
     inputSchema: { type: 'object', properties: {} }, fn: estadoPr },
-  { name: 'juntar_principal', description: 'Só o agente principal. Junta o PR do ramo atual no ramo alvo da config (merge do PR no GitHub, sem force, sem apagar o ramo) SÓ com o Codex sem achados no SHA atual da cabeça e a autorização literal do Ewerton: em autorizacao, a cópia exata de uma mensagem que ele digitou nesta conversa DEPOIS do resultado do Codex, com aprovação clara do juntar: cita o juntar/merge ou o nº do PR, ou é um consentimento curto ("sim", "pode", "ok"...) que responde direto à sua pergunta, a última que você fez antes dela e depois do "sem achados" — pergunte ao Ewerton se pode juntar o PR #N no principal; a resposta dele vale como vier. Sem pergunta nem condição. Deploy não faz parte.',
+  { name: 'juntar_principal', description: 'Só o agente principal. Junta o PR do ramo atual no ramo alvo da config (merge do PR no GitHub, sem force, sem apagar o ramo) SÓ com o Codex sem achados no SHA atual da cabeça e a autorização literal do Ewerton: em autorizacao, a cópia exata de uma mensagem que ele digitou nesta conversa DEPOIS do resultado do Codex, com aprovação clara do juntar: cita o juntar/merge ou o nº do PR, ou é um consentimento curto ("sim", "pode", "ok"...) que responde direto à sua pergunta, a última que você fez antes dela e depois do "sem achados" — pergunte ao Ewerton se pode juntar o PR #N no principal; a resposta dele vale como vier. Sem pergunta nem condição. Deploy só pela ferramenta publicar, com autorização literal do Ewerton (na hora ou prévia).',
     inputSchema: { type: 'object', properties: { autorizacao: { type: 'string', description: 'cópia exata do texto do Ewerton autorizando juntar' } }, required: ['autorizacao'] }, fn: juntarPrincipal, principal: true },
+  { name: 'github', description: 'GitHub livre (API REST de https://api.github.com). Leitura (GET/HEAD) de qualquer coisa; escrita (POST/PUT/PATCH/DELETE) só da lista do que é permitido: issues (criar, editar, fechar, labels, assignees), comentários de issue e de PR, reações, título/corpo/draft de PR (sem base, estado nem merge), comentários de revisão de linha e respostas, pedido de revisores; o resto (status, check-runs, deploys, ambientes...) é recusado. Vale para o principal e para ajudantes, sem despacho. Recusa (antes de chamar o GitHub): escrita de código (contents, git/*, merges, merge de PR, update-branch, graphql) — use mcp__balcao__enviar / mcp__balcao__abrir_pr / mcp__balcao__juntar_principal; proteção, regras, segredos, hooks, chaves, colaboradores, disparos e o próprio repositório; qualquer escrita nos repositórios da trava; menção ao @codex. Resposta: "HTTP <status>" e o JSON (cortado em 40 000 caracteres).',
+    inputSchema: { type: 'object', properties: { metodo: { type: 'string', description: 'GET, HEAD, POST, PUT, PATCH ou DELETE' },
+      caminho: { type: 'string', description: 'caminho da API começando por "/", sem host (ex.: /repos/<dono>/<repo>/issues?state=open)' },
+      corpo: { type: 'object', description: 'corpo JSON da escrita (opcional)' } }, required: ['metodo', 'caminho'] }, fn: githubLivre, livre: true },
+  { name: 'publicar', description: 'Só o agente principal. Publica (deploy) o ramo alvo da config: roda o comando "deploy" da config na raiz (sem shell, como usuário sem privilégio, com tempo-limite) e devolve a saída com os segredos mascarados. Só no ramo alvo, sem mudança pendente e com o HEAD igual ao origin/<alvo> (buscado na hora); não faz push, merge nem commit. Exige a autorização literal do Ewerton em autorizacao — a cópia exata de uma mensagem que ele digitou nesta conversa: NA HORA, depois do merge do HEAD, respondendo à sua pergunta "posso publicar o <alvo>?" (vale "sim", "pode", "ok"... ou "pode publicar"); ou PRÉVIA, na forma "pode publicar quando o Codex passar" / "pode fazer o deploy depois do merge", que só vale com o merge do HEAD registrado pelo juntar_principal. Cada autorização publica uma vez. Registra em publicar.jsonl.',
+    inputSchema: { type: 'object', properties: { autorizacao: { type: 'string', description: 'cópia exata do texto do Ewerton autorizando publicar' } }, required: ['autorizacao'] }, fn: publicar, principal: true, semLimpar: true },
 ];
 
 // ---------- protocolo MCP (JSON-RPC por linha, stdio) ----------
@@ -2342,11 +3113,13 @@ async function tratar(msg) {
   const { id, method, params } = msg;
   if (method === 'initialize') return responder(id, { protocolVersion: (params && params.protocolVersion) || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'balcao', version: '0.1.0' } });
   if (method === 'ping') return responder(id, {});
-  if (method === 'tools/list') return responder(id, { tools: FERRAMENTAS.map(({ fn, despacho: _d, ...t }) => t) });
+  if (method === 'tools/list') return responder(id, { tools: FERRAMENTAS.map(({ fn, despacho: _d, livre: _l, ...t }) => t) });
   if (method === 'tools/call') {
     const f = FERRAMENTAS.find(t => t.name === (params && params.name));
     if (!f) return responder(id, null, { code: -32602, message: 'ferramenta desconhecida' });
     const args = (params && params.arguments) || {};
+    // USO NORMAL: a ferramenta livre (github) não usa despacho, config, trava nem cópia.
+    if (f.livre) return responder(id, await f.fn(args));
     // A2 item 3: quem grava (registrar_*) consome o despacho do hook ANTES de qualquer escrita. Consumido = gasto,
     // mesmo que a execução depois falhe. consultar/estado não gravam e não exigem despacho.
     // AJ4B.1: consultar/estado aceitam despacho OPCIONAL (só para saber se quem chama é um ajudante e usar a
@@ -2372,8 +3145,8 @@ async function tratar(msg) {
       }
       // Item 7 (trava simples): principal e ajudantes gravam (o principal na RAIZ, o ajudante na cópia dele).
       // AJ4B.2: juntar exige despacho e é só do principal.
-      if (f.principal && !ctx) return responder(id, recusa('sem_despacho — juntar exige despacho gravado pela porta (hook PreToolUse).'));
-      if (f.principal && agente) return responder(id, recusa('so_principal — juntar é só do agente principal; um ajudante (despacho com agent_id) não junta.'));
+      if (f.principal && !ctx) return responder(id, recusa('sem_despacho — ' + f.name + ' exige despacho gravado pela porta (hook PreToolUse).'));
+      if (f.principal && agente) return responder(id, recusa('so_principal — ' + f.name + ' é só do agente principal; um ajudante (despacho com agent_id) não chama ' + f.name + '.'));
     }
     // DECISAO VIVA: toda chamada confere se o humano já respondeu os pedidos de decisão (nunca derruba a chamada).
     try { resolverDecisoes({ ctx }); } catch (e) { /* a fila fica como está */ }
@@ -2389,7 +3162,7 @@ async function tratar(msg) {
     // mesma trava do --entregar (A4.1.10); um ajudante toma a da cópia dele, <entregas>/<nome>.<agent_id>.lock —
     // chamadas do MESMO ajudante seguem em série, de ajudantes diferentes andam juntas. Criar a cópia mexe no repo
     // da RAIZ: só a criação toma também a do projeto (antes da da cópia: ordem fixa projeto → cópias).
-    const cfgCtx = { pastas: PASTAS, alvo: ALVO };
+    const cfgCtx = { pastas: PASTAS, alvo: ALVO, deploy: DEPLOY };
     const { tomarTravaAssincrona, Recusa } = require('./entregar');
     const travar = copia => tomarTravaAssincrona({ entregas: dirEntregas(), nome: NOME_CONFIG, copia, flock: BIN.flock, esperaMs: esperaTravaMs() });
     const travas = [];
@@ -2497,7 +3270,7 @@ function entregarCli(argv, revisor) {
     .then(r => { process.stdout.write(r.linha + '\n'); process.exit(r.rc); });
 }
 
-module.exports = { criarBalcao, ESPERA_TRAVA_PADRAO_MS, esperaTravaMs, revisorReal, revisorDaEntrega, entregarCli, githubReal, githubDaSessao, skillDeQuemChama };
+module.exports = { canonGitHub, motivoEscritaGitHub, argsCurlGitHub, respostaGitHub, REPOS_DA_TRAVA, criarBalcao, lerAutorizacaoPrevia, motivoLockfileDeploy, ACOES_AUTORIZACAO, ESPERA_TRAVA_PADRAO_MS, esperaTravaMs, revisorReal, revisorDaEntrega, entregarCli, githubReal, githubDaSessao, skillDeQuemChama, skillNoTranscript, carregarAceitaSkill, guardarNpmrc };
 // A4111-FIX 2: a entrega responde e sai (entregarCli encerra com process.exit); NÃO cai na subida do servidor.
 if (require.main === module && process.argv[2] === '--entregar') {
   entregarCli(process.argv.slice(2));

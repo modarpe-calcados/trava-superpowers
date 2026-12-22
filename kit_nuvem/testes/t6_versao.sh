@@ -302,6 +302,35 @@ if grep -qxF ': "${HOME:=/root}"; export HOME' "$CC" \
    && grep -qxF '[ -n "${NODE_EXTRA_CA_CERTS:-}" ] || { [ -r /root/.ccr/ca-bundle.crt ] && export NODE_EXTRA_CA_CERTS=/root/.ccr/ca-bundle.crt; }' "$CC"; then ok comprimido_certificado
 else falha comprimido_certificado "lançador sem a linha do HOME ou do NODE_EXTRA_CA_CERTS: $CC"; fi
 
+# --- comprimido_modelos_*: o atalho gravado roda de verdade, com pxpipe e curl falsos (a porta 47821 e o /tmp/pxpipe.log
+#     reais não são tocados). O Pxpipe só comprime os modelos de PXPIPE_MODELS, lido quando ele INICIA; o 5.5 é o do revisor.
+mkdir -p "$T/pxbin"; ln -s "$T/bin/claude" "$T/pxbin/claude"
+cat > "$T/pxbin/curl" <<'EOF'
+#!/usr/bin/env bash
+[ -e "$PX_NO_AR" ] || exit 7
+EOF
+cat > "$T/pxbin/pxpipe" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = warp ]; then echo "WARP $*" >> "$PX_REG"; else echo "INICIO ,${PXPIPE_MODELS:-}," >> "$PX_REG"; : > "$PX_NO_AR"; fi
+EOF
+chmod +x "$T/pxbin/curl" "$T/pxbin/pxpipe"
+sed "s#/tmp/pxpipe.log#$T/pxpipe.log#" "$CC" > "$T/cc_teste"
+atalho() { # [args do claude]: roda o atalho com o pxpipe fora do ar; registro em $T/pxreg
+  rm -f "$T/pxreg" "$T/px_no_ar"
+  env -u PXPIPE_MODELS PX_REG="$T/pxreg" PX_NO_AR="$T/px_no_ar" HOME="$TRAVA_RAIZ_TESTE/root" PATH="$T/pxbin:/usr/bin:/bin" \
+    bash "$T/cc_teste" "$@" > "$T/out" 2>&1; RC=$?
+}
+atalho -p oi
+for m in claude-opus-5-6 claude-opus-5-5; do
+  if [ "$RC" = 0 ] && grep -q "^INICIO .*,$m," "$T/pxreg"; then ok "comprimido_modelos_$m"
+  else falha "comprimido_modelos_$m" "rc=$RC $(tr '\n' ' ' < "$T/pxreg")"; fi
+done
+if [ "$RC" = 0 ] && grep -qxF 'WARP warp -- claude --model claude-opus-5-6 --effort high -p oi' "$T/pxreg"; then ok comprimido_modelo_padrao
+else falha comprimido_modelo_padrao "rc=$RC $(tr '\n' ' ' < "$T/pxreg")"; fi
+atalho --model claude-opus-5-5 -p oi
+if [ "$RC" = 0 ] && grep -qxF 'WARP warp -- claude --effort high --model claude-opus-5-5 -p oi' "$T/pxreg"; then ok comprimido_modelo_pedido
+else falha comprimido_modelo_pedido "rc=$RC $(tr '\n' ' ' < "$T/pxreg")"; fi
+
 # --- canario_executavel: o canário padrão do kit (verificar_instalacao.sh) é executável como sai do git, senão
 # conferir_claude_versao o dá por "ausente" e toda versão nova do Claude bloqueia (achado no ensaio real, 13/12)
 CAN_PADRAO=$(dirname "$INSTALAR_VERSAO")/verificar_instalacao.sh

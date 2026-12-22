@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__balcao__registrar_red|mcp__balcao__registrar_green|mcp__balcao__registrar_cobertura|mcp__balcao__consultar|mcp__balcao__estado|mcp__balcao__juntar|mcp__balcao__pedir_decisao|mcp__balcao__avisar_coordenador|mcp__balcao__registrar_plano|mcp__balcao__ramo|mcp__balcao__enviar|mcp__balcao__abrir_pr|mcp__balcao__juntar_principal",
+        "matcher": "mcp__balcao__registrar_red|mcp__balcao__registrar_green|mcp__balcao__registrar_cobertura|mcp__balcao__consultar|mcp__balcao__estado|mcp__balcao__juntar|mcp__balcao__pedir_decisao|mcp__balcao__avisar_coordenador|mcp__balcao__registrar_plano|mcp__balcao__ramo|mcp__balcao__enviar|mcp__balcao__abrir_pr|mcp__balcao__juntar_principal|mcp__balcao__publicar",
         "hooks": [
           {
             "type": "command",

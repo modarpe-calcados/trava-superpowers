@@ -36,7 +36,7 @@ function montar(codigo) {
     { encoding: 'utf8', env: { ...process.env, BALCAO_PROJETOS: projetos, BALCAO_PARECERES: pareceres } });
     return { rc: r.status, saida: (r.stdout || '') + (r.stderr || '') };
   };
-  return { commit, verificar, fim: () => fs.rmSync(base, { recursive: true, force: true }) };
+  return { marca: path.join(dir, 'balcao.modo-teste.json'), base, commit, verificar, fim: () => fs.rmSync(base, { recursive: true, force: true }) };
 }
 
 test('commit que toca a pasta de código da config (lib/) sem trailer de revisão falha', () => {
@@ -77,5 +77,31 @@ test('várias pastas de código: a segunda (app/) também exige revisão', () =>
     const v = m.verificar(c);
     assert.match(v.saida, /REVISAO_FALHOU/, v.saida);
     assert.match(v.saida, /trailer/, v.saida);
+  } finally { m.fim(); }
+});
+
+// Item 8 (cópia da regra do balcao.js): a marca de modo de teste só vale se for arquivo comum, de root, sem escrita para
+// grupo/outros. Sem marca que valha, BALCAO_PROJETOS é ignorado e a config de brinquedo não é achada em /etc/balcao/projetos.
+// Cada marca errada difere da certa em UMA propriedade, conferida no disco antes da chamada: a recusa só pode vir dela.
+// Ambiente que não monta a marca (ex.: sem root) falha com "não provado", nunca pula.
+const descreve = st => (st.isSymbolicLink() ? 'link' : st.isFile() ? 'arquivo' : 'outro') + ' uid=' + st.uid + ' modo=' + (st.mode & 0o777).toString(8);
+for (const [nome, monta, disco, vale] of [
+  ['certa (arquivo comum, root, 0644) vale', () => {}, 'arquivo uid=0 modo=644', true],
+  ['com dono que não é root não vale', m => fs.chownSync(m.marca, 65534, 0), 'arquivo uid=65534 modo=644', false],
+  ['gravável por outros não vale', m => fs.chmodSync(m.marca, 0o646), 'arquivo uid=0 modo=646', false],
+  ['gravável pelo grupo não vale', m => fs.chmodSync(m.marca, 0o664), 'arquivo uid=0 modo=664', false],
+  ['por link simbólico para um arquivo certo não vale', m => {
+    const alvo = path.join(m.base, 'alvo.json'); fs.renameSync(m.marca, alvo); fs.symlinkSync(alvo, m.marca);
+  }, 'link para arquivo uid=0 modo=644', false],
+]) test('item 8: marca de modo de teste ' + nome, () => {
+  const m = montar(['lib']);
+  try {
+    const c = m.commit({ 'src/y.js': 'module.exports = 5;\n' }, 'fora do código: só a config decide');
+    monta(m);
+    const st = fs.lstatSync(m.marca);
+    assert.strictEqual(st.isSymbolicLink() ? 'link para ' + descreve(fs.statSync(m.marca)) : descreve(st), disco, 'não provado: o ambiente não montou a marca');
+    const v = m.verificar(c);
+    assert.match(v.saida, vale ? /^REVISAO_OK/m : /^REVISAO_FALHOU: config/m, v.saida);
+    assert.strictEqual(v.rc, vale ? 0 : 1, v.saida);
   } finally { m.fim(); }
 });

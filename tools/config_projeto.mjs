@@ -7,13 +7,14 @@
 // opcional (A5.1): "extensoes" — aceita por compatibilidade e ignorada (item 6: qualquer extensao nas pastas de codigo).
 // opcional (A5.4): "ocultos":{"modo":"funcao"} (ausente = este) ou
 // {"modo":"suite_congelada","pasta":abs,"verificador_sha256":"<64 hex minusculo>"}.
+// opcional (PUBLICAR): "deploy" — argv do comando de publicacao: lista nao vazia de strings nao vazias, sem NUL.
 // opcional (AJPLANO D): "exige_plano": booleano (ausente = true; so false desliga a porta do RED) e
 // "plano_mestre": caminho relativo (sem ..) de um arquivo que o balcao le da branch alvo.
 import fs from 'node:fs'
 import path from 'node:path'
 
 const CAMPOS = ['esquema', 'raiz', 'claude', 'alvo', 'testes', 'codigo', 'teste']
-const OPCIONAIS = ['extensoes', 'ocultos', 'livres', 'exige_plano', 'plano_mestre']
+const OPCIONAIS = ['extensoes', 'ocultos', 'livres', 'exige_plano', 'plano_mestre', 'deploy']
 // alvo = branch de destino da entrega (A1, REA 7565671507), pelas regras do `git check-ref-format --branch`
 function branchValida (b) {
   if (typeof b !== 'string' || b === '' || b === '@' || b.startsWith('-') || b.startsWith('/')) return false
@@ -61,6 +62,9 @@ if (Object.hasOwn(c, 'ocultos') && !(ehObjeto(c.ocultos) && (
   (c.ocultos.modo === 'suite_congelada' && mesmasChaves(c.ocultos, ['modo', 'pasta', 'verificador_sha256']) &&
     typeof c.ocultos.pasta === 'string' && path.posix.isAbsolute(c.ocultos.pasta) &&
     typeof c.ocultos.verificador_sha256 === 'string' && /^[0-9a-f]{64}$/.test(c.ocultos.verificador_sha256))))) recusa('config_invalida')
+// deploy: comando (argv) da publicacao; lista nao vazia de strings nao vazias, sem NUL
+if (Object.hasOwn(c, 'deploy') && (!Array.isArray(c.deploy) || c.deploy.length === 0 ||
+  !c.deploy.every(x => typeof x === 'string' && x !== '' && !x.includes('\0')))) recusa('config_invalida')
 if (Object.hasOwn(c, 'exige_plano') && typeof c.exige_plano !== 'boolean') recusa('config_invalida')
 if (Object.hasOwn(c, 'plano_mestre') && (typeof c.plano_mestre !== 'string' || c.plano_mestre === '' ||
   path.posix.isAbsolute(c.plano_mestre) || c.plano_mestre.split('/').includes('..'))) recusa('config_invalida')

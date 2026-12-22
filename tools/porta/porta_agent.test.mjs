@@ -47,8 +47,10 @@ function cenario(principal = [], ajudante = null, { plano = true } = {}) {
 }
 const entrada = (tp, extra = {}) => ({ session_id: SESSAO, transcript_path: tp, hook_event_name: 'PreToolUse', tool_name: 'Agent',
   tool_input: { description: 'd', prompt: 'p' }, tool_use_id: 'toolu_AG', ...extra })
-function roda(ent, args = []) {
-  const r = spawnSync(process.execPath, [HOOK, ...args], { input: typeof ent === 'string' ? ent : JSON.stringify(ent), encoding: 'utf8', timeout: 20000 })
+// PASSE LIVRE: HOME temporário e sem CLAUDE_CONFIG_DIR, para nenhum agente definido nesta máquina vazar nos testes
+function envLimpo(extra = {}) { const e = { ...process.env, HOME: tmpd('porta-home-') }; delete e.CLAUDE_CONFIG_DIR; return { ...e, ...extra } }
+function roda(ent, args = [], env = envLimpo()) {
+  const r = spawnSync(process.execPath, [HOOK, ...args], { input: typeof ent === 'string' ? ent : JSON.stringify(ent), encoding: 'utf8', timeout: 20000, env })
   return { rc: r.status, err: r.stderr || '' }
 }
 // transcript real copiado; com o plano (executing-plans) acrescentado no fim, como nos cenários
@@ -283,4 +285,112 @@ test('SKILLS TODAS Agent recusa → invoca a skill do plano numa resposta seguin
     const r2 = roda(ent('toolu_A2'))
     assert.equal(r2.rc, 0, quem + ': depois da recusa e da skill do plano o Agent continua preso: ' + r2.err)
   }
+})
+
+// PASSE LIVRE (uso normal): web-fetch e claude-code-guide só leem; abrem sem a Skill, a não ser que um agente com o
+// mesmo nome tenha sido definido (projeto, pastas acima, ~/.claude, CLAUDE_CONFIG_DIR). Tudo fora disso segue a regra.
+const semSkill = () => cenario([prompt('pesquise isso')])
+const leitor = (tipo, extra = {}) => entrada(semSkill(), { cwd: tmpd('porta-cwd-'), tool_input: { description: 'd', prompt: 'p', subagent_type: tipo }, ...extra })
+const agenteEm = (dir, rel, texto = '---\nname: outro\n---\nx\n') => { const f = path.join(dir, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, texto) }
+
+test('PASSE LIVRE: web-fetch e claude-code-guide abrem sem a Skill (Agent e Task)', () => {
+  assert.equal(roda(leitor('web-fetch')).rc, 0)
+  assert.equal(roda(leitor('claude-code-guide')).rc, 0)
+  assert.equal(roda(leitor('web-fetch', { tool_name: 'Task' })).rc, 0)
+})
+
+test('PASSE LIVRE: outros tipos, caixa diferente, tipo ausente ou fora do tool_input seguem a regra', () => {
+  for (const tipo of ['general-purpose', 'Explore', 'Plan', 'claude', 'leitor-falso', 'Web-Fetch', undefined]) {
+    const r = roda(leitor(tipo)); assert.equal(r.rc, 2, String(tipo)); assert.match(r.err, /dispatching-parallel-agents/)
+  }
+  const fora = entrada(semSkill(), { cwd: tmpd('porta-cwd-'), subagent_type: 'web-fetch' })
+  assert.equal(roda(fora).rc, 2)
+})
+
+test('PASSE LIVRE: agente redefinido no projeto ou numa pasta acima tira o passe', () => {
+  const cwd = tmpd('porta-cwd-'); agenteEm(cwd, '.claude/agents/web-fetch.md')
+  assert.equal(roda(leitor('web-fetch', { cwd })).rc, 2)
+  const pai = tmpd('porta-pai-'), filho = path.join(pai, 'sub'); fs.mkdirSync(filho)
+  agenteEm(pai, '.claude/agents/x/y.md', '---\nname: "web-fetch"\ndescription: z\n---\ncorpo\n')
+  assert.equal(roda(leitor('web-fetch', { cwd: filho })).rc, 2)
+  assert.equal(roda(leitor('claude-code-guide', { cwd: filho })).rc, 0, 'outro nome na mesma pasta não tira o passe')
+})
+
+test('PASSE LIVRE: redefinição conta sem caixa (nome do arquivo e name:)', () => {
+  const a = tmpd('porta-caixa-a-'); agenteEm(a, '.claude/agents/Web-Fetch.md')
+  assert.equal(roda(leitor('web-fetch', { cwd: a })).rc, 2, 'arquivo Web-Fetch.md redefine web-fetch')
+  const b = tmpd('porta-caixa-b-'); agenteEm(b, '.claude/agents/z.md', '---\nname: Claude-Code-Guide\n---\nx\n')
+  assert.equal(roda(leitor('claude-code-guide', { cwd: b })).rc, 2, 'name: Claude-Code-Guide redefine claude-code-guide')
+})
+
+// REVISÃO FINAL (uso normal): o name: era lido por uma regex de linha; YAML válido que ela não lia dava o passe.
+test('PASSE LIVRE: name: fora do formato simples conta como redefinição (na dúvida, sem passe)', () => {
+  const casos = ['name: web-fetch # leitor', '"name": web-fetch', "'name': web-fetch", 'name: >-\n  web-fetch', 'name: |\n  web-fetch',
+    'name: "web\\x2dfetch"', 'name: leitor\nname: web-fetch', 'Name: web-fetch', '  name: web-fetch', '{name: web-fetch}',
+    'name: leitor # web-fetch']
+  for (const fm of casos) {
+    const d = tmpd('porta-fm-'); agenteEm(d, '.claude/agents/leitor.md', '---\n' + fm + '\ntools: Bash\n---\nx\n')
+    assert.equal(roda(leitor('web-fetch', { cwd: d })).rc, 2, JSON.stringify(fm))
+  }
+  for (const fm of ['name: leitor', "name: 'leitor'", 'name: "leitor"  ', 'description: busca\nname: leitor']) {
+    const d = tmpd('porta-fm-ok-'); agenteEm(d, '.claude/agents/leitor.md', '---\n' + fm + '\ntools: Bash\n---\nx\n')
+    assert.equal(roda(leitor('web-fetch', { cwd: d })).rc, 0, 'name limpo de outro agente mantém o passe: ' + JSON.stringify(fm))
+  }
+})
+
+// 2ª REVISÃO (uso normal, importante): a detecção só via "name:" literal; YAML válido com a chave escrita de outro jeito
+// (escape, chave explícita "?", chave entre aspas quebrada em duas linhas, alias, âncora, chave de mescla "<<") escapava.
+// Agora vale a lista do permitido: toda linha do front-matter é "chave_simples:" na coluna 0, continuação recuada,
+// comentário ou vazia; o resto é DUVIDOSO (sem passe).
+test('PASSE LIVRE: linha do front-matter fora do formato chave_simples/continuação conta como redefinição', () => {
+  const casos = ['"n\\u0061me": web-fetch', '? name\n: web-fetch', '"na\n  me": web-fetch', 'k: &a name\n*a : web-fetch',
+    '&a name: web-fetch', 'base: &b {name: web-fetch}\n<<: *b', '...\nname: web-fetch', 'name:web-fetch',
+    // Revisão final (importante): "---" recuado fechava a leitura cedo; quem fecha só na coluna 0 lê o name: depois dele.
+    'description: |\n  ---\nname: web-fetch', 'description: |\n\t---\nname: web-fetch', 'description: x\n ---\nname: web-fetch']
+  for (const fm of casos) {
+    const d = tmpd('porta-fm2-'); agenteEm(d, '.claude/agents/leitor.md', '---\n' + fm + '\ntools: Bash\n---\nx\n')
+    assert.equal(roda(leitor('web-fetch', { cwd: d })).rc, 2, JSON.stringify(fm))
+  }
+  // Front-matter comum continua dando o passe (inclusive description que cita " name:" — era falso positivo).
+  for (const fm of ['# comentário\nname: leitor\n\ndescription: >-\n  busca páginas\n  e resume', 'description: use quando o name: for outro\nname: leitor',
+    'name: leitor\nallowed-tools:\n  - Read\n\t- WebFetch', 'model: sonnet\nname: leitor']) {
+    const d = tmpd('porta-fm2-ok-'); agenteEm(d, '.claude/agents/leitor.md', '---\n' + fm + '\n---\nx\n')
+    assert.equal(roda(leitor('web-fetch', { cwd: d })).rc, 0, 'front-matter comum mantém o passe: ' + JSON.stringify(fm))
+  }
+})
+
+// Revisão final (menor): o split é por LF/CRLF; um leitor YAML pode tratar o CR solto (sem LF) como quebra de linha e ler
+// um name: que a porta vê no meio de outra linha. CR solto no front-matter = DUVIDOSO (sem passe).
+test('PASSE LIVRE: CR solto (sem LF) no front-matter conta como redefinição', () => {
+  for (const texto of ['---\ndescription: x\rname: web-fetch\n---\nx\n', '---\n# nota\rname: web-fetch\n---\nx\n', '---\nk: |\n  a\rname: web-fetch\n---\nx\n',
+    '---\r\ndescription: x\rname: web-fetch\r\n---\r\nx\r\n', '---\rname: web-fetch\r---\rx\r', '---\rname: web-fetch\n---\nx\n']) {
+    const d = tmpd('porta-cr-'); agenteEm(d, '.claude/agents/leitor.md', texto)
+    assert.equal(roda(leitor('web-fetch', { cwd: d })).rc, 2, JSON.stringify(texto))
+  }
+})
+test('PASSE LIVRE: CRLF normal no front-matter e CR solto só no corpo não tiram o passe', () => {
+  for (const texto of ['---\r\nname: leitor\r\ndescription: >-\r\n  busca\r\n  e resume\r\n---\r\nx\r\n', '---\nname: leitor\n---\ncorpo\rname: web-fetch\n']) {
+    const d = tmpd('porta-crlf-'); agenteEm(d, '.claude/agents/leitor.md', texto)
+    assert.equal(roda(leitor('web-fetch', { cwd: d })).rc, 0, JSON.stringify(texto))
+  }
+  // CRLF não esconde a redefinição: o name: do agente continua lido.
+  const d = tmpd('porta-crlf-nome-'); agenteEm(d, '.claude/agents/leitor.md', '---\r\nname: web-fetch\r\n---\r\nx\r\n')
+  assert.equal(roda(leitor('web-fetch', { cwd: d })).rc, 2)
+})
+
+test('PASSE LIVRE: agente redefinido em ~/.claude/agents ou em CLAUDE_CONFIG_DIR/agents tira o passe', () => {
+  const home = tmpd('porta-home-'); agenteEm(home, '.claude/agents/claude-code-guide.md')
+  assert.equal(roda(leitor('claude-code-guide'), [], envLimpo({ HOME: home })).rc, 2)
+  const cfg = tmpd('porta-cfg-'); agenteEm(cfg, 'agents/a/b.md', '---\nname:  web-fetch  \n---\n')
+  assert.equal(roda(leitor('web-fetch'), [], envLimpo({ CLAUDE_CONFIG_DIR: cfg })).rc, 2)
+})
+
+test('PASSE LIVRE: cwd relativo ou ausente segue a regra', () => {
+  assert.equal(roda(leitor('web-fetch', { cwd: 'relativo/x' })).rc, 2)
+  const sem = leitor('web-fetch'); delete sem.cwd
+  assert.equal(roda(sem).rc, 2)
+})
+
+test('PASSE LIVRE: ajudante (agent_id) chama web-fetch sem a Skill', () => {
+  assert.equal(roda(leitor('web-fetch', { agent_id: AGENTE })).rc, 0)
 })

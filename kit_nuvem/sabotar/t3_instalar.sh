@@ -87,10 +87,9 @@ muta servidor_real "config com teste [\"node\"] relativo (o balcão recusa teste
   'if (Array.isArray(c.teste) && c.teste[0] === "node") c.teste[0] = node' ''
 muta nome_invalido "nome de projeto aceito sem validar" \
   '^[a-z0-9][a-z0-9._-]{0,63}$' '^.+$'
-muta projeto_desconhecido "detectar_projeto escolhe o primeiro mesmo sem config" \
-  'if [ -n "$nome" ]; then achados+=("$nome"); clones+=("$d"); else semconfig+=("$url"); fi' \
-  'achados+=("${nome:-$(basename "$d")}"); clones+=("$d")' \
-  '[ -f "$KIT_NUVEM/projetos/$NOME.json" ] || recusa "projeto sem config no kit: $NOME"' ':'
+muta livre_vault-calcados "detectar_projeto escolhe o primeiro mesmo sem config" \
+  'livres+=("$norm")' 'achados+=("$(basename "$d")"); clones+=("$d")' \
+  '|| recusa "projeto sem config no kit: $NOME"' '|| :'
 muta dois_repos "dois clones com config: a trava escolhe um" \
   'if [ "${#achados[@]}" -gt 1 ]; then' 'if [ "${#achados[@]}" -gt 9 ]; then'
 muta nome_divergente "pedido diferente do repositório anexado é aceito" \
@@ -176,9 +175,9 @@ muta exclude_seguro "não confere se o info/exclude resolvido fica dentro de .gi
 muta inbox "instalação não chama ligar_inbox (passo 9b some)" \
   'ligar_inbox || falha "ligar_inbox (/root/.claude/settings.json)"' 'true'
 muta orientacao "instalação não grava a orientação do agente (passo 10b some)" \
-  'install -o root -g root -m 0644 "$KIT_NUVEM/orientacao.md" "$CC/CLAUDE.md" || falha "gravar $CC/CLAUDE.md"' 'true'
+  'chown root:root "$md" && chmod 0644 "$md" && mv -f "$md" "$CC/CLAUDE.md" || { rm -f "$md"; falha "gravar $CC/CLAUDE.md"; }' 'rm -f "$md"'
 muta orientacao "orientação gravada com permissão errada (0666)" \
-  'install -o root -g root -m 0644 "$KIT_NUVEM/orientacao.md"' 'install -o root -g root -m 0666 "$KIT_NUVEM/orientacao.md"'
+  'chmod 0644 "$md"' 'chmod 0666 "$md"'
 MUTA_ARQ=orientacao.md muta orientacao "orientação volta a obrigar ajudante (sem_ajudante)" \
   '2. Para cada passo, você mesmo (a sessão principal) pode fazer o RED e o GREEN:' \
   '2. Para cada passo, despache um ajudante. Só ajudante grava teste e código; o principal recebe "sem_ajudante":'
@@ -203,10 +202,7 @@ muta trava_config_ruim "nome com glob na config passa" \
   '!/^[A-Za-z0-9._\/-]+$/.test(p) ||' ''
 
 muta sem_nome_sem_projeto "semproj: nenhum repo com config volta a ser rc 3 (bloqueio fica)" \
-  '    else for url in "${semconfig[@]}"; do echo "projeto sem config: $url" >&2; done; fi
-    return 4' \
-  '    else for url in "${semconfig[@]}"; do echo "projeto sem config: $url" >&2; done; fi
-    return 3'
+  $'\n  return 4\n}' $'\n  return 3\n}'
 
 MUTA_ARQ=../tools/package.json muta tools_cjs "tools/package.json do kit vira \"type\": \"module\" (balcão não sobe em projeto ESM)" \
   '"commonjs"' '"module"'

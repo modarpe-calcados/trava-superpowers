@@ -3,9 +3,10 @@
   "esquema": 1,
   "raiz": "/home/user/worker-fichas-producao",
   "claude": "/root/.claude",
-  "alvo": "trava/e2e-fichas",
+  "alvo": "main",
   "testes": { "pasta": "test", "padrao": "*.test.js" },
   "codigo": ["src"],
   "extensoes": [".js"],
-  "teste": ["node"]
+  "teste": ["node"],
+  "deploy": ["npx", "wrangler", "deploy"]
 }

@@ -63,7 +63,7 @@ linha "jaula (unshare mount/net/ipc/pid + mount-proc): ok"
 
 # ---------- 2. usuários de sistema ----------
 NOLOGIN="$(command -v nologin || echo /usr/sbin/nologin)"
-for u in balcao; do
+for u in balcao balcao-deploy; do
   if id -u "$u" >/dev/null 2>&1; then
     linha "usuário $u: já existe (uid $(id -u "$u"))"
   elif useradd -r -M -d /nonexistent -s "$NOLOGIN" "$u"; then
@@ -75,7 +75,7 @@ done
 
 # balcao não pode ter rota de privilégio: zero regras de sudo e fora de grupos
 # que dão root na prática. Falha fechada: saída do sudo que não dá para ler também recusa.
-for u in balcao; do
+for u in balcao balcao-deploy; do
   if command -v sudo >/dev/null 2>&1; then
     s="$(LC_ALL=C sudo -n -l -U "$u" 2>&1)"
     if printf '%s\n' "$s" | grep -q "is not allowed to run sudo"; then :

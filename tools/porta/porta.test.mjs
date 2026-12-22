@@ -363,6 +363,15 @@ test('SKILLS TODAS enviar exige requesting-code-review E finishing-a-development
 test('SKILLS TODAS abrir_pr exige finishing-a-development-branch', () => { confereRegra('abrir_pr', [FINISH]) })
 test('SKILLS TODAS juntar_principal exige finishing-a-development-branch', () => { confereRegra('juntar_principal', [FINISH]) })
 
+// PUBLICAR (20/12): fora de REGRAS, passa sem exigir skill (trava um comportamento que já existia)
+test('SKILLS TODAS publicar não exige skill (fora de REGRAS)', () => {
+  for (const ag of [undefined, AGENTE]) {
+    const tp = ag ? cenario([], []) : cenario([])
+    const r = roda(entrada(tp, { tool_name: B + 'publicar', ...(ag ? { agent_id: AGENTE } : {}) }))
+    assert.equal(r.rc, 0, 'publicar ' + (ag ? 'ajudante' : 'principal') + ' foi recusada: ' + r.err)
+  }
+})
+
 // resultado de uma chamada do balcão: ok, ou a recusa da porta (texto da recusa como conteúdo, is_error true)
 const resFerr = (id, ag, recusa = null) => ({ type: 'user', ...dono(ag), uuid: 'r' + id,
   message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: recusa !== null, content: recusa ?? 'ok' }] },

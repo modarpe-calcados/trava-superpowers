@@ -474,7 +474,7 @@ test('mcp_prazo_cobre_balcao', () => {
 
 // JUNTAR PRINCIPAL (18/12, pedido do Ewerton): a orientação da nuvem diz o caminho até o ramo principal — abrir_pr,
 // estado_pr e juntar_principal (Codex sem achados no SHA atual + autorização literal do Ewerton) — e que deploy
-// continua proibido.
+// só sai pelo publicar, com autorização literal do Ewerton (na hora ou prévia).
 test('orientacao_ramo_principal', () => {
   const o = fs.readFileSync(path.join(AQUI, '..', 'orientacao.md'), 'utf8')
   for (const t of ['mcp__balcao__abrir_pr', 'mcp__balcao__estado_pr', 'mcp__balcao__juntar_principal'])
@@ -482,5 +482,9 @@ test('orientacao_ramo_principal', () => {
   assert.match(o, /ramo principal só recebe pelo `mcp__balcao__juntar_principal`/, 'orientacao.md não diz que o principal só recebe pelo juntar_principal')
   assert.match(o, /Codex sem achados no SHA atual/, 'orientacao.md não exige o Codex sem achados no SHA atual')
   assert.match(o, /autorização literal do Ewerton/, 'orientacao.md não exige a autorização literal do Ewerton')
-  assert.match(o, /[Dd]eploy continua proibido/, 'orientacao.md não diz que deploy continua proibido')
+  // Task 5 (publicar): a regra nova substitui a proibição antiga de deploy.
+  assert.ok(o.includes('mcp__balcao__publicar'), 'orientacao.md não cita mcp__balcao__publicar')
+  assert.match(o, /[Dd]eploy só pela ferramenta `mcp__balcao__publicar`, com autorização literal do Ewerton \(na hora ou prévia\)/,
+    'orientacao.md não diz que deploy só sai pelo publicar com a autorização literal do Ewerton (na hora ou prévia)')
+  assert.doesNotMatch(o, /[Dd]eploy (continua proibido|fica fora|não faz parte)/, 'orientacao.md ainda proíbe o deploy')
 })
