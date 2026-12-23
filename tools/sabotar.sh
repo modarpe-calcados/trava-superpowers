@@ -889,7 +889,7 @@ sabota "SEMENTE semente sem origin vale" "      if (o.origin && typeof o.origin 
 # pedido do humano); cada teste alterado falha no RED e passa no GREEN; o sha de cada prova antiga vai no commit RED.
 sabota "MUDAR PROVA teste existente não declarado aceito" "      if (!decl.includes(a)) return recusa(msgTesteExistente(a));" "s#      if (!decl.includes(a)) return recusa(msgTesteExistente(a));##"
 sabota "MUDAR PROVA declaração de outro passo vale" "const decl = plano && plano.mudancas && Array.isArray(plano.mudancas[String(passo)]) ? plano.mudancas[String(passo)] : [];" "s#const decl = plano \&\& plano.mudancas \&\& Array.isArray(plano.mudancas\[String(passo)\]) ? plano.mudancas\[String(passo)\] : \[\];#const decl = plano \&\& plano.mudancas ? [].concat(...Object.values(plano.mudancas)) : [];#"
-sabota "MUDAR PROVA recusa apaga a prova aprovada" "    if (corrigindo || mudando) git('checkout', '-q', 'HEAD', '--', alvo);" "s#    if (corrigindo || mudando) git(#    if (corrigindo) git(#"
+sabota "MUDAR PROVA recusa apaga a prova aprovada" "  const restaurar = restaurarSrcTests;" "s#  const restaurar = restaurarSrcTests;#  const restaurar = () => fs.rmSync(abs, { force: true });#"
 sabota "MUDAR PROVA outros não precisam falhar" "    if (!(ro.codigo !== 0 && (falhaDeTeste(ro.saida) || faltaModuloEmSrc(ro.saida)))) {" "s#    if (!(ro.codigo !== 0 \&\& (falhaDeTeste#    if (false \&\& !(ro.codigo !== 0 \&\& (falhaDeTeste#"
 sabota "MUDAR PROVA commit sem o sha das provas antigas" "    mudas.map(l => 'Muda-teste: ' + l.arquivo" "s#    mudas.map(l => 'Muda-teste: '#    [].map(l => 'Muda-teste: '#"
 sabota "MUDAR PROVA corrige perde o sha das provas originais" "  const mudas = corrigindo ? mudasPend : [];" "s#  const mudas = corrigindo ? mudasPend : \[\];#  const mudas = [];#"
@@ -995,6 +995,86 @@ sabota "MUDA TESTE PASSA GREEN não devolve a prova ao RED" "      try { rv = aw
 sabota_entr "MUDATESTE PENDENTE entregar recusa Muda-teste novo no corrige" "if (JSON.stringify(mudas.slice(0, doPend)) !== JSON.stringify(st.pend.mudas))" "s#if (JSON.stringify(mudas.slice(0, doPend)) !== JSON.stringify(st.pend.mudas))#if (JSON.stringify(mudas) !== JSON.stringify(st.pend.mudas))#"
 sabota_entr "MUDATESTE PENDENTE entregar aceita sha anterior errado no Muda-teste novo" "estranho('Muda-teste novo na correção de ' + x.arquivo" "/Muda-teste novo na correção de/s#if (crypto#if (false \&\& crypto#"
 sabota_entr "MUDATESTE PENDENTE entregar aceita Muda-teste novo inválido" "if (x.arquivo === teste || vistas.has(x.arquivo) || deps.testeSeguro(x.arquivo) !== x.arquivo || !mudou.some(y => y.caminho === x.arquivo)) {" "s#if (x.arquivo === teste || vistas.has(x.arquivo) || deps.testeSeguro(x.arquivo) !== x.arquivo || !mudou.some(y => y.caminho === x.arquivo)) {#if (false) {#"
+
+# NOME PROIBIDO (23/12): o GREEN não grava configuração que o npm, o git, o Claude ou o GitHub executam.
+sabota "NOME PROIBIDO não confere (RED, cobertura e GREEN)" "  if (nomeProibido(alvo)) return msgNomeProibido(alvo);" "s#  if (nomeProibido(alvo)) return msgNomeProibido(alvo);#  ;#"
+# A lista e a conta moram no entregar.js (uma fonte para os dois lados): mordidas pelo balcao.test.js e pelo entregar.test.js.
+sabota_entrbal "NOME PROIBIDO só na caixa exata" "PROIBIDOS.some(n => n.toLowerCase() === parte.toLowerCase())" "s#PROIBIDOS.some(n => n.toLowerCase() === parte.toLowerCase())#PROIBIDOS.some(n => n === parte)#"
+sabota_entrbal "NOME PROIBIDO só confere a ponta do caminho" "caminho => caminho.split('/').some(parte => PROIBIDOS" "s#caminho => caminho.split('/').some(parte => PROIBIDOS#caminho => caminho.split('/').slice(-1).some(parte => PROIBIDOS#"
+sabota_entrbal "NOME PROIBIDO família sem .npmrc" "'package-lock.json', '.npmrc']); // os PROIBIDOS do validador" "s#'package-lock.json', '.npmrc'\]); // os PROIBIDOS#'package-lock.json']); // os PROIBIDOS#"
+sabota_entrbal "NOME PROIBIDO sem os nomes do git e da sessão" "const PROIBIDOS = [...LIVRES_RESERVADOS, '.gitattributes'," "s#^const PROIBIDOS = \[\.\.\.LIVRES_RESERVADOS, .*#const PROIBIDOS = [...LIVRES_RESERVADOS];#"
+sabota_entr "NOME PROIBIDO entregar não confere o GREEN" "if (arqs.some(nomeProibido)) estranho(" "s#if (arqs.some(nomeProibido)) estranho(#if (false) estranho(#"
+
+# GREEN POR LINK (23/12): link simbólico versionado em qualquer parte do caminho do GREEN é recusado antes de gravar.
+sabota "LINK não confere (RED, cobertura e GREEN)" "  if (link) return msgLink(alvo, link);" "s#  if (link) return msgLink(alvo, link);#  ;#"
+sabota "GREEN LINK só olha a ponta do caminho" "for (let i = 1; i <= partes.length; i++) {" "s#for (let i = 1; i <= partes.length; i++) {#for (let i = partes.length; i <= partes.length; i++) {#"
+sabota "GREEN LINK não olha a ponta do caminho" "for (let i = 1; i <= partes.length; i++) {" "s#for (let i = 1; i <= partes.length; i++) {#for (let i = 1; i < partes.length; i++) {#"
+sabota "GREEN LINK segue o link (stat)" "st = fs.lstatSync(path.join(raiz(), p));" "s#st = fs.lstatSync(path.join(raiz(), p));#st = fs.statSync(path.join(raiz(), p));#"
+
+# NOME COM CONTROLE (23/12): nome com quebra de linha forjava linha no corpo do commit do RED.
+sabota "CONTROLE caminhoSeguro aceita caractere de controle" "  if (RE_CONTROLE.test(arquivo)) return null;" "s#  if (RE_CONTROLE.test(arquivo)) return null;#  ;#"
+sabota "CONTROLE só recusa ASCII (passa U+0085, U+2028 e U+2029)" 'const RE_CONTROLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;' 's#^const RE_CONTROLE = .*#const RE_CONTROLE = /[\\x00-\\x1f\\x7f]/;#'
+sabota "CONTROLE só recusa a quebra de linha" 'const RE_CONTROLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;' 's#^const RE_CONTROLE = .*#const RE_CONTROLE = /[\\r\\n\\u2028\\u2029]/;#'
+sabota "CONTROLE teste fresco pula o teste de nome ruim" "      if (naoRoda) return { comando, rc: 1," "s#      if (naoRoda) return {#      if (false) return {#"
+
+# REVISÃO FINAL VÊ TUDO (23/12): byte NUL não esconde conteúdo do revisor final, e binário grande fora das pastas da config não derruba o pedido.
+sabota "REVISAO FINAL diff do código sem --text" "    diff: git('diff', '--text', base, head, '--', ...codigo), arquivos," "s#    diff: git('diff', '--text', base,#    diff: git('diff', base,#"
+sabota "REVISAO FINAL diff dos testes sem --text" "    teste: git('diff', '--text', base, head, '--', cfgPastas().testes)," "s#    teste: git('diff', '--text', base,#    teste: git('diff', base,#"
+sabota "REVISAO FINAL diff da árvore inteira" "    diff: git('diff', '--text', base, head, '--', ...codigo), arquivos," "s#    diff: git('diff', '--text', base, head, '--', ...codigo),#    diff: git('diff', '--text', base, head),#"
+
+# IGNORADO PELO GIT (23/12): a limpeza nunca apaga arquivo ignorado, e RED, apoio, cobertura e GREEN recusam caminho ignorado antes de gravar.
+sabota "IGNORADO limpeza apaga ignorado das pastas da config (-x)" "git('clean', '-fdq', '--', ...pastasGravaveis());" "s#git('clean', '-fdq', '--'#git('clean', '-fdqx', '--'#"
+sabota "CAMINHO RED não confere o teste principal" "  if (erroDoAlvo) return recusa(erroDoAlvo);" "s#  if (erroDoAlvo) return recusa(erroDoAlvo);#  ;#"
+sabota "CAMINHO RED não confere os testes de outros" "const erro = teste ? erroDoCaminho(a) : erroDoApoio(a, alvo);" "s#const erro = teste ? erroDoCaminho(a) : erroDoApoio(a, alvo);#const erro = teste ? null : erroDoApoio(a, alvo);#"
+sabota "CAMINHO cobertura não confere" "  if (erroDaCobertura) return recusa(erroDaCobertura);" "s#  if (erroDaCobertura) return recusa(erroDaCobertura);#  ;#"
+sabota "CAMINHO GREEN não confere" "    const erro = erroDoCaminho(alvo);" "s#    const erro = erroDoCaminho(alvo);#    const erro = null;#"
+sabota "IGNORADO ninguém recusa caminho ignorado" "  return ignoradoPeloGit(alvo) ? msgIgnorado(alvo) : null;" "s#  return ignoradoPeloGit(alvo) ? msgIgnorado(alvo) : null;#  return null;#"
+sabota "IGNORADO recusa o já versionado" "  if (git('--literal-pathspecs', 'ls-files', '--', alvo)) return false;" "/  if (git('--literal-pathspecs', 'ls-files', '--', alvo)) return false;/d"
+sabota "IGNORADO nome vale como curinga do versionado" "git('--literal-pathspecs', 'ls-files', '--', alvo)" "s#git('--literal-pathspecs', 'ls-files', '--', alvo)#git('ls-files', '--', alvo)#"
+
+# APOIO DO RED (23/12): arquivo de apoio só na pasta própria do teste. A regra mora no entregar.js; uma sabotagem por pedaço dela.
+sabota_entr "APOIO REGRA aceita fora da pasta própria" "!caminho.startsWith(pasta)) return 'o apoio de '" "s#!caminho\\.startsWith(pasta)) return 'o apoio de '#false) return 'o apoio de '#"
+sabota_entr "APOIO REGRA aceita subpasta no caminho" "  return nome.includes('/') ? pasta + ' não tem subpasta' : motivoNomeDeApoio(nome, testes);" "s#  return nome\\.includes('/') ? pasta + ' não tem subpasta' : motivoNomeDeApoio(nome, testes);#  return motivoNomeDeApoio(path.posix.basename(nome), testes);#"
+sabota_entr "APOIO REGRA teste dentro de pasta de apoio tem pasta própria" "  if (emPastaDeApoio(teste)) return" "s#  if (emPastaDeApoio(teste)) return#  if (false) return#"
+sabota_entr "APOIO REGRA aceita qualquer extensão" "\\.(js|mjs|cjs|json|sql|txt|csv|xml|html)\$/" "s#\\\\\\.(js|mjs|cjs|json|sql|txt|csv|xml|html)\\\$/#\\\\.[A-Za-z]+\$/#"
+sabota_entr "APOIO REGRA aceita outro ponto no nome" "const RE_ARQ_APOIO = /^[A-Za-z0-9_-]+" "s#const RE_ARQ_APOIO = /\\^\\[A-Za-z0-9_-\\]+#const RE_ARQ_APOIO = /^[A-Za-z0-9_.-]+#"
+sabota_entr "APOIO REGRA aceita nome proibido" "  if (nomeProibido(nome)) return 'nome proibido';" "s#  if (nomeProibido(nome)) return 'nome proibido';#  ;#"
+sabota_entr "APOIO REGRA aceita o padrão de teste" "  if (nome.toLowerCase().endsWith(testes.sufixo.toLowerCase())) return 'segue" "s#  if (nome\\.toLowerCase()\\.endsWith(testes\\.sufixo\\.toLowerCase())) return 'segue#  if (false) return 'segue#"
+sabota_entr "APOIO REGRA aceita index" "  return /^index\\./i.test(nome) ?" "s#  return /\\^index\\\\\\./i\\.test(nome) ?#  return false ?#"
+sabota_entr "APOIO REGRA index só em minúsculas" "/^index\\./i.test(nome)" "s#/\\^index\\\\\\./i\\.test(nome)#/^index\\\\./.test(nome)#"
+sabota_entr "APOIO REGRA árvore aceita dois de mesmo nome" "    if (vistos.has(chave)) return" "s#    if (vistos\\.has(chave)) return#    if (false) return#"
+sabota_entr "APOIO REGRA árvore diferencia maiúsculas" "nome.split('.')[0]).toLowerCase();" "s#nome\\.split('\\.')\\[0\\])\\.toLowerCase();#nome.split('.')[0]);#"
+sabota_entr "APOIO REGRA árvore aceita link e executável" "    if (modo !== '100644') return" "s#    if (modo !== '100644') return#    if (false) return#"
+sabota_entr "APOIO REGRA árvore aceita subpasta e pasta que é link" "    if (k !== partes.length - 2) return" "s#    if (k !== partes\\.length - 2) return#    if (k !== partes.length - 2) continue; if (false) return#"
+sabota_entr "APOIO REGRA árvore não confere o nome" "    if (motivo) return caminho + ': ' + motivo;" "s#    if (motivo) return caminho + ': ' + motivo;#    ;#"
+sabota "APOIO RED não confere a regra" "  if (motivo) return 'fora_do_escopo - '" "s#  if (motivo) return 'fora_do_escopo - '#  if (false) return 'fora_do_escopo - '#"
+sabota "APOIO RED não confere link nem ignorado" "  const erro = erroDoCaminho(arquivo);" "s#  const erro = erroDoCaminho(arquivo);#  const erro = null;#"
+sabota "APOIO RED muda apoio que já existe" "  if (temHead() && git('ls-tree', 'HEAD', '--', arquivo).trim())" "s#  if (temHead() && git('ls-tree', 'HEAD', '--', arquivo)\\.trim())#  if (false)#"
+sabota "APOIO RED não confere a árvore com os apoios novos" "  if (repetido) return recusa('apoio_repetido" "s#  if (repetido) return recusa('apoio_repetido#  if (false) return recusa('apoio_repetido#"
+sabota "APOIO RED confere os apoios novos sem os do HEAD" "motivoArvoreDeApoio(git, 'HEAD', testesDaConfig(), apoios) : null" "s#motivoArvoreDeApoio(git, 'HEAD', testesDaConfig(), apoios) : null#motivoArvoreDeApoio(() => '', 'HEAD', testesDaConfig(), apoios) : null#"
+sabota "APOIO teste gravado em pasta de apoio" "  return alvo && !emPastaDeApoio(alvo) ? alvo : null;" "s#  return alvo && !emPastaDeApoio(alvo) ? alvo : null;#  return alvo;#"
+sabota "APOIO RED apoio fica fora do commit" "  git('add', '--', alvo, ...extras.map(e => e.alvo));" "s#  git('add', '--', alvo, \\.\\.\\.extras\\.map(e => e\\.alvo));#  git('add', '--', alvo, ...extras.filter(e => !e.apoio).map(e => e.alvo));#"
+sabota "APOIO RED recusado não limpa o disco" "  const restaurar = restaurarSrcTests;" "s#  const restaurar = restaurarSrcTests;#  const restaurar = () => {};#"
+sabota "APOIO RED exceção no meio deixa arquivo no disco" "if (c.desfazerRed) c.desfazerRed(); throw e;" "s#if (c\\.desfazerRed) c\\.desfazerRed(); throw e;#throw e;#"
+sabota "APOIO RED corrige perde os apoios do RED anterior" "(corrigindo ? apoiosDoCommit(pend.red) : [])" "s#(corrigindo ? apoiosDoCommit(pend\\.red) : \\[\\])#([])#"
+sabota "APOIO juntar não confere a árvore juntada" "  if (apoioRuim) { desfaz(); return" "s#  if (apoioRuim) { desfaz(); return#  if (false) { desfaz(); return#"
+sabota "APOIO juntar recusado deixa o merge na RAIZ" "  if (apoioRuim) { desfaz(); return" "s#  if (apoioRuim) { desfaz(); return#  if (apoioRuim) { return#"
+sabota "APOIO GREEN não confere o apoio antes de rodar" "  if (apoioMexido()) return recusa(" "s#^  if (apoioMexido()) return recusa(#  if (false) return recusa(#"
+sabota "APOIO GREEN não confere o apoio depois de rodar" "    if (apoioMexido()) return falhouTeste(" "s#    if (apoioMexido()) return falhouTeste(#    if (false) return falhouTeste(#"
+sabota "APOIO GREEN não confere o apoio na prova antiga" "      if (apoioMexido()) return recusa(" "s#      if (apoioMexido()) return recusa(#      if (false) return recusa(#"
+sabota "APOIO GREEN revisor não vê os apoios" "pend.teste)) + apoios.join('')" "s#pend\\.teste)) + apoios\\.join('')#pend.teste))#"
+# APOIO DO RED na ENTREGA (23/12): a condição 7 confere a linha "Apoio:", os arquivos do commit e a árvore final.
+sabota_entr "APOIO ENTREGA não confere a regra" "    if (motivo) estranho(a + ' não serve de apoio: '" "s#    if (motivo) estranho(a + ' não serve de apoio: '#    if (false) estranho(a + ' não serve de apoio: '#"
+sabota_entr "APOIO ENTREGA linha sem arquivo novo aceita" "    if (!mudou.some(x => x.caminho === a && x.status === 'A')) estranho(" "s#    if (!mudou\\.some(x => x\\.caminho === a && x\\.status === 'A')) estranho(#    if (false) estranho(#"
+sabota_entr "APOIO ENTREGA apoio que já existia aceito" "    if (!mudou.some(x => x.caminho === a && x.status === 'A')) estranho(" "s#    if (!mudou\\.some(x => x\\.caminho === a && x\\.status === 'A')) estranho(#    if (!mudou.some(x => x.caminho === a)) estranho(#"
+sabota_entr "APOIO ENTREGA linha repetida aceita" "  if (new Set(nomes).size !== nomes.length) estranho(" "s#  if (new Set(nomes)\\.size !== nomes\\.length) estranho(#  if (false) estranho(#"
+sabota_entr "APOIO ENTREGA link ou executável aceito" "    if (!deps.git('ls-tree', c, '--', a).startsWith('100644 blob ')) estranho(" "s#    if (!deps\\.git('ls-tree', c, '--', a)\\.startsWith('100644 blob ')) estranho(#    if (false) estranho(#"
+sabota_entr "APOIO ENTREGA sha256 da linha não conferido" "c + ':' + a)).digest('hex') !== hash) estranho(" "s#c + ':' + a))\\.digest('hex') !== hash) estranho(#c + ':' + a)).digest('hex') === '') estranho(#"
+sabota_entr "APOIO ENTREGA arquivo sem linha aceito" "  return mudou.filter(x => !nomes.includes(x.caminho));" "s#  return mudou\\.filter(x => !nomes\\.includes(x\\.caminho));#  return mudou.filter(x => !x.caminho.includes('.apoio/'));#"
+sabota_entr "APOIO ENTREGA corrige perde a linha do apoio pendente" "  if (JSON.stringify(apoios.slice(0, doPend.length)) !== JSON.stringify(doPend)) estranho(" "s#  if (JSON\\.stringify(apoios\\.slice(0, doPend\\.length)) !== JSON\\.stringify(doPend)) estranho(#  if (false) estranho(#"
+sabota_entr "APOIO ENTREGA linha Apoio mal formada" "const RE_APOIO = /^Apoio: (\\S+) sha256=([0-9a-f]{64})\$/;" "s#const RE_APOIO = /\\^Apoio: (\\\\S+) sha256=(\\[0-9a-f\\]{64})\\\$/;#const RE_APOIO = /^Apoio: (\\\\S+) sha256=([0-9a-f]{63,64})/;#"
+sabota_entr "APOIO ENTREGA linha Apoio depois do Passo" "  const resto = corpo.slice(a);" "s#  const resto = corpo\\.slice(a);#  const resto = corpo.slice(a).filter(l => !RE_APOIO.test(l));#"
+sabota_entr "APOIO ENTREGA não confere a árvore final" "  if (motivo) recusa('commit_estranho', head + ' (pasta" "s#  if (motivo) recusa('commit_estranho', head + ' (pasta#  if (false) recusa('commit_estranho', head + ' (pasta#"
 
 # PORTA-CURTO: o nome curto da Skill (Superpowers como skill gerenciada em /etc/claude-code/.claude/skills) só vale
 # com SKILL.md e superpowers-skills.sha256 de root, sem escrita de grupo/outros, e o sha256 batendo, e com o diretório

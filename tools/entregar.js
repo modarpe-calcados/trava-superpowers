@@ -118,6 +118,7 @@ function mudancas(deps, pai, c) {
 // Trailers (regex do A2) nas duas últimas linhas, uma vez só → senão commit_sem_sessao. Linear desde BASE; RED =
 // só o teste novo (testes.pasta) com aquele sha256; GREEN logo sobre o RED do mesmo teste, tocando exatamente os
 // arquivos listados (config.codigo); sem RED pendente no fim; faixa vazia não é entrega → senão commit_estranho.
+// O RED ainda pode levar testes mudados ("Muda-teste:") e arquivos de apoio ("Apoio:"): ver corpoDoRed e conferirApoios.
 // A4.1.14: o Despacho de cada commit RED/GREEN tem de estar em <despachos>/usados/<d>.json (como o consumirDespacho
 // do A2 deixa: arquivo do root 0600, lido sem seguir link, com o próprio tool_use_id), com a session_id do trailer
 // Sessao e o tool_name da ferramenta do tipo do commit; um despacho só vale para UM commit → senão commit_sem_sessao.
@@ -165,15 +166,80 @@ const RE_CORRIGE = /^corrige RED anterior: \S(?:.*\S)?$/;
 // MUDAR PROVA (18/12): RED que muda teste JÁ APROVADO (declarado no passo do plano aprovado, que o balcão confere): uma
 // linha "Muda-teste: <arq> anterior=<sha256 da versão do pai>" por teste alterado, logo antes de "Passo: N" (obrigatório).
 const RE_MUDA = /^Muda-teste: (\S+) anterior=([0-9a-f]{64})$/;
-// Corpo do RED entre a linha vazia e os trailers: [Muda-teste...] [Passo: N]. Devolve as linhas Muda-teste, ou null se
-// o corpo está fora dessa forma (Muda-teste sem Passo, fora de ordem, mal formado ou outra linha qualquer).
+// APOIO DO RED (23/12): "outros" do registrar_red leva arquivo de apoio da pasta de testes (ajudante, fixture): uma linha
+// "Apoio: <arq> sha256=<do conteúdo no commit>" por arquivo, depois das Muda-teste e antes do Passo.
+const RE_APOIO = /^Apoio: (\S+) sha256=([0-9a-f]{64})$/;
+// Corpo do RED entre a linha vazia e os trailers: [Muda-teste...] [Apoio...] [Passo: N]. Devolve { mudas, apoios }, ou null
+// se o corpo está fora dessa forma (Muda-teste sem Passo, fora de ordem, mal formado ou outra linha qualquer).
 function corpoDoRed(corpo) {
   let k = 0;
   while (k < corpo.length && RE_MUDA.test(corpo[k])) k++;
-  const resto = corpo.slice(k);
+  let a = k;
+  while (a < corpo.length && RE_APOIO.test(corpo[a])) a++;
+  const resto = corpo.slice(a);
   if (resto.length > 1 || (resto.length === 1 && !RE_PASSO.test(resto[0]))) return null;
   if (k > 0 && resto.length !== 1) return null;
-  return corpo.slice(0, k).map(l => { const x = RE_MUDA.exec(l); return { arquivo: x[1], anterior: x[2] }; });
+  return { mudas: corpo.slice(0, k).map(l => { const x = RE_MUDA.exec(l); return { arquivo: x[1], anterior: x[2] }; }),
+    apoios: corpo.slice(k, a).map(l => { const x = RE_APOIO.exec(l); return { arquivo: x[1], hash: x[2] }; }) };
+}
+// Regra do arquivo de APOIO, uma só para o balcão (RED, juntar) e para o entregar. Cada teste tem a pasta própria dele, tests/foo.test.js →
+// tests/foo.apoio/, sem subpasta; o nome tem uma extensão da lista e nenhum outro ponto. Assim o apoio não entra na frente de
+// arquivo de outro teste, não cai em pasta que outro teste lê e não muda como o node, o git ou a sessão funcionam.
+// `testes` = { pasta, sufixo } da config. As três devolvem null quando serve, ou o motivo.
+const RE_ARQ_APOIO = /^[A-Za-z0-9_-]+\.(js|mjs|cjs|json|sql|txt|csv|xml|html)$/;
+const emPastaDeApoio = caminho => caminho.split('/').slice(0, -1).some(parte => parte.endsWith('.apoio'));
+const pastaDeApoio = (teste, testes) => teste.slice(0, -testes.sufixo.length) + '.apoio/';
+function motivoNomeDeApoio(nome, testes) {
+  if (nomeProibido(nome)) return 'nome proibido';
+  if (!RE_ARQ_APOIO.test(nome)) return 'o nome tem de ser só letras sem acento, números, _ ou -, com uma extensão entre .js .mjs .cjs .json .sql .txt .csv .xml .html';
+  if (nome.toLowerCase().endsWith(testes.sufixo.toLowerCase())) return 'segue o padrão de teste';
+  return /^index\./i.test(nome) ? 'index não é aceito (o node o acha pelo nome da pasta)' : null;
+}
+function motivoApoio(caminho, teste, testes) {
+  const pasta = pastaDeApoio(teste, testes);
+  if (emPastaDeApoio(teste)) return teste + ' está dentro de uma pasta de apoio';
+  if (typeof caminho !== 'string' || !caminho.startsWith(pasta)) return 'o apoio de ' + teste + ' fica só em ' + pasta;
+  const nome = caminho.slice(pasta.length);
+  return nome.includes('/') ? pasta + ' não tem subpasta' : motivoNomeDeApoio(nome, testes);
+}
+// As pastas de apoio de uma árvore inteira ([{ modo, caminho }]): só arquivo comum de nome aceito, e nunca dois com o mesmo nome sem a
+// extensão (sem diferenciar maiúsculas): o require('./regra') escolheria um deles.
+function motivoPastasDeApoio(itens, testes) {
+  const vistos = new Map();
+  for (const { modo, caminho } of itens) {
+    const partes = caminho.startsWith(testes.pasta + '/') ? caminho.slice(testes.pasta.length + 1).split('/') : [];
+    const k = partes.findIndex(parte => parte.endsWith('.apoio'));
+    if (k < 0) continue;
+    if (k !== partes.length - 2) return caminho + (k === partes.length - 1 ? ' não é pasta' : ': pasta de apoio não tem subpasta');
+    if (modo !== '100644') return caminho + ' não é arquivo comum 100644';
+    const nome = partes[k + 1], motivo = motivoNomeDeApoio(nome, testes);
+    if (motivo) return caminho + ': ' + motivo;
+    const chave = (caminho.slice(0, -nome.length) + nome.split('.')[0]).toLowerCase();
+    if (vistos.has(chave)) return caminho + ' tem o mesmo nome de ' + vistos.get(chave) + ' (sem a extensão, sem diferenciar maiúsculas)';
+    vistos.set(chave, caminho);
+  }
+  return null;
+}
+// A mesma conta na árvore de `rev` mais os arquivos que entrariam nela.
+function motivoArvoreDeApoio(git, rev, testes, novos = []) {
+  const itens = git('ls-tree', '-r', '-z', rev, '--', testes.pasta).split('\0').filter(Boolean)
+    .map(l => ({ modo: l.slice(0, 6), caminho: l.slice(l.indexOf('\t') + 1) }));
+  return motivoPastasDeApoio([...itens, ...novos.map(caminho => ({ modo: '100644', caminho }))], testes);
+}
+// Confere os apoios de um RED e devolve `mudou` sem os novos (o resto segue nas regras de sempre). As linhas do RED pendente
+// (corrige) vêm na frente, na mesma ordem; as demais são arquivos novos deste commit. Apoio que já existe nunca muda.
+function conferirApoios(deps, c, teste, apoios, doPend, mudou, estranho) {
+  if (JSON.stringify(apoios.slice(0, doPend.length)) !== JSON.stringify(doPend)) estranho('RED corrigido sem as linhas Apoio do RED pendente');
+  const novos = apoios.slice(doPend.length), nomes = novos.map(x => x.arquivo);
+  if (new Set(nomes).size !== nomes.length) estranho('linha Apoio repetida');
+  for (const { arquivo: a, hash } of novos) {
+    const motivo = motivoApoio(a, teste, deps.testes);
+    if (motivo) estranho(a + ' não serve de apoio: ' + motivo);
+    if (!mudou.some(x => x.caminho === a && x.status === 'A')) estranho('Apoio ' + a + ' não é arquivo novo deste commit');
+    if (!deps.git('ls-tree', c, '--', a).startsWith('100644 blob ')) estranho('Apoio ' + a + ': link simbólico ou modo diferente');
+    if (crypto.createHash('sha256').update(deps.git('cat-file', 'blob', c + ':' + a)).digest('hex') !== hash) estranho('sha256 do apoio ' + a + ' não bate com a linha Apoio');
+  }
+  return mudou.filter(x => !nomes.includes(x.caminho));
 }
 function lerCommit(deps, c) {
   const bruto = deps.git('cat-file', 'commit', c);
@@ -198,14 +264,15 @@ function conferirSegmento(deps, c, st) {
   if (tipo) conferirUsado(deps, c, ms[1], md[1], tipo, st.vistos);
   const estranho = motivo => recusa('commit_estranho', c + ' (' + motivo + ')');
   if (pais.length !== 1 || pais[0] !== st.anterior) estranho('não é linear sobre o commit anterior');
-  const mudou = mudancas(deps, st.anterior, c);
+  let mudou = mudancas(deps, st.anterior, c);
   const comum = { sha: c, sessao: ms[1], despacho: md[1] };
   let m;
-  let mudas;
+  let corpo;
   // I2 (18/12): RED corrigido (corrige:"motivo" no balcão) = "corrige RED anterior: <motivo>" logo depois da linha vazia.
   const corrige = n >= 5 && RE_CORRIGE.test(linhas[2] || '');
-  if ((m = RE_RED.exec(linhas[0])) && linhas[1] === '' && n >= 4 && (mudas = corpoDoRed(linhas.slice(corrige ? 3 : 2, n - 2)))) {
-    const teste = m[1];
+  if ((m = RE_RED.exec(linhas[0])) && linhas[1] === '' && n >= 4 && (corpo = corpoDoRed(linhas.slice(corrige ? 3 : 2, n - 2)))) {
+    const teste = m[1], { mudas, apoios } = corpo;
+    mudou = conferirApoios(deps, c, teste, apoios, corrige && st.pend ? st.pend.apoios : [], mudou, estranho);
     if (corrige) {
       // Filho do RED pendente do MESMO teste; só regrava esse teste (status M). Se o RED da cadeia muda prova, repete
       // as MESMAS linhas Muda-teste (sha da prova ORIGINAL, conferido contra o pai do 1º RED da cadeia).
@@ -248,13 +315,14 @@ function conferirSegmento(deps, c, st) {
     } // fim do RED não corrigido
     const conteudo = deps.git('cat-file', 'blob', c + ':' + teste);
     if (crypto.createHash('sha256').update(conteudo).digest('hex') !== m[2]) estranho('sha256 do teste não bate com o assunto');
-    st.pend = { teste, sha: c, mudas };
+    st.pend = { teste, sha: c, mudas, apoios };
     st.commits.push({ ...comum, tipo: 'RED', teste });
   } else if ((m = RE_GREEN.exec(linhas[0])) && n === 6 && linhas[1] === '' &&
       /^Revisao: aprovado sha256=[0-9a-f]{64}$/.test(linhas[2]) && /^Revisao-Modelo: \S+$/.test(linhas[3])) {
     if (!st.pend || st.pend.teste !== m[1]) estranho('GREEN sem o RED do mesmo teste logo abaixo');
     const arqs = m[2].split(',');
     if (new Set(arqs).size !== arqs.length || arqs.some(a => deps.codigoSeguro(a) !== a)) estranho('arquivo fora de config.codigo');
+    if (arqs.some(nomeProibido)) estranho('nome proibido no GREEN: ' + arqs.find(nomeProibido));
     const tocados = mudou.map(x => x.caminho).sort();
     if (mudou.some(x => x.status !== 'A' && x.status !== 'M') || JSON.stringify(tocados) !== JSON.stringify([...arqs].sort()))
       estranho('GREEN não toca exatamente os arquivos listados');
@@ -357,6 +425,8 @@ function conferirCommitLivres(deps, c, st, livres, reservadas) {
 }
 function conferirCommits(deps, base, head, cfg = {}) {
   const livres = Array.isArray(cfg.livres) ? cfg.livres : null;
+  const testes = { pasta: pastaNormal(cfg.testes.pasta), sufixo: cfg.testes.padrao.slice(1) };
+  deps = { ...deps, testes }; // vale também para o lado do ajudante (conferirJuntar)
   let lista;
   try { lista = deps.git('rev-list', '--reverse', '--first-parent', base + '..' + head).split('\n').filter(Boolean); }
   catch (e) { recusa('commit_estranho', 'rev-list falhou'); }
@@ -369,6 +439,9 @@ function conferirCommits(deps, base, head, cfg = {}) {
     else conferirSegmento(deps, c, st);
   }
   if (st.pend) recusa('commit_estranho', st.pend.sha + ' (RED sem GREEN)');
+  // Cada RED foi conferido sozinho; dois deles (ou dois ajudantes) ainda podem pôr arquivos de mesmo nome na mesma pasta de apoio.
+  const motivo = motivoArvoreDeApoio(deps.git, head, testes);
+  if (motivo) recusa('commit_estranho', head + ' (pasta de apoio da árvore final: ' + motivo + ')');
   return st.commits;
 }
 // As sessões da entrega: os trailers Sessao dos commits que a condição 7 aceitou, sem repetição, ordenadas (vão ao registro).
@@ -635,6 +708,11 @@ async function entregar(argv, deps) {
 // lista um caminho por linha).
 const LIVRES_RESERVADOS = new Set(['.git', '.claude', 'node_modules', '.github', '.mcp.json', 'CLAUDE.md', 'package.json',
   'package-lock.json', '.npmrc']); // os PROIBIDOS do validador
+// Nomes que o balcão não grava em nenhuma pasta (GREEN e apoio do RED) e que o entregar recusa nos commits: a família acima (configuração que o npm,
+// o git, o Claude ou o GitHub executam) e os que mudam o que o git mostra ou versiona e o que a sessão lê. Fonte única, sem diferenciar maiúsculas.
+// Não entram em LIVRES_RESERVADOS: o .gitignore pode ser `livre` (quem muda é o operador).
+const PROIBIDOS = [...LIVRES_RESERVADOS, '.gitattributes', '.gitignore', '.gitmodules', 'AGENTS.md', 'CLAUDE.local.md'];
+const nomeProibido = caminho => caminho.split('/').some(parte => PROIBIDOS.some(n => n.toLowerCase() === parte.toLowerCase()));
 const LIVRES_EXEC = /\.(sh|js|mjs|cjs|ts|py)$/i;
 function casaLivre(padroes, caminho) {
   return padroes.some(p => {
@@ -689,4 +767,4 @@ function conferirLivres(padroes, mudancas, reservadas) {
   return ruins;
 }
 
-module.exports = { soAcrescenta, casaLivre, conferirLivres, mudancasForaDeHead, commitLivres, reservadasDe, entregar, lerArgv, tomarTrava, tomarTravaAssincrona, Recusa, ESPERA_TRAVA_PADRAO_MS, RE_AGENTE };
+module.exports = { LIVRES_RESERVADOS, PROIBIDOS, nomeProibido, emPastaDeApoio, pastaDeApoio, motivoApoio, motivoPastasDeApoio, motivoArvoreDeApoio, soAcrescenta, casaLivre, conferirLivres, mudancasForaDeHead, commitLivres, reservadasDe, entregar, lerArgv, tomarTrava, tomarTravaAssincrona, Recusa, ESPERA_TRAVA_PADRAO_MS, RE_AGENTE };

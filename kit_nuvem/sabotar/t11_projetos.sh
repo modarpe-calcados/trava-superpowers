@@ -95,7 +95,10 @@ muta fichas_config "deploy trocado por wrangler dev" "$FIC" "$DEP" '"deploy": ["
 muta fichas_config "raiz em outra pasta" "$FIC" '"raiz": "/home/user/worker-fichas-producao"' '"raiz": "/home/user/fichas"'
 muta fichas_config "testes na pasta errada" "$FIC" '"pasta": "test"' '"pasta": "test/vnext"'
 muta fichas_config "padrão pega ajudantes" "$FIC" '"padrao": "*.test.js"' '"padrao": "*.js"'
-muta fichas_config "codigo só vnext" "$FIC" '"codigo": ["src"]' '"codigo": ["src/vnext"]'
+muta fichas_config "codigo só vnext" "$FIC" '"codigo": ["src", "tools/vnext_candidato"]' '"codigo": ["src/vnext", "tools/vnext_candidato"]'
+muta fichas_config "codigo sem o candidato" "$FIC" '"codigo": ["src", "tools/vnext_candidato"]' '"codigo": ["src"]'
+# tools/ guarda os arquivos da própria trava (balcao.js, porta/): aberta inteira, o agente reescreveria a trava
+muta fichas_config "codigo abre tools/ inteira" "$FIC" '"codigo": ["src", "tools/vnext_candidato"]' '"codigo": ["src", "tools"]'
 muta fichas_config "comando de teste trocado" "$FIC" '"teste": ["node"]' '"teste": ["npm"]'
 muta_cmd fichas_config "config removida" "rm $FIC"
 muta painel_config "alvo = master" "$PAI" '"alvo": "main"' '"alvo": "master"'

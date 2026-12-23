@@ -5,8 +5,8 @@
   "claude": "/root/.claude",
   "alvo": "main",
   "testes": { "pasta": "test", "padrao": "*.test.js" },
-  "codigo": ["src"],
-  "extensoes": [".js"],
+  "codigo": ["src", "tools/vnext_candidato"],
+  "extensoes": [".js", ".mjs"],
   "teste": ["node"],
   "deploy": ["npx", "wrangler", "deploy"]
 }

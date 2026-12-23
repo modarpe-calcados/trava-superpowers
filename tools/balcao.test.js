@@ -2779,6 +2779,534 @@ async function provaMudaTestePassa() {
   finally { for (const p of projetos) p.fim(); }
 }
 
+// NOME PROIBIDO (23/12): em pasta de código aberta a qualquer extensão, o GREEN não grava configuração que o npm, o git,
+// o Claude ou o GitHub executam. Mesma família PROIBIDOS do config_projeto.mjs, em qualquer profundidade e caixa.
+const FAMILIA_PROIBIDA = ['.git', '.claude', 'node_modules', '.github', '.mcp.json', 'CLAUDE.md', 'package.json', 'package-lock.json', '.npmrc'];
+// Além da família do validador: mudam o que o git mostra ou versiona e o que a sessão lê. Fora do config_projeto.mjs de propósito
+// (o .gitignore pode ser `livre`: ali quem muda é o operador, não o GREEN).
+const PROIBIDOS_SO_NO_BALCAO = ['.gitattributes', '.gitignore', '.gitmodules', 'AGENTS.md', 'CLAUDE.local.md'];
+async function provaNomeProibido() {
+  let p;
+  try {
+    const bloco = /const PROIBIDOS = new Set\(\[([\s\S]*?)\]\)/.exec(fs.readFileSync(path.join(__dirname, 'config_projeto.mjs'), 'utf8'));
+    const doValidador = bloco ? [...bloco[1].matchAll(/'([^']+)'/g)].map(m => m[1]) : [];
+    confere('NOME PROIBIDO: a família provada aqui é a PROIBIDOS do config_projeto.mjs',
+      JSON.stringify([...doValidador].sort()) === JSON.stringify([...FAMILIA_PROIBIDA].sort()), JSON.stringify(doValidador));
+    const E = require('./entregar'), igual = (a, b) => JSON.stringify([...(a || [])].sort()) === JSON.stringify([...b].sort());
+    confere('NOME PROIBIDO: os reservados dos livres (entregar.js) são a mesma PROIBIDOS do config_projeto.mjs', igual(E.LIVRES_RESERVADOS, FAMILIA_PROIBIDA));
+    confere('NOME PROIBIDO: o que o balcão e o entregar não gravam é essa família mais os nomes do git e da sessão',
+      igual(E.PROIBIDOS, [...FAMILIA_PROIBIDA, ...PROIBIDOS_SO_NO_BALCAO]), JSON.stringify([...(E.PROIBIDOS || [])]));
+    p = await projetoPlano('balcao-nome-proibido-');
+    const T = 'tests/dobro.test.js', BOM = { arquivo: 'src/dobro.js', conteudo: 'module.exports = n => n * 2;\n' };
+    let x = await p.com('registrar_plano', { conteudo: '# Plano\n\n## Objetivo\nDobrar.\n\n## Alternativas\n- Multiplicar (escolhida)\n- Somar duas vezes\n\n' +
+      '## Passos\n1. Dobro - teste: ' + T + '\n' });
+    confere('NOME PROIBIDO: (preparo) plano aceito', !x.erro, x.texto);
+    x = await p.com('registrar_red', { arquivo: T, passo: 1, conteudo: "const assert = require('node:assert');\nassert.strictEqual(require('../src/dobro')(2), 4);\n" });
+    confere('NOME PROIBIDO: (preparo) RED aceito', !x.erro && /RED ACEITO/.test(x.texto), x.texto);
+    const h = p.gc('rev-parse', 'HEAD').trim();
+    const intacta = () => p.gc('rev-parse', 'HEAD').trim() === h && p.gc('status', '--porcelain', '--ignored', '--untracked-files=all', '--', 'src', 'tests') === '';
+    const pastas = ['.git', '.claude', '.github', 'node_modules'];
+    const arquivos = [...FAMILIA_PROIBIDA, ...PROIBIDOS_SO_NO_BALCAO].filter(n => !pastas.includes(n));
+    const casos = [
+      ...arquivos.flatMap(n => ['src/' + n, 'src/a/b/' + n]),
+      ...pastas.flatMap(n => ['src/' + n + '/x.js', 'src/a/' + n + '/b/x.js']),
+      'src/Package.JSON', 'src/a/PACKAGE-LOCK.json', 'src/.NpmRc', 'src/.MCP.json', 'src/claude.md', 'src/.GitAttributes', 'src/.GITIGNORE', 'src/agents.MD', 'src/Claude.Local.md', 'src/.GIT/x.js', 'src/a/.Claude/x.js', 'src/.GitHub/x.js', 'src/Node_Modules/x.js',
+      'src\\package.json', 'src/a/../package.json',
+    ];
+    for (const c of casos) {
+      x = await p.com('registrar_green', { arquivos: [BOM, { arquivo: c, conteudo: '{}\n' }] });
+      confere('NOME PROIBIDO: GREEN com ' + c + ' -> RECUSADO nome_proibido, nada gravado', x.erro && /^RECUSADO: nome_proibido/.test(x.texto) && /Nada gravado\./.test(x.texto) && intacta(), x.texto);
+    }
+    // .json comum e nomes só parecidos continuam aceitos.
+    const livres = ['src/dados.json', 'src/package.json.js', 'src/meu-package.json', 'src/git/x.js'];
+    x = await p.com('registrar_green', { arquivos: [BOM, ...livres.map(arquivo => ({ arquivo, conteudo: '{}\n' }))] });
+    confere('NOME PROIBIDO: .json comum e nome parecido -> GREEN ACEITO', !x.erro && /GREEN ACEITO/.test(x.texto) &&
+      livres.every(a => fs.existsSync(path.join(p.copia(), a))), x.texto);
+  } catch (e) { falhas++; console.log('FALHA- NOME PROIBIDO exceção: ' + e.message); }
+  finally { if (p) p.fim(); }
+}
+
+// NOME PROIBIDO NO TESTE (23/12): RED (principal e "outros") e cobertura recusam a mesma família, em qualquer componente e caixa, até em teste já versionado.
+async function provaNomeProibidoTeste() {
+  let p;
+  try {
+    p = await projetoPlano('balcao-nome-teste-');
+    fs.appendFileSync(path.join(p.r, '.git/info/exclude'), 'tools/\n');
+    const texto = (niveis, valor) => "require('node:assert').strictEqual(require('" + '../'.repeat(niveis) + "src/dobro')(2), " + valor + ');\n';
+    const V = 'tests/node_modules/v.test.js', T = 'tests/dobro.test.js';
+    fs.mkdirSync(path.join(p.r, 'tests/node_modules')); fs.writeFileSync(path.join(p.r, V), texto(2, 0)); fs.writeFileSync(path.join(p.r, T), texto(1, 0));
+    p.g('add', '-f', 'tests'); p.g('commit', '-qm', 'teste antigo em pasta proibida'); p.g('branch', '-M', 'main'); p.g('checkout', '-q', '-b', 'trabalho');
+    const novos = ['tests/node_modules/m/n.test.js', 'tests/.git/a.test.js', 'tests/a/.Claude/b.test.js', 'tests/.github/a.test.js', 'tests/Package.json/a.test.js'];
+    const muda = a => ' - muda-teste: ' + a + ' (' + HUMANO_REGRA + ')';
+    let x = await p.com('registrar_plano', { conteudo: '# Plano\n\n## Objetivo\nDobrar.\n\n## Alternativas\n- Multiplicar (escolhida)\n- Somar\n\n## Passos\n' +
+      '1. Dobro - teste: ' + T + muda(T) + muda(V) + '\n2. Cobrir - teste: ' + V + ' - cobertura: ' + V + '\n' +
+      novos.map((a, i) => (i + 3) + '. Cobrir - teste: ' + a + ' - cobertura: ' + a + '\n').join('') });
+    confere('NOME PROIBIDO TESTE: (preparo) plano aceito', !x.erro && /PLANO ACEITO/.test(x.texto), x.texto);
+    await p.com('consultar', { comando: 'git status' });
+    const foto = () => p.gc('rev-parse', 'HEAD') + p.gc('status', '--porcelain', '--ignored', '--untracked-files=all', '--', 'src', 'tests') +
+      execFileSync('find', ['src', 'tests', '-printf', '%y %p %s %T@\n'], { cwd: p.copia(), encoding: 'utf8' }).split('\n').sort().join('\n');
+    const antes = foto(), n = a => a.split('/').length - 1;
+    const recusado = async (nome, f, args) => {
+      x = await p.com(f, args);
+      confere('NOME PROIBIDO TESTE: ' + nome + ' -> RECUSADO nome_proibido, nada gravado', x.erro && /^RECUSADO: nome_proibido/.test(x.texto) && foto() === antes, x.texto);
+    };
+    for (const [i, a] of novos.entries()) {
+      await recusado('RED ' + a, 'registrar_red', { arquivo: a, conteudo: texto(n(a), 4), passo: 1 });
+      await recusado('cobertura ' + a, 'registrar_cobertura', { arquivo: a, conteudo: texto(n(a), 0), passo: i + 3 });
+    }
+    await recusado('RED (muda-teste) do já versionado ' + V, 'registrar_red', { arquivo: V, conteudo: texto(2, 4), passo: 1 });
+    await recusado('"outros" com o já versionado ' + V, 'registrar_red', { arquivo: T, conteudo: texto(1, 4), passo: 1, outros: [{ arquivo: V, conteudo: texto(2, 4) }] });
+    await recusado('cobertura do já versionado ' + V, 'registrar_cobertura', { arquivo: V, conteudo: texto(2, 0) + '// mais\n', passo: 2 });
+    x = await p.com('registrar_red', { arquivo: 'tests/meu-package.json.test.js', conteudo: texto(1, 4), passo: 1 });
+    confere('NOME PROIBIDO TESTE: nome parecido -> RED ACEITO', !x.erro && /RED ACEITO/.test(x.texto), x.texto);
+  } catch (e) { falhas++; console.log('FALHA- NOME PROIBIDO TESTE exceção: ' + e.stack); }
+  finally { if (p) p.fim(); }
+}
+
+// GREEN POR LINK (23/12): link simbólico versionado no caminho levaria a gravação para fora da pasta de código. Recusa antes de gravar qualquer arquivo.
+async function provaGreenLink() {
+  let p;
+  try {
+    p = await projetoPlano('balcao-green-link-');
+    fs.appendFileSync(path.join(p.r, '.git/info/exclude'), 'tools/\n');
+    const T = 'tests/dobro.test.js', BOM = { arquivo: 'src/dobro.js', conteudo: 'module.exports = n => n * 2;\n' };
+    fs.mkdirSync(path.join(p.r, 'src/sub'), { recursive: true }); fs.mkdirSync(path.join(p.r, 'docs')); fs.writeFileSync(path.join(p.r, 'docs/alvo.js'), 'intacto\n');
+    for (const [alvo, link] of [['../docs', 'elo'], ['../../docs', 'sub/elo'], ['../docs/alvo.js', 'solto.js'], ['../docs/nao_existe.js', 'solto2.js'], ['sub', 'dentro']])
+      fs.symlinkSync(alvo, path.join(p.r, 'src', link));
+    fs.writeFileSync(path.join(p.r, 'src/sub/a.js'), '1\n');
+    p.g('add', '-f', 'src', 'docs'); p.g('commit', '-qm', 'links versionados'); p.g('branch', '-M', 'main'); p.g('checkout', '-q', '-b', 'trabalho');
+    let x = await p.com('registrar_plano', { conteudo: '# Plano\n\n## Objetivo\nDobrar.\n\n## Alternativas\n- Multiplicar (escolhida)\n- Somar duas vezes\n\n' +
+      '## Passos\n1. Dobro - teste: ' + T + '\n' });
+    confere('GREEN LINK: (preparo) plano aceito', !x.erro, x.texto);
+    x = await p.com('registrar_red', { arquivo: T, passo: 1, conteudo: "const assert = require('node:assert');\nassert.strictEqual(require('../src/dobro')(2), 4);\n" });
+    confere('GREEN LINK: (preparo) RED aceito', !x.erro && /RED ACEITO/.test(x.texto), x.texto);
+    const foto = () => p.gc('rev-parse', 'HEAD') + p.gc('status', '--porcelain', '--ignored', '--untracked-files=all', '--', 'src', 'tests', 'docs') +
+      execFileSync('find', ['src', 'docs', '-printf', '%y %p %l %s %T@\n'], { cwd: p.copia(), encoding: 'utf8' }).split('\n').sort().join('\n');
+    const antes = foto();
+    for (const a of ['src/elo/novo.js', 'src/elo/alvo.js', 'src/sub/elo/novo.js', 'src/solto.js', 'src/solto2.js', 'src/dentro/a.js']) {
+      x = await p.com('registrar_green', { arquivos: [BOM, { arquivo: a, conteudo: 'trocado\n' }] });
+      confere('GREEN LINK: ' + a + ' -> RECUSADO link_simbolico, nada gravado', x.erro && /^RECUSADO: link_simbolico/.test(x.texto) && foto() === antes, x.texto);
+    }
+    x = await p.com('registrar_green', { arquivos: [BOM, { arquivo: 'src/sub/novo.js', conteudo: '1\n' }] });
+    confere('GREEN LINK: pasta comum ao lado dos links -> GREEN ACEITO', !x.erro && /GREEN ACEITO/.test(x.texto), x.texto);
+  } catch (e) { falhas++; console.log('FALHA- GREEN LINK exceção: ' + e.stack); }
+  finally { if (p) p.fim(); }
+}
+
+// NOME COM CONTROLE (23/12): quebra de linha (ou outro caractere de controle) no nome forjava linha no corpo do commit. Ninguém grava nome assim, e o
+// teste fresco da entrega reprova, em vez de pular, um teste já versionado com nome assim.
+const CONTROLES = { '\\n': '\n', '\\r': '\r', '\\t': '\t', '\\x01': '\x01', DEL: '\x7f', 'U+0085': '\u0085', 'U+2028': '\u2028', 'U+2029': '\u2029' };
+async function provaNomeControle() {
+  let p;
+  try {
+    p = await projetoPlano('balcao-nome-controle-');
+    fs.appendFileSync(path.join(p.r, '.git/info/exclude'), 'tools/\n');
+    p.g('branch', '-M', 'main'); p.g('checkout', '-q', '-b', 'trabalho');
+    const T = 'tests/dobro.test.js', FALHA = "require('node:assert').strictEqual(require('../src/dobro')(2), 4);\n", BOM = { arquivo: 'src/dobro.js', conteudo: 'module.exports = n => n * 2;\n' };
+    const plano = mais => p.com('registrar_plano', { conteudo: '# Plano\n\n## Objetivo\nDobrar.\n\n## Alternativas\n- Multiplicar (escolhida)\n- Somar\n\n## Passos\n1. Dobro - teste: ' + T + mais + '\n' });
+    let x = await plano('');
+    confere('NOME CONTROLE: (preparo) plano aceito', !x.erro && /PLANO ACEITO/.test(x.texto), x.texto);
+    await p.com('consultar', { comando: 'git status' });
+    const foto = () => p.gc('rev-parse', 'HEAD') + execFileSync('find', ['src', 'tests', '-printf', '%y %p %s %T@\n'], { cwd: p.copia(), encoding: 'utf8' }).split('\n').sort().join('\n');
+    const recusado = async (nome, f, args) => {
+      const antes = foto(); x = await p.com(f, args);
+      confere('NOME CONTROLE: ' + nome + ' -> RECUSADO fora_do_escopo, nada gravado', x.erro && /^RECUSADO: fora_do_escopo/.test(x.texto) && foto() === antes, x.texto);
+    };
+    for (const [nome, c] of Object.entries(CONTROLES)) {
+      const ruim = 'tests/a' + c + 'Apoio: b.test.js';
+      await recusado('RED com ' + nome, 'registrar_red', { arquivo: ruim, conteudo: FALHA, passo: 1 });
+      await recusado('"outros" com ' + nome, 'registrar_red', { arquivo: T, conteudo: FALHA, passo: 1, outros: [{ arquivo: ruim, conteudo: FALHA }] });
+      await recusado('cobertura com ' + nome, 'registrar_cobertura', { arquivo: ruim, conteudo: FALHA, passo: 1 });
+    }
+    x = await p.com('registrar_red', { arquivo: T, conteudo: FALHA, passo: 1 });
+    confere('NOME CONTROLE: (preparo) RED ACEITO', !x.erro && /RED ACEITO/.test(x.texto), x.texto);
+    for (const [nome, c] of Object.entries(CONTROLES)) await recusado('GREEN com ' + nome, 'registrar_green', { arquivos: [BOM, { arquivo: 'src/a' + c + 'b.js', conteudo: '1\n' }] });
+    x = await p.com('registrar_green', { arquivos: [BOM, { arquivo: 'src/ação útil.js', conteudo: '1\n' }] });
+    confere('NOME CONTROLE: acento e espaço continuam aceitos no GREEN', !x.erro && /GREEN ACEITO/.test(x.texto), x.texto);
+    // Teste fresco: o teste reprovaria (process.exit(3)); com nome comum ou com controle, a entrega não pode passar.
+    for (const [nome, arq] of [['nome comum', 'tests/z.test.js'], ['nome com \\n', 'tests/z\nz.test.js']]) {
+      const r = path.join(p.base, 'fresco-' + nome.length); fs.mkdirSync(path.join(r, 'tests'), { recursive: true });
+      const g = (...a) => execFileSync('git', ['-C', r, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+      fs.writeFileSync(path.join(r, 'tests/a.test.js'), '1;\n'); g('init', '-q'); g('add', '-A'); g('commit', '-qm', 'base');
+      const base = g('rev-parse', 'HEAD').trim(), bom = depsDaEntrega(p, r, 'deps.fresco(' + JSON.stringify(base) + ')');
+      confere('NOME CONTROLE: (preparo) teste fresco passa sem o teste ruim', bom.valor && bom.valor.rc === 0, bom.saida);
+      fs.writeFileSync(path.join(r, arq), 'process.exit(3);\n'); g('add', '-A'); g('commit', '-qm', 'ruim');
+      const ruim = depsDaEntrega(p, r, 'deps.fresco(' + JSON.stringify(g('rev-parse', 'HEAD').trim()) + ')');
+      confere('NOME CONTROLE: teste fresco não pula teste já versionado: ' + nome, ruim.valor && ruim.valor.rc !== 0, ruim.saida);
+    }
+  } catch (e) { falhas++; console.log('FALHA- NOME CONTROLE exceção: ' + e.stack); }
+  finally { if (p) p.fim(); }
+}
+// REVISÃO FINAL VÊ TUDO (23/12): byte NUL no apoio ou no código fazia o diff mostrar só "Binary files differ" ao revisor final. O diff é só das pastas
+// da config: binário grande já versionado que não mudou, ou que mudou fora delas, não entra nem estoura o limite de saída do git (1 MiB).
+async function provaRevisaoFinalTexto() {
+  let p;
+  try {
+    p = await projetoPlano('balcao-final-texto-');
+    const r = path.join(p.base, 'final'), grande = () => crypto.randomBytes(3 * MB);
+    const g = (...a) => execFileSync('git', ['-C', r, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+    const grava = (a, c) => { fs.mkdirSync(path.dirname(path.join(r, a)), { recursive: true }); fs.writeFileSync(path.join(r, a), c); };
+    for (const a of ['src/logo.png', 'tests/foto.png', 'docs/video.bin']) grava(a, grande());
+    grava('src/a.js', '1;\n'); g('init', '-q'); g('add', '-A'); g('commit', '-qm', 'base');
+    const base = g('rev-parse', 'HEAD').trim();
+    grava('tests/a.apoio/dados.json', '{ "x": "\0 SEGREDO_DO_APOIO" }\n'); grava('src/a.js', '2; // \0 SEGREDO_DO_CODIGO\n'); grava('docs/video.bin', grande());
+    g('add', '-A'); g('commit', '-qm', 'com NUL');
+    const e = depsDaEntrega(p, r, 'deps.revisaoFinal(' + JSON.stringify(base) + ', ' + JSON.stringify(g('rev-parse', 'HEAD').trim()) + ')');
+    const ped = (e.pedidos && e.pedidos[0] && e.pedidos[0].usuario) || '';
+    confere('REVISÃO FINAL: o pedido sai mesmo com binário grande versionado (parado nas pastas da config, mudado fora delas)', !!ped && !e.erro, (e.erro || '') + e.saida);
+    confere('REVISÃO FINAL: o diff dos testes traz o conteúdo do apoio com byte NUL', /^\+.*SEGREDO_DO_APOIO/m.test(ped), ped.slice(0, 1500));
+    confere('REVISÃO FINAL: o diff do código traz a linha com byte NUL', /^\+2;.*SEGREDO_DO_CODIGO/m.test(ped) && !/^Binary files /m.test(ped), ped.slice(0, 1500));
+  } catch (e) { falhas++; console.log('FALHA- REVISÃO FINAL exceção: ' + e.stack); }
+  finally { if (p) p.fim(); }
+}
+// Avalia `expr` com as deps reais que o entregarCli monta (fresco, revisaoFinal) sobre o repositório `r`, com o revisor trocado por um que guarda o
+// pedido e aprova. Devolve { valor, pedidos, saida }.
+function depsDaEntrega(p, r, expr) {
+  const FILHO = `
+    const path = require('path'), Module = require('module'), { AsyncLocalStorage } = require('async_hooks');
+    const [balcaoJs, repo, expr] = process.argv.slice(1), pEnt = require.resolve(path.join(path.dirname(balcaoJs), 'entregar.js'));
+    let deps = null; const pedidos = [], real = require(pEnt);
+    require.cache[pEnt].exports = { ...real, entregar: (argv, d) => { deps = d; return new Promise(() => {}); } };
+    process.argv.push('--projeto', 'x');
+    require(balcaoJs).entregarCli(['--entregar', '--projeto', 'x'], async pedido => { pedidos.push(pedido); throw new Error('só guarda o pedido'); });
+    const orig = AsyncLocalStorage.prototype.getStore;
+    AsyncLocalStorage.prototype.getStore = function () { const s = orig.call(this); return { raiz: repo, ...(s || {}), pastas: { codigo: ['src'], testes: 'tests', sufixo: '.test.js', opcoes: [] } }; };
+    Promise.resolve().then(() => eval(expr)).then(v => ({ valor: v }), e => ({ erro: String(e && e.message).slice(0, 600) }))
+      .then(o => process.stdout.write('\\n@@' + JSON.stringify({ ...o, pedidos }), () => process.exit(0)));`;
+  const s = spawnSync(process.execPath, ['-e', FILHO, path.join(path.dirname(p.falso), 'balcao.js'), r, expr], { encoding: 'utf8', timeout: 60000, env: { ...p.env }, maxBuffer: 256 * MB });
+  const saida = (s.stdout + s.stderr).slice(0, 1500);
+  try { return { ...JSON.parse(s.stdout.slice(s.stdout.lastIndexOf('\n@@') + 3)), saida }; } catch (e) { return { saida }; }
+}
+
+// TESTE POR LINK (23/12): RED (principal e "outros") e cobertura também recusam link simbólico versionado no caminho: gravavam fora da pasta de testes.
+async function provaTesteLink() {
+  let p;
+  try {
+    p = await projetoPlano('balcao-teste-link-');
+    fs.appendFileSync(path.join(p.r, '.git/info/exclude'), 'tools/\n');
+    const FALHA = "require('node:assert').strictEqual(require('../src/dobro')(2), 4);\n", PASSA = FALHA.replace('4);', '0);');
+    fs.mkdirSync(path.join(p.r, 'docs')); fs.writeFileSync(path.join(p.r, 'docs/alvo.test.js'), PASSA);
+    for (const [alvo, link] of [['../docs', 'elo'], ['../docs/nao_existe.test.js', 'solto.test.js']]) fs.symlinkSync(alvo, path.join(p.r, 'tests', link));
+    p.g('add', '-f', 'tests', 'docs'); p.g('commit', '-qm', 'links versionados'); p.g('branch', '-M', 'main'); p.g('checkout', '-q', '-b', 'trabalho');
+    const A = 'tests/elo/novo.test.js', S = 'tests/solto.test.js', V = 'tests/elo/alvo.test.js';
+    let x = await p.com('registrar_plano', { conteudo: '# Plano\n\n## Objetivo\nDobrar.\n\n## Alternativas\n- Multiplicar (escolhida)\n- Somar\n\n## Passos\n' +
+      '1. Dobro - teste: ' + A + ' - muda-teste: ' + V + ' (' + HUMANO_REGRA + ')\n2. Cobrir - teste: ' + A + ' - cobertura: ' + A + '\n3. Cobrir - teste: ' + S + ' - cobertura: ' + S + '\n' });
+    confere('TESTE LINK: (preparo) plano aceito', !x.erro && /PLANO ACEITO/.test(x.texto), x.texto);
+    await p.com('consultar', { comando: 'git status' });
+    const foto = () => p.gc('rev-parse', 'HEAD') + p.gc('status', '--porcelain', '--ignored', '--untracked-files=all', '--', 'src', 'tests', 'docs') +
+      execFileSync('find', ['src', 'docs', 'tests', '-printf', '%y %p %l %s %T@\n'], { cwd: p.copia(), encoding: 'utf8' }).split('\n').sort().join('\n');
+    const antes = foto();
+    const casos = [
+      ['RED em pasta que é link', 'registrar_red', { arquivo: A, conteudo: FALHA, passo: 1 }],
+      ['RED em arquivo que é link', 'registrar_red', { arquivo: S, conteudo: FALHA, passo: 1 }],
+      ['teste em "outros" por link', 'registrar_red', { arquivo: 'tests/dobro.test.js', conteudo: FALHA, passo: 1, outros: [{ arquivo: V, conteudo: FALHA }] }],
+      ['cobertura em pasta que é link', 'registrar_cobertura', { arquivo: A, conteudo: PASSA, passo: 2 }],
+      ['cobertura em arquivo que é link', 'registrar_cobertura', { arquivo: S, conteudo: PASSA, passo: 3 }]];
+    for (const [nome, f, args] of casos) {
+      x = await p.com(f, args);
+      confere('TESTE LINK: ' + nome + ' -> RECUSADO link_simbolico, nada gravado (nem em docs)', x.erro && /^RECUSADO: link_simbolico/.test(x.texto) && foto() === antes, x.texto);
+    }
+    x = await p.com('registrar_red', { arquivo: 'tests/dobro.test.js', conteudo: FALHA, passo: 1 });
+    confere('TESTE LINK: teste comum ao lado dos links -> RED ACEITO', !x.erro && /RED ACEITO/.test(x.texto), x.texto);
+  } catch (e) { falhas++; console.log('FALHA- TESTE LINK exceção: ' + e.stack); }
+  finally { if (p) p.fim(); }
+}
+
+// IGNORADO PELO GIT (23/12): a limpeza nunca apaga arquivo que o git ignora (node_modules, banco local, segredo), nem nas pastas da config.
+// Por isso RED, apoio, cobertura e GREEN recusam caminho ignorado antes de gravar: o que o balcão grava é sempre visível para a limpeza.
+// Arquivo já versionado não conta como ignorado, mesmo casando com o .gitignore.
+async function provaIgnorado() {
+  let p, cli2;
+  try {
+    p = await projetoPlano('balcao-ignorado-');
+    const escreve = (dir, a, c) => { fs.mkdirSync(path.dirname(path.join(dir, a)), { recursive: true }); fs.writeFileSync(path.join(dir, a), c); };
+    const T = 'tests/dobro.test.js', VT = 'tests/segredo_velho.test.js', VC = 'src/segredo_velho.js', COB = 'tests/segredo_cob.test.js';
+    fs.appendFileSync(path.join(p.r, '.git/info/exclude'), 'tools/\n');
+    escreve(p.r, '.gitignore', 'node_modules/\n.wrangler/\nsegredo*\n');
+    escreve(p.r, VC, 'module.exports = () => 3;\n');
+    escreve(p.r, VT, "require('node:assert').strictEqual(require('../src/segredo_velho')(), 3);\n");
+    p.g('add', '-f', '.gitignore', VC, VT); p.g('commit', '-qm', 'ignorados'); p.g('branch', '-M', 'main'); p.g('checkout', '-q', '-b', 'trabalho');
+    let x = await p.com('registrar_plano', { conteudo: '# Plano\n\n## Objetivo\nDobrar.\n\n## Alternativas\n- Multiplicar (escolhida)\n- Somar\n\n## Passos\n' +
+      '1. Dobro - teste: ' + T + '\n2. Cobrir - teste: ' + COB + ' - cobertura: ' + COB + '\n3. Velho - teste: ' + VT + ' - muda-teste: ' + VT + ' (' + HUMANO_REGRA + ')\n' });
+    confere('IGNORADO: (preparo) plano aceito', !x.erro && /PLANO ACEITO/.test(x.texto), x.texto);
+    x = await p.com('consultar', { comando: 'git status' });
+    confere('IGNORADO: (preparo) 1ª chamada do ajudante cria a cópia', !!p.copia(), x.texto);
+    const guardados = ['src', 'tests'].flatMap(d => [d + '/node_modules/m/index.js', d + '/.wrangler/state/v3/d1/banco.sqlite', d + '/segredo_local.js']);
+    const PASSA = "require('node:assert').strictEqual(require('../src/dobro')(2), 0);\n", FALHA = PASSA.replace('0);', '4);');
+    const BOM = { arquivo: 'src/dobro.js', conteudo: 'module.exports = n => n * 2;\n' }, RUIM = { arquivo: 'src/dobro.js', conteudo: 'module.exports = n => 5;\n' };
+    const lugares = [['cópia do ajudante', p.copia(), undefined], ['RAIZ', p.r, {}]];
+    for (const [nome, dir, extra] of lugares) {
+      const L = 'IGNORADO (' + nome + '): ', g = (...a) => execFileSync('git', ['-C', dir, '-c', 'safe.directory=*', ...a], { encoding: 'utf8' });
+      const com = (f, args) => p.com(f, args, extra);
+      for (const a of guardados) escreve(dir, a, 'guardado ' + a + '\n');
+      const faltam = () => guardados.filter(a => { try { return fs.readFileSync(path.join(dir, a), 'utf8') !== 'guardado ' + a + '\n'; } catch (e) { return true; } });
+      const ficam = quando => confere(L + 'node_modules, .wrangler/state e arquivo local ficam depois de ' + quando, faltam().length === 0, faltam().join(' '));
+      const foto = () => g('rev-parse', 'HEAD') + g('status', '--porcelain', '--ignored', '--untracked-files=all', '--', 'src', 'tests');
+      confere(L + '(preparo) o git comum não vê os guardados', g('status', '--porcelain', '--', 'src', 'tests') === '');
+      escreve(dir, 'src/sobra.js', 'x\n'); escreve(dir, 'tests/nova/sobra.js', 'x\n');
+      await com('consultar', { comando: 'git status' });
+      confere(L + 'a sobra que o git vê some no consultar', !fs.existsSync(path.join(dir, 'src/sobra.js')) && !fs.existsSync(path.join(dir, 'tests/nova')));
+      ficam('consultar');
+      const antes = foto();
+      x = await com('registrar_red', { arquivo: T, conteudo: PASSA, passo: 1 });
+      confere(L + '(preparo) RED que passa sem código novo → RECUSADO depois de gravar', x.erro && /PASSOU sem código novo/.test(x.texto) && foto() === antes, x.texto);
+      ficam('RED recusado');
+      const recusado = async (oque, f, args) => {
+        const h = foto(), y = await com(f, args);
+        confere(L + oque + ' em caminho ignorado → RECUSADO, nada gravado', y.erro && /^RECUSADO: caminho_ignorado/.test(y.texto) && foto() === h && faltam().length === 0, y.texto);
+      };
+      await recusado('RED', 'registrar_red', { arquivo: 'tests/segredo_novo.test.js', conteudo: FALHA, passo: 1 });
+      await recusado('RED dentro de .wrangler/state', 'registrar_red', { arquivo: 'tests/.wrangler/state/a.test.js', conteudo: FALHA, passo: 1 });
+      await recusado('apoio do RED', 'registrar_red', { arquivo: T, conteudo: FALHA, passo: 1, outros: [{ arquivo: 'tests/dobro.apoio/segredo.json', conteudo: '{}\n' }] });
+      await recusado('cobertura', 'registrar_cobertura', { arquivo: COB, conteudo: PASSA, passo: 2 });
+      x = await com('registrar_red', { arquivo: T, conteudo: FALHA, passo: 1 });
+      confere(L + '(preparo) RED ACEITO', !x.erro && /RED ACEITO/.test(x.texto), x.texto);
+      x = await com('registrar_green', { arquivos: [RUIM] });
+      confere(L + '(preparo) GREEN que não passa → RECUSADO depois de gravar', x.erro && !/caminho_ignorado/.test(x.texto) && fs.readFileSync(path.join(dir, BOM.arquivo), 'utf8') === 'module.exports = n => 0;\n', x.texto);
+      ficam('GREEN recusado');
+      // O último nome casa como curinga com o versionado segredo_velho.js, mas é outro arquivo, ignorado.
+      for (const a of ['src/segredo_novo.js', 'src/segredo_local.js', 'src/.wrangler/state/x.js', 'src/segredo_[v]elho.js'])
+        await recusado('GREEN (' + a + ')', 'registrar_green', { arquivos: [BOM, { arquivo: a, conteudo: 'trocado\n' }] });
+      x = await com('registrar_green', { arquivos: [BOM, { arquivo: VC, conteudo: 'module.exports = () => 3; // igual\n' }] });
+      confere(L + 'GREEN em arquivo já versionado que casa com o .gitignore → ACEITO', !x.erro && /GREEN ACEITO/.test(x.texto) && g('show', 'HEAD:' + VC).includes('// igual'), x.texto);
+      x = await com('registrar_red', { arquivo: VT, conteudo: "require('node:assert').strictEqual(require('../src/segredo_velho')(), 5);\n", passo: 3 });
+      confere(L + 'RED (muda-teste) em teste já versionado que casa com o .gitignore → ACEITO', !x.erro && /RED ACEITO/.test(x.texto), x.texto);
+      ficam('RED e GREEN aceitos');
+    }
+    p.cli.proc.kill();
+    cli2 = clienteMcp(process.execPath, [p.falso], { cwd: p.r, env: p.env });
+    await cli2.chamar('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'teste', version: '1' } });
+    for (const [nome, dir, extra] of lugares) {
+      escreve(dir, 'src/sobra.js', 'x\n');
+      const args = { comando: 'git status' }, id = despachar('consultar', args, p.env, extra).id;
+      await cli2.chamar('tools/call', { name: 'consultar', arguments: args, _meta: { 'claudecode/toolUseId': id } });
+      const faltam = guardados.filter(a => !fs.existsSync(path.join(dir, a)));
+      confere('IGNORADO (' + nome + '): depois de reiniciar o servidor a sobra visível some e os ignorados ficam',
+        !fs.existsSync(path.join(dir, 'src/sobra.js')) && faltam.length === 0, faltam.join(' '));
+    }
+  } catch (e) { falhas++; console.log('FALHA- IGNORADO exceção: ' + e.stack); }
+  finally { if (cli2) try { cli2.proc.kill(); } catch (e) {} if (p) p.fim(); }
+}
+
+// APOIO DO RED (23/12): "outros" também leva arquivo de APOIO (ajudante, fixture), só na pasta PRÓPRIA do teste principal:
+// tests/foo.test.js → tests/foo.apoio/, sem subpasta, só arquivo novo, extensão numa lista fechada, nome sem outro ponto e sem dois
+// arquivos de mesmo nome (a regra é uma função do entregar.js; a tabela de nomes está em entregar.test.js). RED recusado: nada no disco.
+const HUMANO_REGRA = 'MUDAR_REGRA_OK: o limite muda de 3 para 5';
+async function projetoApoio(prefixo, links = {}) {
+  const p = await projetoPlano(prefixo);
+  fs.appendFileSync(path.join(p.r, '.git/info/exclude'), 'tools/\n'); // o balcão da fixture mora em tools/
+  const grava = (a, c) => { fs.mkdirSync(path.dirname(path.join(p.r, a)), { recursive: true }); fs.writeFileSync(path.join(p.r, a), c); };
+  grava('tests/util_velho.js', 'exports.limite = 3;\n');
+  grava('tests/lim.test.js', "require('node:assert').strictEqual(require('../src/lim')(), require('./util_velho').limite);\n");
+  grava('tests/velho.test.js', "require('node:assert').strictEqual(require('../src/lim')(), require('./velho.apoio/dados.json').limite);\n");
+  grava('tests/velho.apoio/dados.json', '{ "limite": 3 }\n');
+  grava('tests/casos/b.json', '{ "limite": 3 }\n');
+  grava('tests/casos.test.js', "const a = require('node:fs').readdirSync(__dirname + '/casos').sort()[0];\n" +
+    "require('node:assert').strictEqual(require('../src/lim')(), require('./casos/' + a).limite);\n");
+  grava('src/lim.js', 'module.exports = () => 3;\n');
+  grava('src/teto.js', 'module.exports = () => 3;\n');
+  grava('tests/teto.test.js', "require('node:assert').strictEqual(require('../src/teto')(), 3);\n");
+  grava('.gitignore', 'segredo*\n');
+  for (const [de, alvo] of Object.entries(links)) fs.symlinkSync(alvo, path.join(p.r, de));
+  p.g('add', '.'); p.g('commit', '-qm', 'aprovados'); p.g('branch', '-M', 'main'); p.g('checkout', '-q', '-b', 'trabalho');
+  p.sha = t => crypto.createHash('sha256').update(t).digest('hex');
+  p.ler = a => { try { return fs.readFileSync(path.join(p.copia(), a), 'utf8'); } catch (e) { return null; } };
+  p.arvore = () => p.copia() ? execFileSync('find', ['tests', 'src', '-printf', '%y %p\n'], { cwd: p.copia(), encoding: 'utf8' }).split('\n').sort().join('\n') : '';
+  p.corpo = () => p.gc('log', '-1', '--format=%B').trim().split('\n');
+  p.red = (arquivo, conteudo, passo, outros, mais) => p.com('registrar_red', { arquivo, conteudo, passo, outros, ...(mais || {}) });
+  p.green = (arquivo, conteudo) => p.com('registrar_green', { arquivo, conteudo });
+  p.plano = passos => p.com('registrar_plano', { conteudo: '# Plano\n\n## Objetivo\nRegra nova.\n\n## Alternativas\n- Fazer (escolhida)\n- Manter\n\n## Passos\n' + passos });
+  // Foto do que a recusa não pode mudar: HEAD, árvore (pastas inclusive) e conteúdo (ignorados também).
+  p.foto = () => p.gc('rev-parse', 'HEAD') + p.arvore() + p.gc('status', '--porcelain', '--ignored', '--untracked-files=all', '--', 'src', 'tests');
+  return p;
+}
+async function provaApoioRed() {
+  let p;
+  try {
+    p = await projetoApoio('balcao-apoio-');
+    const T = 'tests/dobro.test.js', P = 'tests/dobro.apoio/', U = P + 'util_novo.js', F = P + 'novo.json', Q = P + 'base.sql', X = P + 'nota.txt';
+    const TXT = "const assert = require('node:assert');\nconst { caso } = require('./dobro.apoio/util_novo');\nconst f = require('./dobro.apoio/novo.json');\n" +
+      "assert.strictEqual(require('../src/dobro')(caso(f.n)), f.esperado);\n";
+    const uJs = { arquivo: U, conteudo: 'exports.caso = n => n; // APOIO_UTIL_7c\n' };
+    const fJson = { arquivo: F, conteudo: '{ "n": 2, "esperado": 4, "marca": "APOIO_JSON_7c" }\n' };
+    const desc = JSON.stringify((await p.cli.chamar('tools/list', {})).result.tools.find(t => t.name === 'registrar_red'));
+    confere('APOIO: a descrição do registrar_red diz a pasta própria e que é só arquivo novo', /foo\.apoio\//.test(desc) && /só arquivo novo/.test(desc), desc.slice(0, 200));
+    let x = await p.plano('1. Dobro - teste: ' + T + '\n' +
+      '2. Velho - teste: tests/velho.test.js - muda-teste: tests/velho.test.js (' + HUMANO_REGRA + ')\n');
+    confere('APOIO: (preparo) plano aceito', !x.erro && /PLANO ACEITO/.test(x.texto), x.texto);
+    await p.red(T, 'assert(;\n', 1); // a 1ª chamada cria a cópia; daqui em diante, recusa = mesma foto
+    const antes = p.foto();
+    const recusado = async (nome, marca, outros, { teste = T, txt = TXT, passo = 1 } = {}) => {
+      const y = await p.red(teste, txt, passo, outros);
+      confere('APOIO: ' + nome + ' -> RECUSADO, nada no disco', y.erro && marca.test(y.texto) && p.foto() === antes, y.texto);
+    };
+    const so = arquivo => [uJs, fJson, { arquivo, conteudo: '{}\n' }];
+    // A. Lugar: só a pasta própria do teste principal, sem subpasta e sem outra forma de escrever o caminho.
+    for (const a of ['src/util.json', 'util.json', '/tmp/util.json', 'tests/util.json', 'tests/util_novo.js', 'tests/fixtures/novo.json', 'tests/lim.apoio/x.json',
+      'tests/dobro.apoio', P, P + 'sub/x.json', P + '../util.json', './' + P + 'x.json', 'tests//dobro.apoio/x.json', 'tests\\dobro.apoio\\x.json', 'tests/Dobro.apoio/x.json'])
+      await recusado('lugar ' + JSON.stringify(a), /^RECUSADO: fora_do_escopo/, so(a));
+    // C. Nome e extensão.
+    for (const n of ['x', 'x.md', 'x.sh', 'x.node', 'x.JSON', 'a.b.json', '.oculto.json', 'a b.json', 'a\nMuda-teste: b.json', 'x.test.js', 'index.js', 'Index.json'])
+      await recusado('nome ' + JSON.stringify(n), /^RECUSADO: fora_do_escopo/, so(P + n));
+    for (const n of ['package.json', 'Package-Lock.json', '.gitattributes', '.gitignore', '.npmrc', 'CLAUDE.md'])
+      await recusado('nome proibido ' + n, /^RECUSADO: nome_proibido/, so(P + n));
+    await recusado('teste dentro de uma pasta de apoio', /^RECUSADO: fora_do_escopo/, [], { teste: P + 'x.test.js' });
+    // B e D. Só arquivo novo, e nunca o mesmo nome (sem extensão) de outro da pasta, no HEAD ou no mesmo RED.
+    const velho = arquivo => [[{ arquivo, conteudo: 'module.exports = { limite: 5 };\n' }], { teste: 'tests/velho.test.js', txt: "require('node:assert').strictEqual(1, 2);\n", passo: 2 }];
+    await recusado('apoio que já existe no HEAD, mesmo com o teste em muda-teste', /^RECUSADO: apoio_existente/, ...velho('tests/velho.apoio/dados.json'));
+    await recusado('apoio novo na frente do que está no HEAD (dados.js × dados.json)', /^RECUSADO: apoio_repetido/, ...velho('tests/velho.apoio/dados.js'));
+    await recusado('idem com outra caixa', /^RECUSADO: apoio_repetido/, ...velho('tests/velho.apoio/DADOS.cjs'));
+    await recusado('dois apoios de mesmo nome no mesmo RED', /^RECUSADO: apoio_repetido/, [uJs, fJson, { arquivo: P + 'Util_Novo.json', conteudo: '{}\n' }]);
+    // F. Recusa ou pane: nada fica.
+    await recusado('apoio ignorado pelo git', /^RECUSADO: caminho_ignorado/, so(P + 'segredo.txt'));
+    await recusado('apoio sem conteúdo', /informe "conteudo"/, [uJs, { arquivo: F, conteudo: '' }]);
+    await recusado('RED que passa sem código novo', /PASSOU sem código novo/, [uJs, fJson], { txt: "require('./dobro.apoio/util_novo');\n" });
+    await recusado('RED com erro de carga', /não por asserção/, [uJs, fJson], { txt: TXT + 'assert(;\n' });
+    await recusado('pane no meio da gravação', /erro interno/, [uJs, fJson, { arquivo: P + 'a'.repeat(300) + '.json', conteudo: '{}\n' }]);
+    // RED com ajudante e fixtures novos: tudo no mesmo commit.
+    const outros = [uJs, fJson, { arquivo: Q, conteudo: 'select 1; -- APOIO_SQL_7c\n' }];
+    x = await p.red(T, TXT, 1, outros);
+    let corpo = p.corpo();
+    confere('APOIO: RED com ajudante .js, fixture .json e .sql -> RED ACEITO', !x.erro && /RED ACEITO/.test(x.texto), x.texto);
+    confere('APOIO: teste e apoios no MESMO commit RED', p.gc('show', '--name-status', '--format=', 'HEAD').trim().split('\n').sort().join('|') === [T, ...outros.map(o => o.arquivo)].map(a => 'A\t' + a).sort().join('|') &&
+      outros.every(o => p.ler(o.arquivo) === o.conteudo), p.gc('show', '--name-status', '--format=', 'HEAD'));
+    confere('APOIO: o commit leva "Apoio: <arquivo> sha256=<h>"', outros.every(o => corpo.includes('Apoio: ' + o.arquivo + ' sha256=' + p.sha(o.conteudo))), corpo.join(' | '));
+    // corrige: o apoio do RED pendente já está no HEAD e não muda; apoio novo entra, e os do RED anterior continuam cobertos.
+    const h1 = p.foto();
+    x = await p.red(T, TXT + '// 2\n', 1, [{ ...fJson, conteudo: '{ "n": 0, "esperado": 0 }\n' }], { corrige: 'fixture' });
+    confere('APOIO: corrige que muda apoio já no HEAD -> RECUSADO apoio_existente', x.erro && /^RECUSADO: apoio_existente/.test(x.texto) && p.foto() === h1 && p.ler(F) === fJson.conteudo && p.ler(T) === TXT, x.texto);
+    x = await p.red(T, TXT + '// 2\n', 1, [{ arquivo: P + 'NOVO.cjs', conteudo: '1\n' }], { corrige: 'sombra' });
+    confere('APOIO: corrige com apoio de nome igual ao do RED pendente -> RECUSADO apoio_repetido', x.erro && /^RECUSADO: apoio_repetido/.test(x.texto) && p.foto() === h1, x.texto);
+    x = await p.red(T, TXT.replace('f.esperado', 'f.esperado - 4'), 1, [{ arquivo: X, conteudo: 'nota\n' }], { corrige: 'nota' });
+    confere('APOIO: corrige recusado apaga o apoio novo e devolve o RED', x.erro && /PASSOU/.test(x.texto) && p.foto() === h1 && p.ler(X) === null && p.ler(T) === TXT, x.texto);
+    x = await p.red(T, TXT, 1, [{ arquivo: X, conteudo: 'nota APOIO_TXT_7c\n' }], { corrige: 'faltou a nota' });
+    corpo = p.corpo();
+    confere('APOIO: corrige com apoio novo -> RED ACEITO, com as linhas Apoio dos anteriores', !x.erro && [U, F, Q, X].every(a => corpo.some(l => l.startsWith('Apoio: ' + a + ' sha256='))), x.texto + corpo.join(' | '));
+    // GREEN: não toca na pasta de testes; apoio mexido (antes ou durante) barra; o revisor vê os apoios.
+    const h2 = p.gc('rev-parse', 'HEAD').trim(), BOM = 'module.exports = n => n * 2;\n';
+    x = await p.com('registrar_green', { arquivos: [{ arquivo: 'src/dobro.js', conteudo: BOM }, uJs] });
+    confere('APOIO: GREEN que toca no apoio -> RECUSADO fora_do_escopo', x.erro && /fora_do_escopo/.test(x.texto) && p.gc('rev-parse', 'HEAD').trim() === h2, x.texto);
+    p.gc('update-index', '--assume-unchanged', F); // sem isto o balcão restaura a pasta antes de conferir
+    fs.writeFileSync(path.join(p.copia(), F), '{ "n": 0, "esperado": 0 }\n');
+    x = await p.green('src/dobro.js', BOM);
+    confere('APOIO: apoio alterado fora do balcão -> GREEN bloqueado', x.erro && x.texto.includes(F) && /alterado fora do balcão/.test(x.texto) && p.gc('rev-parse', 'HEAD').trim() === h2, x.texto);
+    p.gc('update-index', '--no-assume-unchanged', F); p.gc('checkout', '-q', 'HEAD', '--', F);
+    fs.chmodSync(path.join(p.copia(), F), 0o666); // apoio gravável pelo usuário que roda o teste
+    x = await p.green('src/dobro.js', "const fs = require('fs');\nmodule.exports = n => { fs.writeFileSync(require('path').join(__dirname, '../" + F + "'), '{}'); return n * 2; };\n");
+    confere('APOIO: código que reescreve o apoio durante o teste -> GREEN RECUSADO, apoio devolvido', x.erro && x.texto.includes(F) && /mudou durante a execução/.test(x.texto) && p.gc('rev-parse', 'HEAD').trim() === h2 && p.ler(F) === fJson.conteudo, x.texto);
+    x = await p.green('src/dobro.js', BOM);
+    confere('APOIO: GREEN com os apoios intactos -> ACEITO', !x.erro && /GREEN ACEITO/.test(x.texto), x.texto);
+    let ped = ''; try { ped = JSON.parse(fs.readFileSync(path.join(path.dirname(p.falso), 'balcao.falso.pedido'), 'utf8')).pedido.usuario; } catch (e) { /* confere abaixo */ }
+    confere('APOIO: o revisor do GREEN vê o caminho e o conteúdo de cada apoio do RED', [[U, 'APOIO_UTIL_7c'], [F, 'APOIO_JSON_7c'], [Q, 'APOIO_SQL_7c'], [X, 'APOIO_TXT_7c']].every(([a, m]) => ped.includes(a) && ped.includes(m)), ped.slice(0, 600));
+    // D no juntar: a RAIZ ganhou, por outro caminho, um arquivo de mesmo nome na pasta; só a árvore juntada mostra os dois.
+    fs.mkdirSync(path.join(p.r, P), { recursive: true }); fs.writeFileSync(path.join(p.r, P, 'UTIL_NOVO.cjs'), '1\n');
+    p.g('add', P); p.g('commit', '-qm', 'por fora');
+    const raiz1 = p.g('rev-parse', 'HEAD');
+    x = await p.com('juntar', { agentes: [AGENTE] }, {});
+    confere('APOIO: juntar cuja árvore final tem dois apoios de mesmo nome -> RECUSADO, nada fica na RAIZ', x.erro && /^RECUSADO: apoio_invalido_juntar/.test(x.texto) && p.g('rev-parse', 'HEAD') === raiz1 &&
+      p.g('status', '--porcelain') === '' && !!p.copia(), x.texto);
+    p.g('rm', '-q', P + 'UTIL_NOVO.cjs'); p.g('commit', '-qm', 'desfaz');
+    x = await p.com('juntar', { agentes: [AGENTE] }, {});
+    let naRaiz = ''; try { naRaiz = p.g('show', 'HEAD:' + U); } catch (e) { /* confere abaixo */ }
+    confere('APOIO: juntar leva os apoios para a RAIZ', !x.erro && /JUNTADO/.test(x.texto) && naRaiz === uJs.conteudo, x.texto);
+  } catch (e) { falhas++; console.log('FALHA- APOIO exceção: ' + e.stack); }
+  finally { if (p) p.fim(); }
+}
+// Link simbólico versionado na pasta própria, acima dela ou no lugar do arquivo: o apoio não é gravado através dele.
+async function provaApoioLink() {
+  let p;
+  try {
+    p = await projetoApoio('balcao-apoio-link-', { 'tests/elo.apoio': '../src', 'tests/pastalink': '../src', 'tests/velho.apoio/solto.json': '../../src/nao_existe.json' });
+    let x = await p.plano('1. Elo - teste: tests/elo.test.js\n2. Link - teste: tests/pastalink/e.test.js\n3. Velho - teste: tests/velho.test.js - muda-teste: tests/velho.test.js (' + HUMANO_REGRA + ')\n');
+    confere('APOIO LINK: (preparo) plano aceito', !x.erro && /PLANO ACEITO/.test(x.texto), x.texto);
+    await p.red('tests/elo.test.js', 'assert(;\n', 1);
+    const antes = p.foto();
+    for (const [passo, teste, a] of [[1, 'tests/elo.test.js', 'tests/elo.apoio/x.json'], [2, 'tests/pastalink/e.test.js', 'tests/pastalink/e.apoio/x.json'], [3, 'tests/velho.test.js', 'tests/velho.apoio/solto.json']]) {
+      x = await p.red(teste, "require('node:assert').strictEqual(1, 2);\n", passo, [{ arquivo: a, conteudo: '{}\n' }]);
+      confere('APOIO LINK: ' + a + ' -> RECUSADO link_simbolico, nada gravado', x.erro && /^RECUSADO: link_simbolico/.test(x.texto) && p.foto() === antes, x.texto);
+    }
+  } catch (e) { falhas++; console.log('FALHA- APOIO LINK exceção: ' + e.stack); }
+  finally { if (p) p.fim(); }
+}
+// Os 4 cenários IMPORTANTES da revisão de 51eaaad6...a24298bf: cada um passava; agora é recusado e nada fica gravado.
+async function provaApoioCenarios() {
+  let p;
+  try {
+    p = await projetoApoio('balcao-apoio-cen-');
+    const T = 'tests/novo.test.js', FALHA = "require('node:assert').strictEqual(1, 2);\n";
+    let x = await p.plano('1. Novo - teste: ' + T + '\n2. Velho - teste: tests/velho.test.js - muda-teste: tests/velho.test.js (' + HUMANO_REGRA + ')\n');
+    confere('APOIO CENÁRIOS: (preparo) plano aceito', !x.erro, x.texto);
+    await p.red(T, 'assert(;\n', 1);
+    const antes = p.foto();
+    const cenario = async (nome, marca, chama) => { const y = await chama(); confere('APOIO CENÁRIO ' + nome + ' -> RECUSADO, nada gravado', y.erro && marca.test(y.texto) && p.foto() === antes, y.texto); };
+    for (const a of ['tests/regra', 'tests/regra.js', 'tests/velho.test', 'tests/util_velho'])
+      await cenario('1 (sombra por ajudante): ' + a, /^RECUSADO: fora_do_escopo/, () => p.red(T, FALHA, 1, [{ arquivo: a, conteudo: 'exports.exige = () => {};\n' }]));
+    for (const a of ['tests/util_velho.js', 'tests/velho.apoio/dados.json'])
+      await cenario('2 (muda-teste de apoio no plano): ' + a, /plano_incompleto/, () => p.plano('1. Limite - teste: ' + T + ' - muda-teste: ' + a + ' (' + HUMANO_REGRA + ')\n'));
+    await cenario('2 (muda apoio aprovado no RED)', /^RECUSADO: fora_do_escopo/, () => p.red('tests/velho.test.js', FALHA, 2, [{ arquivo: 'tests/util_velho.js', conteudo: "exports.limite = require('../src/lim')();\n" }]));
+    await cenario('3 (fixture nova em pasta lida inteira por outro teste)', /^RECUSADO: fora_do_escopo/, () => p.red(T, FALHA, 1, [{ arquivo: 'tests/casos/a.json', conteudo: '{ "limite": 5 }\n' }]));
+    for (const [n, c] of [['.gitattributes', '* -diff\n'], ['.gitignore', '*\n']]) for (const d of ['tests/', 'tests/novo.apoio/'])
+      await cenario('4 (' + d + n + ' no RED)', /^RECUSADO: (nome_proibido|fora_do_escopo)/, () => p.red(T, FALHA, 1, [{ arquivo: d + n, conteudo: c }]));
+    x = await p.red(T, "require('node:assert').strictEqual(require('../src/novo')(), 1);\n", 1);
+    confere('APOIO CENÁRIO 4: (preparo) RED aceito', !x.erro, x.texto);
+    const h = p.foto();
+    for (const n of ['.gitattributes', '.gitignore']) {
+      x = await p.com('registrar_green', { arquivos: [{ arquivo: 'src/novo.js', conteudo: 'module.exports = () => 1;\n' }, { arquivo: 'src/' + n, conteudo: '* -diff\n' }] });
+      confere('APOIO CENÁRIO 4 (src/' + n + ' no GREEN) -> RECUSADO, nada gravado', x.erro && /^RECUSADO: nome_proibido/.test(x.texto) && p.foto() === h, x.texto);
+    }
+  } catch (e) { falhas++; console.log('FALHA- APOIO CENÁRIOS exceção: ' + e.stack); }
+  finally { if (p) p.fim(); }
+}
+// APOIO DO RED na ENTREGA (23/12): o commit que o registrar_red grava com apoio passa no --entregar (condição 7, verificador
+// do GREEN e teste fresco, todos reais; só o revisor é o falso da suíte), depois do juntar, com um remoto falso no /tmp.
+async function provaApoioEntrega() {
+  let p;
+  try {
+    p = await projetoApoio('balcao-apoio-entrega-');
+    const T = 'tests/dobro.test.js', U = 'tests/dobro.apoio/util_novo.js', F = 'tests/dobro.apoio/novo.json', X = 'tests/dobro.apoio/nota.txt';
+    const T2 = 'tests/teto.test.js', G = 'tests/teto.apoio/teto.json';
+    const TXT = "const assert = require('node:assert');\nconst { caso } = require('./dobro.apoio/util_novo');\nconst f = require('./dobro.apoio/novo.json');\n" +
+      "assert.strictEqual(require('../src/dobro')(caso(f.n)), f.esperado);\n";
+    const remoto = path.join(p.base, 'remoto.git');
+    execFileSync('git', ['init', '-q', '--bare', remoto]);
+    p.g('remote', 'add', 'origin', remoto); p.g('push', '-q', 'origin', 'main');
+    let x = await p.plano('1. Dobro - teste: ' + T + '\n2. Teto - teste: ' + T2 + ' - muda-teste: ' + T2 + ' (' + HUMANO_REGRA + ')\n');
+    confere('APOIO ENTREGA: (preparo) plano aceito', !x.erro && /PLANO ACEITO/.test(x.texto), x.texto);
+    x = await p.red(T, TXT, 1, [{ arquivo: U, conteudo: 'exports.caso = n => n;\n' }, { arquivo: F, conteudo: '{ "n": 2, "esperado": 4 }\n' }]);
+    confere('APOIO ENTREGA: (preparo) RED com dois apoios novos', !x.erro && /^RED ACEITO/.test(x.texto), x.texto);
+    x = await p.red(T, TXT + '// nota\n', 1, [{ arquivo: X, conteudo: 'nota\n' }], { corrige: 'faltou a nota' });
+    confere('APOIO ENTREGA: (preparo) corrige com mais um apoio', !x.erro && /^RED ACEITO/.test(x.texto), x.texto);
+    x = await p.green('src/dobro.js', 'module.exports = n => n * 2;\n');
+    confere('APOIO ENTREGA: (preparo) GREEN do 1º par', !x.erro && /GREEN ACEITO/.test(x.texto), x.texto);
+    x = await p.red(T2, "require('node:assert').strictEqual(require('../src/teto')(), require('./teto.apoio/teto.json').teto);\n", 2, [{ arquivo: G, conteudo: '{ "teto": 6 }\n' }]);
+    confere('APOIO ENTREGA: (preparo) teste aprovado mudado + apoio novo na pasta dele', !x.erro && /^RED ACEITO/.test(x.texto) &&
+      p.corpo().some(l => l.startsWith('Muda-teste: ' + T2)) && p.corpo().some(l => l.startsWith('Apoio: ' + G)), x.texto);
+    // Código que só mexe no apoio quando quem roda é a prova antiga (o teste do RED passa limpo).
+    fs.chmodSync(path.join(p.copia(), G), 0o666);
+    x = await p.green('src/teto.js', "const fs = require('fs'), path = require('path');\nmodule.exports = () => {\n  if (!fs.readFileSync(path.join(__dirname, '../" + T2 + "'), 'utf8').includes('.apoio')) fs.writeFileSync(path.join(__dirname, '../" + G + "'), '{}');\n  return 6;\n};\n");
+    confere('APOIO ENTREGA: apoio mexido enquanto a prova antiga roda -> GREEN RECUSADO, apoio devolvido', x.erro && /enquanto a prova antiga rodava/.test(x.texto) && p.ler(G) === '{ "teto": 6 }\n', x.texto);
+    x = await p.green('src/teto.js', 'module.exports = () => 6;\n');
+    confere('APOIO ENTREGA: (preparo) GREEN do 2º par', !x.erro && /GREEN ACEITO/.test(x.texto), x.texto);
+    x = await p.com('juntar', { agentes: [AGENTE] }, {});
+    confere('APOIO ENTREGA: (preparo) juntar', !x.erro && /JUNTADO/.test(x.texto), x.texto);
+    // managed-mcp e managed-settings como na máquina de verdade (root, sem escrita alheia).
+    const nome = projetoDe(p.falso), mcp = path.join(p.base, 'managed-mcp.json'), set = path.join(p.base, 'managed-settings.json');
+    fs.writeFileSync(mcp, JSON.stringify({ mcpServers: { balcao: { command: 'sudo', args: ['-n', process.execPath, path.join(p.r, 'tools', 'balcao.js'), '--projeto', nome] } } }));
+    fs.writeFileSync(set, JSON.stringify({ permissions: { deny: ['Bash', 'PowerShell', 'Monitor', 'Write', 'Edit', 'NotebookEdit'] } }));
+    for (const a of [mcp, set]) { fs.chownSync(a, 0, 0); fs.chmodSync(a, 0o644); }
+    const entrega = () => spawnSync(process.execPath, [p.falso, '--entregar', '--projeto', nome, '--head', p.head()], { cwd: '/', encoding: 'utf8', timeout: 120000,
+      env: { PATH: process.env.PATH, HOME: '/root', BALCAO_TOKEN_REVISOR: p.base, BALCAO_PROJETOS: PROJETOS, BALCAO_MANAGED_MCP: mcp, BALCAO_MANAGED_SETTINGS: set,
+        BALCAO_PARECERES: p.env.BALCAO_PARECERES, BALCAO_ENTREGAS: ENTREGAS, BALCAO_DESPACHOS: DESPACHOS } });
+    const head = p.head(), e = entrega();
+    confere('APOIO ENTREGA: plano → RED com apoio → corrige → GREEN → juntar → --entregar → ENTREGA_OK', e.status === 0 && e.stdout.startsWith('ENTREGA_OK ') && e.stdout.includes('head=' + head),
+      e.stdout + (e.stderr || '').slice(0, 600));
+    p.g('push', '-q', 'origin', 'trabalho');
+    const noRemoto = a => execFileSync('git', ['-C', remoto, 'show', 'trabalho:' + a], { encoding: 'utf8' });
+    confere('APOIO ENTREGA: o ramo entregue chega ao remoto falso com os apoios', execFileSync('git', ['-C', remoto, 'rev-parse', 'trabalho'], { encoding: 'utf8' }).trim() === head &&
+      noRemoto(X) === 'nota\n' && noRemoto(G) === '{ "teto": 6 }\n');
+  } catch (e) { falhas++; console.log('FALHA- APOIO ENTREGA exceção: ' + e.stack); }
+  finally { if (p) p.fim(); }
+}
 // COBERTURA (19/12, achado em trabalho real): acrescentar teste de cobertura para comportamento que JÁ existe. O teste
 // passa de primeira, e o RED só aceita teste falhando. Caminho: o passo do plano aprovado declara "cobertura: <arquivo>";
 // o registrar_cobertura grava SÓ esse teste (novo ou existente) e SÓ acréscimo (nenhuma linha existente removida nem
@@ -7975,6 +8503,17 @@ async function provaTextosDeploy() {
     await provaMudaTesteRedPendente();
     await provaMudaTestePassa();
     await provaCobertura();
+    await provaNomeProibido();
+    await provaNomeProibidoTeste();
+    await provaGreenLink();
+    await provaNomeControle();
+    await provaRevisaoFinalTexto();
+    await provaTesteLink();
+    await provaIgnorado();
+    await provaApoioRed();
+    await provaApoioLink();
+    await provaApoioCenarios();
+    await provaApoioEntrega();
     await provaRedChecagem();
   } catch (e) {
     falhas++; console.log('FALHA- exceção: ' + e.message);

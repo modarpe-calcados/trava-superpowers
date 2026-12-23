@@ -1583,6 +1583,119 @@ try {
       casoC('corrige com Muda-teste novo fora de testes.pasta', p => { red(p, 'tests/c.test.js', NOVO);
         red(p, 'tests/c.test.js', NOVO2, { extra: { 'src/z.test.js': 'w\n' }, trailers: CORR + muda([['src/z.test.js', 'z\n']]).trailers }); green(p, 'tests/c.test.js'); });
     }
+    // ---------- NOME PROIBIDO (23/12): o GREEN não entrega arquivo da família proibida, em qualquer profundidade e caixa ----------
+    for (const a of ['src/package.json', 'src/sub/.npmrc', 'src/.gitattributes', 'src/sub/.gitignore', 'src/.gitmodules', 'src/AGENTS.md', 'src/CLAUDE.local.md',
+      'src/claude.MD', 'src/Node_Modules/x.js'])
+      caso('NOME PROIBIDO: GREEN com ' + a, 'commit_estranho', p => { red(p); green(p, undefined, { 'src/a.js': 'x\n', [a]: '{}\n' }); });
+    confere('NOME PROIBIDO controle: GREEN com .json comum entrega', (() => {
+      const p = projeto(); p.git('checkout', '-q', '-b', 'trabalho'); red(p); green(p, undefined, { 'src/a.js': 'x\n', 'src/dados.json': '{}\n' }); return okDe(p.pedir()) !== null; })());
+    // ---------- APOIO DO RED (23/12): a regra do arquivo de apoio (uma função só, usada pelo balcão e pela condição 7) ----------
+    {
+      const { motivoApoio = () => '?', motivoPastasDeApoio = () => '?' } = require('./entregar');
+      const cfgT = { pasta: 'test/vnext', sufixo: '.test.js' }, T = 'test/vnext/foo.test.js';
+      const serve = (a, teste = T, c = cfgT) => motivoApoio(a, teste, c) === null;
+      for (const e of ['js', 'mjs', 'cjs', 'json', 'sql', 'txt', 'csv', 'xml', 'html'])
+        confere('APOIO REGRA: extensão .' + e + ' serve', serve('test/vnext/foo.apoio/Caso_1-b.' + e));
+      for (const a of ['test/vnext/x.json', 'test/vnext/foo/x.json', 'test/vnext/bar.apoio/x.json', 'test/vnext/Foo.apoio/x.json', 'test/foo.apoio/x.json', 'test/vnext/foo.apoio/sub/x.json',
+        'test/vnext/foo.apoio/../x.json', './test/vnext/foo.apoio/x.json', 'test/vnext/foo.apoio/', 'test/vnext/foo.apoio', 'src/x.json', '', null, undefined, {},
+        ...['x', 'x.md', 'x.sh', 'x.node', 'x.ts', 'x.wasm', 'x.JSON', 'x.json ', 'x.json\n', 'a.b.json', '.json', 'é.json', 'a b.json', 'a,b.json', 'a*.json', 'index.js', 'INDEX.html',
+          'package.json', 'Package-Lock.json', '.gitattributes', '.gitignore', '.npmrc', 'CLAUDE.md', 'x.test.js'].map(n => 'test/vnext/foo.apoio/' + n)])
+        confere('APOIO REGRA: não serve ' + JSON.stringify(a), !serve(a) && motivoApoio(a, T, cfgT) !== '?');
+      confere('APOIO REGRA: o nome não pode terminar no padrão de teste (padrão sem ponto)', !serve('t/a.apoio/x_test.js', 't/a_test.js', { pasta: 't', sufixo: '_test.js' }) &&
+        !serve('t/a.apoio/x_TEST.js', 't/a_test.js', { pasta: 't', sufixo: '_test.js' }) && serve('t/a.apoio/x.js', 't/a_test.js', { pasta: 't', sufixo: '_test.js' }));
+      confere('APOIO REGRA: teste dentro de outra pasta de apoio não tem pasta própria', !serve('test/vnext/a.apoio/foo.apoio/x.json', 'test/vnext/a.apoio/foo.test.js'));
+      const arv = (...l) => motivoPastasDeApoio(l.map(x => (typeof x === 'string' ? { modo: '100644', caminho: x } : x)), cfgT);
+      const D = 'test/vnext/foo.apoio/';
+      confere('APOIO REGRA: árvore boa', arv(T, 'test/vnext/util.js', 'test/vnext/util.json', D + 'a.js', D + 'b.json', 'test/vnext/bar.apoio/a.json', 'src/x.apoio/index.js') === null);
+      for (const [n, ...l] of [['mesmo nome', D + 'a.js', D + 'a.json'], ['mesmo nome em outra caixa', D + 'Caso.js', D + 'cASO.txt'], ['index', D + 'index.js'], ['subpasta', D + 'sub/a.js'],
+        ['nome proibido', D + 'package.json'], ['extensão', D + 'a.md'], ['teste na pasta de apoio', D + 'a.test.js'], ['pasta de apoio dentro da outra', D + 'b.apoio/a.js'],
+        ['link', { modo: '120000', caminho: D + 'a.js' }], ['executável', { modo: '100755', caminho: D + 'a.js' }], ['pasta que é link', { modo: '120000', caminho: 'test/vnext/foo.apoio' }]])
+        confere('APOIO REGRA: árvore recusada: ' + n, typeof arv(...l) === 'string' && arv(...l) !== '?', arv(...l));
+    }
+    // O balcão grava, nesta ordem: [corrige] [Muda-teste...] [Apoio...] [Passo]. O commit toca exatamente teste(s) e apoios declarados, e a árvore
+    // final é conferida inteira. Um projeto só, com o ramo refeito da base a cada caso (a recusa e o aceite não dependem do caso anterior).
+    {
+      const T = 'tests/novo.test.js', TXT = 'require("assert")(1)\n', TXT2 = 'require("assert")(2)\n', VELHO_T = 'require("assert")(3)\n', P = 'tests/novo.apoio/';
+      const U = P + 'util.js', F = P + 'caso.json', TV = 'tests/velho.test.js', A = 'tests/velho.apoio/dados.json', V = 'tests/util_velho.js';
+      const VELHO = 'exports.n = 1;\n', NOVO = 'exports.n = 2;\n', JS = 'exports.u = 1;\n', JSON_F = '{"n":1}\n';
+      const apoio = arqs => Object.entries(arqs).map(([a, c]) => 'Apoio: ' + a + ' sha256=' + sha(c) + '\n').join('');
+      const muda = arqs => Object.entries(arqs).map(([a, c]) => 'Muda-teste: ' + a + ' anterior=' + sha(c) + '\n').join('');
+      const CORR = 'corrige RED anterior: faltava um caso\n', PASSO = 'Passo: 1\n';
+      const p = projeto();
+      const abs = a => path.join(p.raiz, a);
+      grava(p, { [TV]: VELHO_T, [A]: JSON_F, [V]: VELHO, 'tests/alvo.txt': 'x\n' });
+      commit(p, 'base apoio');
+      // corpo = linhas antes dos trailers; extra = os outros arquivos do commit.
+      const r1 = (corpo, extra = {}, teste = T, txt = TXT) => red(p, teste, txt, { trailers: corpo + tr(), extra });
+      const pedir = montar => {
+        p.git('checkout', '-q', '-f', '-B', 'trabalho', 'main'); p.git('clean', '-qfd');
+        montar();
+        return p.pedir();
+      };
+      const aceita = (nome, montar) => { const r = pedir(montar); confere('APOIO controle: ' + nome + ' → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r); };
+      const recusaApoio = (nome, motivo, montar) => { const r = pedir(montar); confere('APOIO: ' + nome + ' → commit_estranho', recusou(r, 'commit_estranho') && r.saida.includes(motivo), { motivo, ...r }); };
+      const par = { [U]: JS, [F]: JSON_F };
+      aceita('RED com dois apoios novos + GREEN', () => { r1(apoio(par) + PASSO, par); green(p, T); });
+      aceita('RED com apoio novo sem Passo (config sem plano) + GREEN', () => { r1(apoio({ [U]: JS }), { [U]: JS }); green(p, T); });
+      aceita('teste aprovado mudado com apoio novo na pasta dele', () => { const N = 'tests/velho.apoio/outro.json'; r1(muda({ [TV]: VELHO_T }) + apoio({ [N]: JSON_F }) + PASSO, { [N]: JSON_F }, TV); green(p, TV); });
+      aceita('corrige repete a linha do apoio pendente e traz apoio novo', () => { r1(apoio({ [U]: JS }) + PASSO, { [U]: JS }); r1(CORR + apoio(par) + PASSO, { [F]: JSON_F }, T, TXT2); green(p, T); });
+      aceita('JUNTAR de ajudante com apoio no RED', () => { juntarLado(p, 'A1', () => { r1(apoio(par) + PASSO, par); green(p, T); }); });
+      // Conjunto exato: teste(s) e apoios declarados.
+      const NAO_NOVO = 'não é arquivo novo deste commit';
+      recusaApoio('apoio no commit sem linha', 'RED não é só o teste novo', () => { r1(apoio({ [U]: JS }) + PASSO, par); green(p, T); });
+      recusaApoio('linha Apoio sem arquivo', NAO_NOVO, () => { r1(apoio(par) + PASSO, { [U]: JS }); green(p, T); });
+      recusaApoio('linha Apoio repetida', 'linha Apoio repetida', () => { r1(apoio({ [U]: JS }) + apoio({ [U]: JS }) + PASSO, { [U]: JS }); green(p, T); });
+      recusaApoio('sha256 da linha não é o do arquivo', 'sha256 do apoio', () => { r1(apoio({ [U]: NOVO }) + PASSO, { [U]: JS }); green(p, T); });
+      // Posição e formato: só o que o balcão grava.
+      const FORMA = 'não é RED, GREEN, PLANO nem COBERTURA';
+      recusaApoio('Apoio depois do Passo', FORMA, () => { r1(PASSO + apoio({ [U]: JS }), { [U]: JS }); green(p, T); });
+      recusaApoio('Apoio antes do Muda-teste', FORMA, () => { const N = 'tests/velho.apoio/outro.json'; r1(apoio({ [N]: JSON_F }) + muda({ [TV]: VELHO_T }) + PASSO, { [N]: JSON_F }, TV); green(p, TV); });
+      recusaApoio('Apoio com sha256 curto', FORMA, () => { r1(apoio({ [U]: JS }).replace(/.\n$/, '\n') + PASSO, { [U]: JS }); green(p, T); });
+      recusaApoio('Apoio com texto a mais na linha', FORMA, () => { r1(apoio({ [U]: JS }).replace(/\n$/, ' x\n') + PASSO, { [U]: JS }); green(p, T); });
+      // Lugar, nome e tipo do arquivo.
+      const RUIM = 'não serve de apoio';
+      for (const [nome, a] of [['fora da pasta de testes', 'src/novo.json'], ['solto na pasta de testes', 'tests/util.js'], ['na pasta de outro teste', 'tests/velho.apoio/novo.json'], ['em subpasta', P + 'sub/x.json'],
+        ['com nome proibido', P + 'package.json'], ['de extensão fora da lista', P + 'x.md'], ['index', P + 'index.js'], ['com o padrão de teste', P + 'x.test.js']])
+        recusaApoio('apoio ' + nome, RUIM, () => { r1(apoio({ [a]: JSON_F }) + PASSO, { [a]: JSON_F }); green(p, T); });
+      const MODO = 'link simbólico ou modo diferente';
+      recusaApoio('apoio novo que é link simbólico', MODO, () => { fs.mkdirSync(abs(P)); fs.symlinkSync('../alvo.txt', abs(P + 'link.txt')); r1(apoio({ [P + 'link.txt']: '../alvo.txt' }) + PASSO); green(p, T); });
+      recusaApoio('apoio novo executável (0755)', MODO, () => { fs.mkdirSync(abs(P)); fs.writeFileSync(abs(U), JS); fs.chmodSync(abs(U), 0o755); r1(apoio({ [U]: JS }) + PASSO); green(p, T); });
+      // Apoio que já existia no pai: nunca muda, com ou sem Muda-teste.
+      recusaApoio('apoio que já existia, com linha Apoio', NAO_NOVO, () => { r1(muda({ [TV]: VELHO_T }) + apoio({ [A]: '{}\n' }) + PASSO, { [A]: '{}\n' }, TV); green(p, TV); });
+      const FORA = 'Muda-teste fora de testes.pasta ou sem o teste do assunto';
+      recusaApoio('Muda-teste de apoio da pasta própria', FORA, () => { r1(muda({ [TV]: VELHO_T, [A]: JSON_F }) + PASSO, { [A]: '{}\n' }, TV); green(p, TV); });
+      recusaApoio('Muda-teste de ajudante solto', FORA, () => { r1(muda({ [TV]: VELHO_T, [V]: VELHO }) + PASSO, { [V]: NOVO }, TV); green(p, TV); });
+      recusaApoio('teste novo com Muda-teste de ajudante', FORA, () => { r1(muda({ [V]: VELHO }) + PASSO, { [V]: NOVO }); green(p, T); });
+      // Correção: as linhas do RED pendente seguem, e o apoio dele não muda mais.
+      const pend = () => r1(apoio({ [U]: JS }) + PASSO, { [U]: JS });
+      const SEM_PEND = 'RED corrigido sem as linhas Apoio do RED pendente', REGRAVA = 'RED corrigido não regrava só';
+      recusaApoio('corrige que perde a linha do apoio pendente', SEM_PEND, () => { pend(); r1(CORR + PASSO, {}, T, TXT2); green(p, T); });
+      recusaApoio('corrige que troca o sha256 do apoio pendente', SEM_PEND, () => { pend(); r1(CORR + apoio({ [U]: NOVO }) + PASSO, { [U]: NOVO }, T, TXT2); green(p, T); });
+      recusaApoio('corrige que muda o apoio pendente e mantém a linha', REGRAVA, () => { pend(); r1(CORR + apoio({ [U]: JS }) + PASSO, { [U]: NOVO }, T, TXT2); green(p, T); });
+      recusaApoio('corrige que muda o apoio pendente com Muda-teste', 'RED corrigido com Muda-teste novo inválido', () => { pend(); r1(CORR + muda({ [U]: JS }) + apoio({ [U]: JS }) + PASSO, { [U]: NOVO }, T, TXT2); green(p, T); });
+      recusaApoio('corrige com apoio novo sem linha', REGRAVA, () => { pend(); r1(CORR + apoio({ [U]: JS }) + PASSO, { [F]: JSON_F }, T, TXT2); green(p, T); });
+      recusaApoio('corrige que apaga o apoio pendente e mantém a linha', REGRAVA, () => { pend(); fs.unlinkSync(abs(U)); r1(CORR + apoio({ [U]: JS }) + PASSO, {}, T, TXT2); green(p, T); });
+      // GREEN: nunca toca apoio nem teste, listado ou não.
+      recusaApoio('GREEN que muda o apoio do RED (listado)', 'arquivo fora de config.codigo', () => { pend(); green(p, T, { 'src/a.js': 'x\n', [U]: NOVO }); });
+      recusaApoio('GREEN que muda o apoio do RED (não listado)', 'GREEN não toca exatamente', () => { pend(); green(p, T, { 'src/a.js': 'x\n', [U]: NOVO }, { lista: ['src/a.js'] }); });
+      recusaApoio('GREEN com linha Apoio', FORMA, () => { pend(); green(p, T, { 'src/a.js': 'x\n' }, { lista: ['src/a.js'], trailers: apoio({ [F]: JSON_F }) + tr() }); });
+      recusaApoio('lado do JUNTAR com apoio sem linha', 'RED não é só o teste novo', () => { juntarLado(p, 'B2', () => { r1(PASSO, { [U]: JS }); green(p, T); }); });
+      // Árvore final: cada commit está na forma certa, mas a pasta de apoio que se entrega não serve.
+      const ARVORE = 'pasta de apoio da árvore final';
+      recusaApoio('dois apoios de mesmo nome no mesmo RED', ARVORE, () => { const N = P + 'UTIL.json'; r1(apoio({ [U]: JS, [N]: JSON_F }) + PASSO, { [U]: JS, [N]: JSON_F }); green(p, T); });
+      recusaApoio('apoio novo na frente do que já existia', ARVORE, () => { const N = 'tests/velho.apoio/dados.js'; r1(muda({ [TV]: VELHO_T }) + apoio({ [N]: JS }) + PASSO, { [N]: JS }, TV); green(p, TV); });
+      recusaApoio('dois ajudantes, um arquivo de cada, mesmo nome', ARVORE, () => {
+        const lado = (N, c, s) => () => { r1(muda({ [TV]: VELHO_T }) + apoio({ [N]: c }) + PASSO, { [N]: c }, TV, TXT); green(p, TV, { ['src/' + s + '.js']: 'x\n' }); };
+        p.git('checkout', '-q', '-b', 'ajudante/D4'); lado('tests/velho.apoio/regra.js', JS, 'd')(); p.git('checkout', '-q', 'trabalho');
+        juntarLado(p, 'C3', lado('tests/velho.apoio/regra.json', JSON_F, 'c'));
+        p.git('merge', '-q', '--no-ff', '-m', trJ('D4'), 'ajudante/D4');
+      });
+      // Os cenários IMPORTANTES da revisão que davam ENTREGA_OK (o 2 e o "solto na pasta de testes" estão acima).
+      recusaApoio('cenário 1: tests/velho.test na frente do teste aprovado', RUIM, () => { r1(apoio({ 'tests/velho.test': JS }) + PASSO, { 'tests/velho.test': JS }); green(p, T); });
+      recusaApoio('cenário 3: fixture nova em pasta de outro teste', RUIM, () => { r1(apoio({ 'tests/casos/a.json': JSON_F }) + PASSO, { 'tests/casos/a.json': JSON_F }); green(p, T); });
+      for (const n of ['.gitattributes', '.gitignore'])
+        recusaApoio('cenário 4: tests/' + n, RUIM, () => { r1(apoio({ ['tests/' + n]: '* -diff\n' }) + PASSO, { ['tests/' + n]: '* -diff\n' }); green(p, T); });
+    }
     // ---------- COBERTURA (19/12): teste de cobertura para comportamento que já existe (registrar_cobertura) ----------
     // O balcão grava "COBERTURA: <teste> sha256=<h>", linha vazia, "Passo: N" e os trailers Sessao/Despacho (despacho de
     // registrar_cobertura). A condição 7 aceita esse commit só assim: um teste de testes.pasta, novo (A) ou existente (M)

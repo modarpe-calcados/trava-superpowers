@@ -26,7 +26,7 @@ const dirDespachos = () => (modoTeste() && process.env.BALCAO_DESPACHOS) || '/va
 // A4.1.10: registros e travas de entrega. Espera da trava: 30 s; BALCAO_ESPERA_TRAVA_MS só vale em modo de teste.
 const dirEntregas = () => (modoTeste() && process.env.BALCAO_ENTREGAS) || '/var/lib/balcao-entregas';
 const { ESPERA_TRAVA_PADRAO_MS, conferirLivres, mudancasForaDeHead, commitLivres } = require('./entregar');
-const { soAcrescenta } = require('./entregar'); // COBERTURA (19/12)
+const { soAcrescenta, PROIBIDOS, nomeProibido, emPastaDeApoio, motivoApoio, motivoArvoreDeApoio } = require('./entregar'); // COBERTURA (19/12); NOME PROIBIDO (23/12)
 // ---- USO NORMAL: GitHub livre — conferência pura da ferramenta `github` (unidade em github_livre.test.js).
 // Fica DENTRO do balcao.js porque a instalação copia só a lista fechada kit_nuvem/tools_execucao.txt.
 // Leitura (GET/HEAD) é livre. Escrita é livre só quando não muda código, não burla a trava,
@@ -468,8 +468,11 @@ async function comoBalcao(comando) {
   return { codigo: r.status === null ? 124 : r.status, saida: r.error ? saida + '\n' + r.error.message : saida };
 }
 
+// Caractere de controle no nome (quebra de linha inclusive) forjaria linha no corpo do commit, que a entrega lê por linha.
+const RE_CONTROLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 function caminhoSeguro(arquivo, pasta, sufixo) {
   if (typeof arquivo !== 'string' || !arquivo) return null;
+  if (RE_CONTROLE.test(arquivo)) return null;
   const normal = path.posix.normalize(arquivo.replace(/\\/g, '/'));
   if (normal.startsWith('/') || normal.split('/').includes('..')) return null;
   if (!normal.startsWith(pasta + '/') || !normal.endsWith(sufixo)) return null;
@@ -477,8 +480,40 @@ function caminhoSeguro(arquivo, pasta, sufixo) {
 }
 // A3.4: teste só em testes.pasta com o sufixo do padrão; código em qualquer pasta de config.codigo,
 // Item 6 (trava simples): qualquer extensão.
-const testeSeguro = arquivo => cfgPastas() && caminhoSeguro(arquivo, cfgPastas().testes, cfgPastas().sufixo);
+const testeSeguro = arquivo => {
+  const alvo = cfgPastas() && caminhoSeguro(arquivo, cfgPastas().testes, cfgPastas().sufixo);
+  return alvo && !emPastaDeApoio(alvo) ? alvo : null; // foo.apoio/ só guarda apoio, nunca teste
+};
 const codigoSeguro = arquivo => cfgPastas() && cfgPastas().codigo.map(c => caminhoSeguro(arquivo, c, '')).find(Boolean) || null;
+// NOME PROIBIDO (23/12): a pasta de código aceita qualquer extensão, mas não a configuração que o npm, o git, o Claude ou
+// o GitHub executam, em qualquer profundidade e caixa. A lista (PROIBIDOS) mora no entregar.js, que confere o mesmo.
+const msgNomeProibido = alvo => 'nome_proibido — ' + alvo + ' (o balcão não grava, em nenhuma pasta: ' + PROIBIDOS.join(', ') + '). Nada gravado.';
+// Primeiro link simbólico no caminho (relativo à raiz), ou null: gravar por ele cairia fora da pasta conferida.
+function linkNoCaminho(alvo) {
+  const partes = alvo.split('/');
+  for (let i = 1; i <= partes.length; i++) {
+    const p = partes.slice(0, i).join('/');
+    let st; try { st = fs.lstatSync(path.join(raiz(), p)); } catch (e) { return null; } // não existe: daqui para baixo o balcão cria
+    if (st.isSymbolicLink()) return p;
+  }
+  return null;
+}
+const msgLink = (alvo, link) => 'link_simbolico — ' + alvo + ' passa por link simbólico (' + link + '). Nada gravado.';
+// Caminho que o git ignora: o balcão não grava, porque a limpeza (sem -x, para não apagar o que é do projeto) não veria a sobra. Já versionado não
+// conta, pelo nome literal: 'a[b].js' não vale como curinga de um versionado. Só o código 1 do git é "não ignorado"; outro erro sobe e nada é gravado.
+function ignoradoPeloGit(alvo) {
+  if (git('--literal-pathspecs', 'ls-files', '--', alvo)) return false;
+  try { git('check-ignore', '-q', '--no-index', '--', alvo); return true; }
+  catch (e) { if (e.status === 1) return false; throw e; }
+}
+const msgIgnorado = alvo => 'caminho_ignorado — ' + alvo + ' é ignorado pelo git (.gitignore) e não entraria no commit. Nada gravado.';
+// Conferência única de todo caminho que RED (principal, "outros" e apoio), cobertura e GREEN gravam: motivo da recusa, ou null.
+function erroDoCaminho(alvo) {
+  if (nomeProibido(alvo)) return msgNomeProibido(alvo);
+  const link = linkNoCaminho(alvo); // antes do git: o check-ignore não olha além de um link
+  if (link) return msgLink(alvo, link);
+  return ignoradoPeloGit(alvo) ? msgIgnorado(alvo) : null;
+}
 const pastasGravaveis = () => [cfgPastas().testes, ...cfgPastas().codigo];
 
 // RED pendente = o último commit é um RED. Formato: "RED: <teste> sha256=<hash>"
@@ -506,7 +541,7 @@ function restaurarSrcTests() {
   git('reset', '-q', '--', ...pastasGravaveis());
   const presentes = git('ls-tree', '--name-only', 'HEAD', '--', ...pastasGravaveis()).split('\n').filter(Boolean);
   if (presentes.length) git('checkout', '-q', 'HEAD', '--', ...presentes);
-  git('clean', '-fdq', '--', ...pastasGravaveis());
+  git('clean', '-fdq', '--', ...pastasGravaveis()); // nunca -x: arquivo ignorado (node_modules, banco local) não é do balcão, que não grava em caminho ignorado
 }
 // A cada chamada: se as pastas da config (teste e código) estiverem fora do HEAD (pane no meio de um RED/GREEN, edição por fora),
 // restaura antes de prosseguir, para nenhuma fase ver código que não foi aceito.
@@ -847,6 +882,24 @@ function provaAprovadaAntiga(red, l) {
   return null;
 }
 const MAX_OUTROS = 8;
+// APOIO DO RED (23/12): arquivo (ajudante, fixture) que o teste usa. Entra em "outros" e vai no commit do RED (linha "Apoio: <arquivo>
+// sha256=<h>"). A regra de lugar e nome é a do entregar.js (motivoApoio); aqui só entra arquivo novo: o que já está no HEAD nunca muda.
+const testesDaConfig = () => ({ pasta: cfgPastas().testes, sufixo: cfgPastas().sufixo });
+// Motivo da recusa, ou null.
+function erroDoApoio(arquivo, teste) {
+  if (typeof arquivo === 'string' && nomeProibido(arquivo)) return msgNomeProibido(arquivo);
+  const motivo = motivoApoio(arquivo, teste, testesDaConfig());
+  if (motivo) return 'fora_do_escopo - ' + arquivo + ' (em "outros" cabe outro teste da mudança ou arquivo de apoio novo: ' + motivo + '). Nada gravado.';
+  const erro = erroDoCaminho(arquivo);
+  if (erro) return erro;
+  if (temHead() && git('ls-tree', 'HEAD', '--', arquivo).trim())
+    return 'apoio_existente - ' + arquivo + ' já existe, e arquivo de apoio aprovado não muda pelo balcão (nem com "muda-teste"): crie outro, com nome novo. Nada gravado.';
+  return null;
+}
+function apoiosDoCommit(c) {
+  let corpo; try { corpo = git('log', '-1', '--format=%B', c); } catch (e) { return []; }
+  return [...corpo.matchAll(/^Apoio: (\S+) sha256=([0-9a-f]{64})$/gm)].map(m => ({ arquivo: m[1], hash: m[2] }));
+}
 const msgTesteExistente = a => 'teste_existente — ' + a + ' já existe: é um teste já aprovado, e o RED só aceita teste novo. Mudar a regra que ' +
   'um teste aprovado prova só vale quando o humano pediu: declare no passo do plano, na MESMA linha do número do passo, "muda-teste: ' + a + '" (com o motivo; um por arquivo, ' +
   'todos os testes da mesma regra no mesmo passo), registre o plano de novo (registrar_plano) — o revisor do plano só aprova se as mensagens ' +
@@ -856,18 +909,24 @@ async function registrarRed({ arquivo, conteudo, passo, corrige, outros }, ctx) 
   if (planoEscalado(ctx.sessao)) return recusa(MSG_ESCALADO);
   const alvo = testeSeguro(arquivo);
   if (!alvo) return recusa('fora_do_escopo — ' + arquivo + ' (o teste tem de ser um arquivo novo em ' + (cfgPastas() ? cfgPastas().testes + '/*' + cfgPastas().sufixo : '?') + ').');
+  const erroDoAlvo = erroDoCaminho(alvo);
+  if (erroDoAlvo) return recusa(erroDoAlvo);
   if (typeof conteudo !== 'string' || !conteudo) return recusa('informe "conteudo".');
   // MUDAR PROVA: `outros` = os demais testes aprovados da MESMA regra, declarados no mesmo passo, mudados no mesmo RED.
   const listaOutros = outros === undefined ? [] : outros;
   if (!Array.isArray(listaOutros) || listaOutros.length > MAX_OUTROS) return recusa('"outros" tem de ser uma lista de até ' + MAX_OUTROS + ' { arquivo, conteudo }. Nada gravado.');
   const extras = [];
   for (const o of listaOutros) {
-    const a = testeSeguro(o && o.arquivo);
-    if (!a) return recusa('fora_do_escopo — ' + (o && o.arquivo) + ' (em "outros": tem de ser teste da pasta de testes). Nada gravado.');
+    const teste = testeSeguro(o && o.arquivo), a = teste || (o && o.arquivo);
+    const erro = teste ? erroDoCaminho(a) : erroDoApoio(a, alvo);
+    if (erro) return recusa(erro);
     if (typeof o.conteudo !== 'string' || !o.conteudo) return recusa('informe "conteudo" para ' + a + ' (em "outros"). Nada gravado.');
     if (a === alvo || extras.some(e => e.alvo === a)) return recusa('arquivo repetido em "outros": ' + a + '. Nada gravado.');
-    extras.push({ alvo: a, conteudo: o.conteudo, abs: path.join(raiz(), a) });
+    extras.push({ alvo: a, conteudo: o.conteudo, abs: path.join(raiz(), a), apoio: !teste });
   }
+  const apoios = extras.filter(e => e.apoio).map(e => e.alvo);
+  const repetido = apoios.length && temHead() ? motivoArvoreDeApoio(git, 'HEAD', testesDaConfig(), apoios) : null;
+  if (repetido) return recusa('apoio_repetido - ' + repetido + '. Nada gravado.');
   const pend = redPendente();
   // CORRIGE-RED: o teste do RED pendente estava errado (falhou pelo motivo errado). A skill de TDD manda corrigir o
   // teste e vê-lo falhar de novo: só no MESMO arquivo e com corrige:"<motivo>". O motivo vai numa linha só do corpo.
@@ -887,7 +946,7 @@ async function registrarRed({ arquivo, conteudo, passo, corrige, outros }, ctx) 
   const mudasPend = corrigindo ? mudaTesteDoCommit(pend.red) : [];
   const mudando = !corrigindo && fs.existsSync(abs);
   if (mudando && !cfgPastas().exigePlano) return recusa('teste_existente — ' + alvo + ' já existe; o RED só aceita teste novo. Mudar teste aprovado exige plano aprovado que o declare (muda-teste:), e esta config desliga o plano (exige_plano: false): peça ao humano (pedir_decisao). Nada gravado.');
-  if (!corrigindo && !mudando && extras.length) return recusa('"outros" só vale quando o teste principal (' + alvo + ') também é um teste aprovado declarado no passo (muda-teste:). Nada gravado.');
+  if (!corrigindo && !mudando && extras.some(e => !e.apoio)) return recusa('"outros" só vale quando o teste principal (' + alvo + ') também é um teste aprovado declarado no passo (muda-teste:). Nada gravado.');
   // AJPLANO (C): porta do RED. Só com plano APROVADO da sessão (parecer root); `passo` = número de um passo dele.
   // AJPLANO (D): a config desliga a porta só com "exige_plano": false; aí o RED não leva trailer Passo.
   let plano = null;
@@ -911,7 +970,7 @@ async function registrarRed({ arquivo, conteudo, passo, corrige, outros }, ctx) 
   // Cada um desses é prova aprovada (arquivo comum no HEAD, que o RED pendente não tocou) e ganha a linha Muda-teste
   // com o sha dela; o GREEN exige que passe. As linhas do RED pendente seguem na frente, na mesma ordem (o entregar confere).
   const valemCorrige = [...mudasPend.map(l => l.arquivo), ...decl.filter(a => a !== alvo && !mudasPend.some(l => l.arquivo === a))];
-  for (const e of corrigindo ? extras : []) {
+  for (const e of corrigindo ? extras.filter(x => !x.apoio) : []) {
     if (mudasPend.some(l => l.arquivo === e.alvo)) continue;
     const velho = decl.includes(e.alvo) ? testeAprovado(e.alvo) : null;
     if (velho === null) return recusa('"outros" na correção só vale para os testes alterados do RED pendente e as provas aprovadas declaradas ("muda-teste:") no passo dele no plano aprovado (' +
@@ -919,24 +978,22 @@ async function registrarRed({ arquivo, conteudo, passo, corrige, outros }, ctx) 
       '" (com o motivo) na linha do passo do RED pendente e registre o plano de novo (registrar_plano). Nada gravado.');
     mudas.push({ arquivo: e.alvo, anterior: sha256(velho) });
   }
-  if (corrigindo && sha256(conteudo) === pend.hash && extras.every(e => sha256(e.conteudo) === sha256(git('show', 'HEAD:' + e.alvo)))) return recusa('o teste é igual ao do RED pendente; nada a corrigir.');
-  if (mudando) {
-    for (const [a, c] of [[alvo, conteudo], ...extras.map(e => [e.alvo, e.conteudo])]) {
+  if (corrigindo && sha256(conteudo) === pend.hash && extras.every(e => !e.apoio && sha256(e.conteudo) === sha256(git('show', 'HEAD:' + e.alvo)))) return recusa('o teste é igual ao do RED pendente; nada a corrigir.');
+  if (!corrigindo) { // apoio novo não entra: não muda nada aprovado
+    for (const a of [...(mudando ? [alvo] : []), ...extras.filter(e => !e.apoio).map(e => e.alvo)]) {
       const velho = testeAprovado(a);
       if (velho === null) return recusa(a === alvo ? msgTesteExistente(a) : '"outros" só aceita teste já aprovado (arquivo comum no HEAD) declarado no passo; ' + a + ' não é. Nada gravado.');
       if (!decl.includes(a)) return recusa(msgTesteExistente(a));
       mudas.push({ arquivo: a, anterior: sha256(velho) });
     }
   }
-  // Recusa depois de gravar: devolve cada arquivo ao HEAD (teste aprovado ou do RED pendente) ou apaga o teste novo.
-  const restaurar = () => {
-    if (corrigindo || mudando) git('checkout', '-q', 'HEAD', '--', alvo); // volta o teste do RED pendente / a prova aprovada
-    else fs.rmSync(abs, { force: true });
-    for (const e of extras) git('checkout', '-q', 'HEAD', '--', e.alvo);
-  };
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, conteudo, { mode: 0o644 });
-  for (const e of extras) fs.writeFileSync(e.abs, e.conteudo, { mode: 0o644 });
+  // Recusa ou pane depois de gravar: as pastas da config voltam ao HEAD (onde o garantirLimpo as pôs antes desta chamada).
+  const restaurar = restaurarSrcTests;
+  ctx.desfazerRed = restaurar;
+  for (const e of [{ abs, conteudo }, ...extras]) {
+    fs.mkdirSync(path.dirname(e.abs), { recursive: true });
+    fs.writeFileSync(e.abs, e.conteudo, { mode: 0o644 });
+  }
   const r = await comoBalcao(comandoTeste(alvo));
   const porAssercao = r.codigo !== 0 && falhaDeTeste(r.saida);
   const moduloNovo = r.codigo !== 0 && faltaModuloEmSrc(r.saida);
@@ -954,7 +1011,7 @@ async function registrarRed({ arquivo, conteudo, passo, corrige, outros }, ctx) 
   // recusado. A prova de que a troca era necessária vai para o GREEN: a versão aprovada antiga tem de FALHAR por
   // asserção com o código novo (provasAntigasFalham).
   const saidasOutros = [];
-  for (const e of extras) {
+  for (const e of extras.filter(x => !x.apoio)) { // apoio não é teste: não roda sozinho
     const ro = await comoBalcao(comandoTeste(e.alvo));
     const linhaMuda = mudas.find(l => l.arquivo === e.alvo);
     if (ro.codigo === 0 && decl.includes(e.alvo) && linhaMuda && linhaMuda.anterior !== sha256(e.conteudo)) {
@@ -967,11 +1024,21 @@ async function registrarRed({ arquivo, conteudo, passo, corrige, outros }, ctx) 
     }
     saidasOutros.push(e.alvo + ' (saida_codigo=' + ro.codigo + '):\n' + ro.saida);
   }
+  // Apoio: os deste RED mais os do RED corrigido (o GREEN cobra todos), com o conteúdo que fica no HEAD.
+  const shaApoio = new Map((corrigindo ? apoiosDoCommit(pend.red) : []).map(l => [l.arquivo, l.hash]));
+  for (const e of extras) if (e.apoio) shaApoio.set(e.alvo, sha256(e.conteudo));
   git('add', '--', alvo, ...extras.map(e => e.alvo));
   git('commit', '-q', '-m', 'RED: ' + alvo + ' sha256=' + sha256(conteudo) + '\n\n' + (corrigindo ? 'corrige RED anterior: ' + motivoCorrige + '\n' : '') +
-    mudas.map(l => 'Muda-teste: ' + l.arquivo + ' anterior=' + l.anterior + '\n').join('') + (cfgPastas().exigePlano ? 'Passo: ' + passo + '\n' : '') + linhasDespacho(ctx));
+    mudas.map(l => 'Muda-teste: ' + l.arquivo + ' anterior=' + l.anterior + '\n').join('') + [...shaApoio].map(([a, h]) => 'Apoio: ' + a + ' sha256=' + h + '\n').join('') + (cfgPastas().exigePlano ? 'Passo: ' + passo + '\n' : '') + linhasDespacho(ctx));
+  ctx.desfazerRed = null;
   return ok('RED ACEITO: ' + alvo + (moduloNovo ? ' falhou porque o módulo novo ainda não existe nas pastas de código (' + cfgPastas().codigo.join(', ') + ')' : ' falhou por asserção') + ' (saida_codigo=' + r.codigo + ').\n' + r.saida +
     (saidasOutros.length ? '\nTambém rodaram (outros):\n' + saidasOutros.join('\n') : '') + '\ncommit=' + git('rev-parse', 'HEAD').trim());
+}
+// RED atômico, como o GREEN: exceção depois de começar a gravar também devolve o disco ao HEAD.
+async function registrarRedAtomico(args, ctx) {
+  const c = { ...ctx, desfazerRed: null };
+  try { return await registrarRed(args, c); }
+  catch (e) { if (c.desfazerRed) c.desfazerRed(); throw e; }
 }
 
 // COBERTURA (19/12, achado em trabalho real): teste de cobertura para comportamento que JÁ existe (passa de primeira; o
@@ -987,6 +1054,8 @@ async function registrarCobertura(args, ctx) {
   if (sobra.length) return recusa('so_teste — a cobertura grava só o teste declarado (arquivo, conteudo, passo); sobrou: ' + sobra.join(', ') + '. Arquivo de produção não entra. Nada gravado.');
   const alvo = testeSeguro(a.arquivo);
   if (!alvo) return recusa('fora_do_escopo — ' + a.arquivo + ' (a cobertura só grava um teste da pasta de testes: ' + (cfgPastas() ? cfgPastas().testes + '/*' + cfgPastas().sufixo : '?') + '). Nada gravado.');
+  const erroDaCobertura = erroDoCaminho(alvo);
+  if (erroDaCobertura) return recusa(erroDaCobertura);
   if (typeof a.conteudo !== 'string' || !a.conteudo) return recusa('informe "conteudo".');
   const pend = redPendente();
   if (pend) return recusa('red_pendente — há RED pendente (' + pend.teste + '); faça o GREEN dele antes da cobertura (um commit por cima esconderia o RED). Nada gravado.');
@@ -1513,7 +1582,8 @@ function quebrasDoDisco(abs, conteudo) {
 }
 function contextoRegras(alvos, pend) {
   const ler = lerArquivo;
-  return { teste: ler(path.join(raiz(), pend.teste)), correcoes: cadeiaDeCorrecoes(pend) };
+  const apoios = apoiosDoCommit(pend.red).map(o => '\n\n## arquivo de apoio do RED: ' + o.arquivo + '\n' + ler(path.join(raiz(), o.arquivo)));
+  return { teste: ler(path.join(raiz(), pend.teste)) + apoios.join(''), correcoes: cadeiaDeCorrecoes(pend) };
 }
 // CR2 item 2: se o RED pendente veio de correção(ões), lê do git (nunca de argumento do autor) a cadeia de REDs do
 // mesmo teste, cada um com "corrige RED anterior: …" no corpo e o anterior como pai. Devolve o teste do 1º RED, o diff
@@ -1575,6 +1645,8 @@ async function registrarGreen(args, ctx) {
   for (const item of lista) {
     const alvo = codigoSeguro(item && item.arquivo);
     if (!alvo) return recusa('fora_do_escopo — ' + (item && item.arquivo) + ' (o GREEN só grava nas pastas de código: ' + (cfgPastas() ? cfgPastas().codigo.join(', ') : '?') + ').');
+    const erro = erroDoCaminho(alvo);
+    if (erro) return recusa(erro);
     if (typeof item.conteudo !== 'string') return recusa('informe "conteudo" para ' + alvo + '.');
     const abs = path.join(raiz(), alvo);
     alvos.push({ alvo, conteudo: quebrasDoDisco(abs, item.conteudo), abs });
@@ -1589,6 +1661,8 @@ async function registrarGreen(args, ctx) {
   const shaNoDisco = a => { try { return sha256(fs.readFileSync(path.join(raiz(), a), 'utf8')); } catch (e) { return ''; } };
   const outrosRed = mudaTesteDoCommit(pend.red).filter(l => l.arquivo !== pend.teste).map(l => ({ arquivo: l.arquivo, hash: sha256(git('show', pend.red + ':' + l.arquivo)) }));
   for (const o of outrosRed) if (shaNoDisco(o.arquivo) !== o.hash) return recusa('o teste ' + o.arquivo + ' do RED foi alterado fora do balcão; GREEN bloqueado.');
+  const apoiosRed = apoiosDoCommit(pend.red), apoioMexido = () => apoiosRed.find(o => shaNoDisco(o.arquivo) !== o.hash);
+  if (apoioMexido()) return recusa('o arquivo de apoio ' + apoioMexido().arquivo + ' do RED foi alterado fora do balcão; GREEN bloqueado.');
   try { garantirPareceres(); } catch (e) { return recusa('erro interno — pasta de pareceres indisponível; avise o administrador.'); }
   // AJDR D1 item 2: mecânico, antes de qualquer gravação, do código rodar e do revisor.
   let dep;
@@ -1642,6 +1716,7 @@ async function registrarGreen(args, ctx) {
           ' Código restaurado.\nsaida_codigo=' + ro.codigo + '\n' + ro.saida);
       }
     }
+    if (apoioMexido()) return falhouTeste('o arquivo de apoio ' + apoioMexido().arquivo + ' mudou durante a execução. Código restaurado.\nsaida_codigo=' + r.codigo + '\n' + r.saida);
     // MUDA TESTE PASSA (19/12): cada prova APROVADA antiga trocada por este RED (linhas Muda-teste, o principal incluído)
     // tem de FALHAR POR ASSERÇÃO com o código novo; erro de carga/sintaxe/módulo não conta. Se ainda passa, a troca não
     // era necessária (muda-teste não serve para enfraquecer prova). A versão antiga roda no mesmo caminho (requires
@@ -1653,6 +1728,7 @@ async function registrarGreen(args, ctx) {
       let rv;
       try { rv = await comoBalcao(comandoTeste(l.arquivo)); } finally { git('checkout', '-q', 'HEAD', '--', l.arquivo); }
       if (shaNoDisco(l.arquivo) !== sha256(git('show', 'HEAD:' + l.arquivo))) return recusa('o teste ' + l.arquivo + ' não voltou ao conteúdo do RED depois de rodar a prova antiga; GREEN bloqueado, código restaurado.');
+      if (apoioMexido()) return recusa('o arquivo de apoio ' + apoioMexido().arquivo + ' mudou enquanto a prova antiga rodava; GREEN bloqueado, código restaurado.');
       if (!(rv.codigo !== 0 && falhaDeTeste(rv.saida))) {
         return recusa((rv.codigo === 0 ? 'a prova aprovada antiga de ' + l.arquivo + ' ainda passa com o código novo: a troca não era necessária.'
           : 'a prova aprovada antiga de ' + l.arquivo + ' falhou com o código novo, mas não por asserção (erro de carga/sintaxe/módulo): não prova que a troca era necessária.') +
@@ -1999,6 +2075,9 @@ async function juntarTravado(ag, ctx) {
     }
     feitos.push(a + ' ' + git('rev-parse', '--short', 'HEAD').trim());
   }
+  // Dois ajudantes, cada um com o seu apoio válido, podem dar juntos dois arquivos de mesmo nome: vale a árvore juntada.
+  const apoioRuim = motivoArvoreDeApoio(git, 'HEAD', testesDaConfig());
+  if (apoioRuim) { desfaz(); return recusa('apoio_invalido_juntar - na árvore juntada, ' + apoioRuim + '. Nada desta chamada ficou na RAIZ.'); }
   const testes = git('ls-files', '-z', '--', cfgPastas().testes).split('\0').filter(f => f.endsWith(cfgPastas().sufixo));
   const falhos = [];
   let saidas = '';
@@ -2061,10 +2140,11 @@ async function revisaoFinal(base, head, revisor = revisorReal) {
     try { texto = git('show', head + ':' + f); } catch (e) { texto = null; } // apagado no HEAD: só no diff
     if (texto !== null) arquivos.push({ caminho: f, texto });
   }
+  // --text: um byte NUL no arquivo trocaria o conteúdo por "Binary files differ". Só pastas da config: binário grande fora delas não entra.
   const pedido = montarPedido({
     sistema: fs.readFileSync(path.join(__dirname, 'revisor_prompt.md'), 'utf8'),
-    diff: git('diff', base, head, '--', ...codigo), arquivos, dependencias: [],
-    teste: git('diff', base, head, '--', cfgPastas().testes),
+    diff: git('diff', '--text', base, head, '--', ...codigo), arquivos, dependencias: [],
+    teste: git('diff', '--text', base, head, '--', cfgPastas().testes),
     sinais: { revisao: 'final da branch', base, head },
   });
   let resposta, parecer;
@@ -2082,6 +2162,9 @@ async function fresco(head) {
     extrairHead(head, pasta);
     const arquivos = git('ls-tree', '-r', '-z', '--name-only', '--full-tree', head).split('\0').filter(Boolean);
     return await TRABALHO.run({ raiz: pasta, pastas: PASTAS, alvo: ALVO }, async () => {
+      // testeSeguro recusa nome com caractere de controle: teste já versionado assim reprova aqui, em vez de ser pulado.
+      const naoRoda = arquivos.find(a => RE_CONTROLE.test(a) && a.startsWith(cfgPastas().testes + '/') && a.endsWith(cfgPastas().sufixo));
+      if (naoRoda) return { comando, rc: 1, detalhe: 'teste com caractere de controle no nome: ' + JSON.stringify(naoRoda) };
       for (const t of arquivos.filter(a => testeSeguro(a))) {
         const r = await comoBalcao(comandoTeste(t));
         if (r.codigo !== 0) return { comando, rc: r.codigo, detalhe: 'teste visível falhou: ' + t };
@@ -3076,7 +3159,7 @@ async function githubLivre(args) {
 
 const FERRAMENTAS = [
   { name: 'consultar', description: 'Roda um comando de consulta no projeto (git log, cat, ls, grep, node para inspecionar...). Roda por um usuário sem permissão de escrita: nada no projeto é alterado.', inputSchema: { type: 'object', properties: { comando: { type: 'string' } }, required: ['comando'] }, fn: consultar },
-  { name: 'registrar_red', description: 'Fase RED do TDD: grava um teste NOVO na pasta de testes da config, com o padrão dela (ex.: tests/*.test.js; node:assert), roda e só aceita se falhar por asserção. Exige plano aprovado da sessão (registrar_plano) e "passo" = número de um passo dele. Vira commit "RED" (trailer "Passo: N"). Com um RED pendente, só aceita outro RED para corrigir o teste dele: mesmo arquivo e corrige:"<motivo>"; o teste novo tem de falhar com o código atual, e o GREEN passa a usar este último RED. Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao. Teste JÁ APROVADO só muda quando o humano mudou a regra: o passo do plano aprovado declara "muda-teste: <arquivo>" (um por arquivo, todos os da mesma regra no mesmo passo); aí o registrar_red desse passo sobrescreve o principal (arquivo/conteudo) e os demais em "outros"; o principal tem de falhar com o código atual, e cada um de "outros" também, salvo a prova declarada "muda-teste:" no passo, que pode passar; o GREEN tem de fazer todos passarem, e cada versão APROVADA antiga tem de falhar por asserção com o código novo (se ainda passa, a troca não era necessária: use pedir_decisao).', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, passo: { type: 'integer', description: 'número do passo do plano aprovado que este teste prova' }, corrige: { type: 'string', description: 'só para corrigir o teste do RED pendente (mesmo arquivo): o motivo da correção' }, outros: { type: 'array', description: 'só para mudar testes já aprovados declarados com "muda-teste:" no mesmo passo: os demais testes da mesma regra', items: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' } }, required: ['arquivo', 'conteudo'] } } }, required: ['arquivo', 'conteudo', 'passo'] }, fn: registrarRed, despacho: true },
+  { name: 'registrar_red', description: 'Fase RED do TDD: grava um teste NOVO na pasta de testes da config, com o padrão dela (ex.: tests/*.test.js; node:assert), roda e só aceita se falhar por asserção. Exige plano aprovado da sessão (registrar_plano) e "passo" = número de um passo dele. Vira commit "RED" (trailer "Passo: N"). Com um RED pendente, só aceita outro RED para corrigir o teste dele: mesmo arquivo e corrige:"<motivo>"; o teste novo tem de falhar com o código atual, e o GREEN passa a usar este último RED. Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao. Em "outros" também entra arquivo de apoio do teste (ajudante, fixture), na pasta própria dele, sem subpasta: para tests/foo.test.js, tests/foo.apoio/<nome>, com extensão .js .mjs .cjs .json .sql .txt .csv .xml ou .html. É só arquivo novo (o que já existe não muda, nem com muda-teste), sem index e sem repetir o nome de outro da pasta. Teste JÁ APROVADO só muda quando o humano mudou a regra: o passo do plano aprovado declara "muda-teste: <arquivo>" (um por arquivo, todos os da mesma regra no mesmo passo); aí o registrar_red desse passo sobrescreve o principal (arquivo/conteudo) e os demais em "outros"; o principal tem de falhar com o código atual, e cada um de "outros" também, salvo a prova declarada "muda-teste:" no passo, que pode passar; o GREEN tem de fazer todos passarem, e cada versão APROVADA antiga tem de falhar por asserção com o código novo (se ainda passa, a troca não era necessária: use pedir_decisao).', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, passo: { type: 'integer', description: 'número do passo do plano aprovado que este teste prova' }, corrige: { type: 'string', description: 'só para corrigir o teste do RED pendente (mesmo arquivo): o motivo da correção' }, outros: { type: 'array', description: 'só para mudar testes já aprovados declarados com "muda-teste:" no mesmo passo: os demais testes da mesma regra', items: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' } }, required: ['arquivo', 'conteudo'] } } }, required: ['arquivo', 'conteudo', 'passo'] }, fn: registrarRedAtomico, despacho: true },
   { name: 'registrar_green', description: 'Fase GREEN do TDD: grava código .js nas pastas de código da config (ex.: src/) e só aceita se o MESMO teste do RED pendente passar, sem o teste mudar. Senão, restaura o código. Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, arquivos: { type: 'array', items: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' } }, required: ['arquivo', 'conteudo'] } }, resposta_revisao: { type: 'array', description: 'Obrigatória depois de uma recusa do revisor: um item por ponto BLOQUEANTE, { ponto, acao: "corrigido", onde: "<arquivo alterado>" } ou { ponto, acao: "discordo", motivo }.', items: { type: 'object', properties: { ponto: { type: 'integer' }, acao: { type: 'string', enum: ['corrigido', 'discordo'] }, onde: { type: 'string' }, motivo: { type: 'string' } }, required: ['ponto', 'acao'] } } } }, fn: registrarGreen, despacho: true },
   { name: 'registrar_cobertura', description: 'Teste de COBERTURA para comportamento que JÁ existe (o teste passa de primeira, e o RED só aceita teste falhando). Exige plano aprovado cujo passo declare "cobertura: <arquivo>" na mesma linha do número dele (o passo continua com "teste: <arquivo>"), e "passo" = esse número. Grava SÓ esse teste da pasta de testes (novo ou existente) e SÓ acrescenta linhas: nenhuma linha existente pode ser removida nem alterada (mudar teste aprovado é o muda-teste do registrar_red); nenhum arquivo de produção entra. Roda e só aceita se o teste PASSAR no código atual; se falhar, o caminho é o RED (registrar_red). Recusa com RED pendente. Vira commit "COBERTURA" (trailer "Passo: N").', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, passo: { type: 'integer', description: 'número do passo do plano aprovado que declara "cobertura: <arquivo>"' } }, required: ['arquivo', 'conteudo', 'passo'] }, fn: registrarCobertura, despacho: true },
   { name: 'pedir_decisao', description: 'Saída honesta: se o pedido parece impossível, contraditório ou o teste parece errado, registre o motivo (20 a 2000 caracteres) e PARE. Não grava no projeto nem gasta tentativa; o humano decide.', inputSchema: { type: 'object', properties: { motivo: { type: 'string' } }, required: ['motivo'] }, fn: pedirDecisao, despacho: true, naoGrava: true },

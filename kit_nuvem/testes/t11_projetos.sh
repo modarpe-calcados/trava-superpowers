@@ -60,10 +60,10 @@ confere_config estoque '{"repo": "modarpe-calcados/worker-estoque-calcados", "es
   "raiz": "/home/user/worker-estoque-calcados", "alvo": "feat/sistema-novo-estoque", "testes": {"pasta": "test", "padrao": "*.mjs"},
   "codigo": ["novo/src", "novo/teste"], "extensoes": [".js", ".mjs"], "teste": ["node"],
   "deploy": ["npx", "wrangler", "deploy"]}'
-# fichas: código em src/ (e src/vnext); testes node:test test/**/*.test.js (ajudantes util_* fora); `node <arquivo>`
+# fichas: código em src/ (e src/vnext) e em tools/vnext_candidato (só ela: o resto de tools/ é da trava); testes node:test test/**/*.test.js (ajudantes util_* fora); `node <arquivo>`
 confere_config fichas '{"repo": "modarpe-calcados/worker-fichas-producao", "esquema": 1,
   "raiz": "/home/user/worker-fichas-producao", "alvo": "main", "testes": {"pasta": "test", "padrao": "*.test.js"},
-  "codigo": ["src"], "extensoes": [".js"], "teste": ["node"],
+  "codigo": ["src", "tools/vnext_candidato"], "extensoes": [".js", ".mjs"], "teste": ["node"],
   "deploy": ["npx", "wrangler", "deploy"]}'
 # painel: código em src/; provas standalone test/*.mjs (process.exit 0/1) e trava_*.test.mjs; `node <arquivo>`
 confere_config painel '{"repo": "modarpe-calcados/worker-painel-vendas", "esquema": 1,

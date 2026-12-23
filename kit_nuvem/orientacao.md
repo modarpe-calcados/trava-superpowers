@@ -13,6 +13,8 @@ Toda gravação no projeto passa pelas ferramentas do balcão, assim:
 2. Para cada passo, você mesmo (a sessão principal) pode fazer o RED e o GREEN:
    - `mcp__balcao__registrar_red`: grava um teste NOVO na pasta de testes da config, roda e só aceita se falhar por
      asserção (informe o número do passo);
+     Ajudante ou fixture do teste vai junto, em "outros", só na pasta própria dele (test/foo.test.js → test/foo.apoio/) e
+     só arquivo novo.
    - `mcp__balcao__registrar_green`: grava o código (pastas de código da config, inclusive apoio de teste dessas
      pastas) e só aceita se o teste do RED pendente passar, sem o teste mudar;
    - `mcp__balcao__registrar_cobertura`: acrescenta teste de cobertura para comportamento que JÁ existe (passa de
