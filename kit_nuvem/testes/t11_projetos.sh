@@ -59,17 +59,24 @@ confere_config() {
 confere_config estoque '{"repo": "modarpe-calcados/worker-estoque-calcados", "esquema": 1,
   "raiz": "/home/user/worker-estoque-calcados", "alvo": "feat/sistema-novo-estoque", "testes": {"pasta": "test", "padrao": "*.mjs"},
   "codigo": ["novo/src", "novo/teste"], "extensoes": [".js", ".mjs"], "teste": ["node"],
-  "deploy": ["npx", "wrangler", "deploy"]}'
+  "deploy": ["npx", "wrangler", "deploy"],
+  "desde": ["9204c08f988e9ccbf68ed21f7e4c85f5a000bfaf", "3d3aca25383d70768f6bc4b76eb5c79572c3574c"]}'
 # fichas: código em src/ (e src/vnext) e em tools/vnext_candidato (só ela: o resto de tools/ é da trava); testes node:test test/**/*.test.js (ajudantes util_* fora); `node <arquivo>`
 confere_config fichas '{"repo": "modarpe-calcados/worker-fichas-producao", "esquema": 1,
   "raiz": "/home/user/worker-fichas-producao", "alvo": "main", "testes": {"pasta": "test", "padrao": "*.test.js"},
-  "codigo": ["src", "tools/vnext_candidato"], "extensoes": [".js", ".mjs"], "teste": ["node"],
-  "deploy": ["npx", "wrangler", "deploy"]}'
+  "codigo": ["src", "tools/vnext_candidato"], "extensoes": [".js", ".mjs"], "livres": ["db/**"], "teste": ["node"],
+  "deploy": ["npx", "wrangler", "deploy"],
+  "desde": "b59cc26ba7c4272547592a30dcdada12c1c00c22"}'
 # painel: código em src/; provas standalone test/*.mjs (process.exit 0/1) e trava_*.test.mjs; `node <arquivo>`
 confere_config painel '{"repo": "modarpe-calcados/worker-painel-vendas", "esquema": 1,
   "raiz": "/home/user/worker-painel-vendas", "alvo": "main", "testes": {"pasta": "test", "padrao": "*.mjs"},
   "codigo": ["src"], "extensoes": [".js"], "teste": ["node"],
-  "deploy": ["npx", "wrangler", "deploy"]}'
+  "deploy": ["npx", "wrangler", "deploy"],
+  "desde": "827fcf5cd5309e64b660fe1f6708a6964d2c1010"}'
+
+# --- 2b. todos_com_desde: nenhuma config do kit fica sem o ponto de partida da conferência (o instalador recusa) ---
+sem=$(cd "$KN/projetos" && for c in *.json; do node -e 'process.exit("desde" in JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")) ? 0 : 1)' "$c" || printf '%s ' "$c"; done)
+if [ -z "$sem" ]; then ok todos_com_desde; else falhou todos_com_desde "sem desde: $sem"; fi
 
 # --- 3. sem_ocultos: só configs <nome>.json em projetos/ ---
 outros=$(cd "$KN/projetos" && find . -mindepth 1 -maxdepth 1 ! -name '*.json' -printf '%P ')

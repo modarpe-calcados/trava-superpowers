@@ -110,7 +110,17 @@ else falha in_use_so_no_topo "rc=$RC $(tr '\n' ' ' < "$T/out")"; fi
 
 # --- Superpowers nova (o marketplace aponta para a ponta do obra/superpowers): sem chamar ninguém, confere que as
 #     skills que a trava usa existem; passou -> grava $SPAPROV ("<versao>\t<arvore>") e segue com a nova
-SKILLS_TRAVA="test-driven-development systematic-debugging receiving-code-review requesting-code-review verification-before-completion"
+# v10 A (item 6): as 13 cobradas (todas as da 7.1.0 menos writing-skills e diagnosing-superpowers).
+SKILLS_TRAVA="using-superpowers brainstorming writing-plans using-git-worktrees executing-plans subagent-driven-development
+ dispatching-parallel-agents test-driven-development systematic-debugging requesting-code-review receiving-code-review
+ verification-before-completion finishing-a-development-branch"
+# --- skills_citadas_na_lista: toda Skill que as portas e o balcão citam está na lista do instalador (a lista não envelhece)
+LISTA=$( . "$INSTALAR_VERSAO" >/dev/null 2>&1; echo ${SKILLS_DA_TRAVA:-} )
+CITADAS=$(find "$AQUI/../../tools/porta" "$AQUI/../../tools/balcao.js" -maxdepth 1 -type f \( -name '*.mjs' -o -name balcao.js \) ! -name '*.test.mjs' \
+  -exec grep -ohE "superpowers:[a-z][a-z-]+|SP \+ '[a-z-]+'" {} + | sed "s/^superpowers://; s/^SP + '//; s/'\$//" | sort -u)
+FORA=; for s in $CITADAS; do case " $LISTA " in *" $s "*) ;; *) FORA="$FORA $s" ;; esac; done
+if [ -z "$FORA" ] && [ "$(echo "$CITADAS" | wc -l)" -ge 12 ]; then ok skills_citadas_na_lista
+else falha skills_citadas_na_lista "citadas fora da lista do instalador:$FORA (citadas: $(echo $CITADAS))"; fi
 com_skills() { local s; for s in $SKILLS_TRAVA; do mkdir -p "$FAKE_SP_FONTE/skills/$s"; printf '%s\n' "$s" > "$FAKE_SP_FONTE/skills/$s/SKILL.md"; done; }
 arvore_instalada() { arvore_ref "$TRAVA_RAIZ_TESTE/root/.claude/plugins/cache/superpowers-marketplace/superpowers/$FAKE_SP_VERSAO"; }
 SPAPROV=raiz/var/lib/balcao/superpowers.aprovada

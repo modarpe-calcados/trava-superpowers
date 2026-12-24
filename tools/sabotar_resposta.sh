@@ -2,7 +2,7 @@
 # Trava da interpretação da resposta do revisor (desenho §1, §3d, passo 6, T5), no formato REAL do CLI
 # (structured_output; ver formato_cli_revisor.md). Cada sabotagem tem de deixar tools/revisor_resposta.test.js vermelho.
 source "$(dirname "$0")/sabotar_comum.sh"
-inicia revisor_resposta.js revisor_resposta.test.js
+inicia revisor_resposta.js revisor_resposta.test.js revisor_cli.js
 
 sabota "(c) aceita a string \"true\"" \
   "if (typeof v.aprovado !== 'boolean')" "if (typeof v.aprovado !== 'boolean' && v.aprovado !== 'true')" \

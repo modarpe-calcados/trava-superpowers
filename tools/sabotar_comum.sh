@@ -5,7 +5,7 @@
 #
 # Uso:
 #   source tools/sabotar_comum.sh
-#   inicia <modulo.js> <teste.js>     # copia, exige que o teste passe VERDE na cópia sem sabotagem
+#   inicia <modulo.js> <teste.js> [vizinho.js ...]   # copia, exige que o teste passe VERDE na cópia sem sabotagem
 #   sabota <nome> <âncora literal> <substituto literal> [<âncora 2> <substituto 2> ...]
 #   termina                           # SABOTAGENS_OK e exit 0, ou exit 1
 #
@@ -34,8 +34,8 @@ _roda() {
 }
 
 inicia() {
-  _modulo="$1"; _teste="$2"
-  cp "$_TOOLS/$_modulo" "$_TOOLS/$_teste" "$_tmp/"
+  _modulo="$1"; _teste="$2"; shift 2   # o resto: vizinhos que o módulo carrega (só copiados)
+  local v; for v in "$_modulo" "$_teste" "$@"; do cp "$_TOOLS/$v" "$_tmp/"; done
   if [ "$(_roda)" != passou ]; then
     echo "BASE_VERMELHA: $_teste falha sem sabotagem; nada a medir"
     sed 's/^/  | /' "$_tmp/saida" | grep -v '^  | ok:' | head -20

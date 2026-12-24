@@ -40,7 +40,7 @@
       "denyRead": ["/etc/balcao"]
     },
     "network": {
-      "deniedDomains": ["github.com", "*.github.com", "codeload.github.com", "*.githubusercontent.com"],
+      "deniedDomains": ["github.com", "*.github.com", "codeload.github.com", "*.githubusercontent.com", "api.cloudflare.com"],
       "allowedDomains": ["*"]
     }
   },

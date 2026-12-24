@@ -4,6 +4,7 @@
   "raiz": "/home/user/fixture-balcao",
   "claude": "/root/.claude",
   "alvo": "main",
+  "desde": "1d1fb61b1867f162c5a74b1778d40184863e9f53",
   "testes": { "pasta": "testes", "padrao": "*.test.mjs" },
   "codigo": ["src"],
   "teste": ["node"]

@@ -9,6 +9,7 @@ import path from 'node:path'
 import { tmpd } from './tmp_teste.mjs'
 import { fileURLToPath } from 'node:url'
 import { raizGerenciada, gravaRoot, skillMd, arqHashes, sudo, baseGerenciada, baseSkill } from './gerenciada_teste.mjs'
+import * as M from './porta_skill_aceita.mjs'
 import { aceitaSkill, basesDeSkill, raizDoArgv, RAIZ_GERENCIADA } from './porta_skill_aceita.mjs'
 
 const X = 'test-driven-development'
@@ -257,4 +258,82 @@ test('filtroDeLinhas: passa trecho, frase de base e o resultado de tool_use anot
   assert.equal(f.quer(B({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_2', content: 'ok' }] } })), false)
   assert.equal(f.quer(B({ type: 'user', message: { content: [{ type: 'text', text: 'Base directory for this skill: /x' }] } })), true)
   assert.equal(f.quer(B({ type: 'assistant', message: { content: [{ type: 'text', text: 'falei "Skill" no texto' }] } })), false)
+})
+
+// v10 B: stopLimpo responde se a sessão do transcript invocou verification-before-completion, com sucesso, DEPOIS do
+// último trabalho dela no intervalo (aposMs). É a mesma leitura do Stop, sem processo e sem saída.
+const VERIF = 'superpowers:verification-before-completion'
+const T0 = Date.parse('2026-01-10T10:00:00Z')
+const linhaV10 = (type, bloco, ms, extra = {}) => ({ type, isSidechain: false, ...(ms === null ? {} : { timestamp: typeof ms === 'string' ? ms : new Date(T0 + ms).toISOString() }),
+  message: { role: type, content: [bloco] }, ...extra })
+const chamada = (id, skill, ms, { erro = false, texto = 'ok', extra = {} } = {}) => [
+  linhaV10('assistant', { type: 'tool_use', id, name: 'Skill', input: { skill } }, ms, extra),
+  linhaV10('user', { type: 'tool_result', tool_use_id: id, is_error: erro, content: texto }, ms, extra)]
+function limpo(linhas, aposMs, opts = {}) {
+  const d = tmpd('stop-limpo-')
+  const transcript = path.join(d, 'sessao.jsonl')
+  fs.writeFileSync(transcript, linhas.map(l => typeof l === 'string' ? l : JSON.stringify(l)).join('\n') + '\n')
+  return M.stopLimpo({ transcript, aposMs, ...opts })
+}
+const SEM_VERIFICACAO = { ok: false, motivo: 'sem_verificacao' }
+const AMBIGUO = { ok: false, motivo: 'ambiguo' }
+const SEM_TRANSCRIPT = { ok: false, motivo: 'sem_transcript' }
+
+test('stopLimpo: verificação com sucesso depois do último trabalho é limpa e diz o horário', () => {
+  assert.deepEqual(limpo(chamada('v1', VERIF, 2000), T0 + 1000), { ok: true, em: T0 + 2000 })
+})
+
+test('stopLimpo: sessão sem verificação recusa (nem outra Skill serve)', () => {
+  assert.deepEqual(limpo(chamada('s1', 'superpowers:test-driven-development', 2000), T0 + 1000), SEM_VERIFICACAO)
+})
+
+test('stopLimpo: verificação antes do último trabalho, ou no mesmo instante, recusa', () => {
+  assert.deepEqual(limpo(chamada('v1', VERIF, 500), T0 + 1000), SEM_VERIFICACAO)
+  assert.deepEqual(limpo(chamada('v1', VERIF, 1000), T0 + 1000), SEM_VERIFICACAO)
+})
+
+test('stopLimpo: verificação que falhou ou ficou sem resultado recusa', () => {
+  assert.deepEqual(limpo(chamada('v1', VERIF, 2000, { erro: true }), T0 + 1000), SEM_VERIFICACAO)
+  assert.deepEqual(limpo(chamada('v1', VERIF, 2000, { texto: '<tool_use_error>x</tool_use_error>' }), T0 + 1000), SEM_VERIFICACAO)
+  assert.deepEqual(limpo(chamada('v1', VERIF, 2000).slice(0, 1), T0 + 1000), SEM_VERIFICACAO)
+})
+
+test('stopLimpo: trabalho novo depois da verificação invalida, e verificar de novo limpa', () => {
+  const primeira = chamada('v1', VERIF, 2000)
+  assert.equal(limpo(primeira, T0 + 1000).ok, true) // controle
+  assert.deepEqual(limpo(primeira, T0 + 3000), SEM_VERIFICACAO)
+  assert.deepEqual(limpo([...primeira, ...chamada('v2', VERIF, 4000)], T0 + 3000), { ok: true, em: T0 + 4000 })
+})
+
+test('stopLimpo: verificação feita por ajudante não conta', () => {
+  assert.deepEqual(limpo(chamada('v1', VERIF, 2000, { extra: { isSidechain: true, agentId: 'a1' } }), T0 + 1000), SEM_VERIFICACAO)
+})
+
+test('stopLimpo: horário ausente ou ilegível é ambíguo, na verificação e no trabalho', () => {
+  assert.deepEqual(limpo(chamada('v1', VERIF, null), T0 + 1000), AMBIGUO)
+  assert.deepEqual(limpo(chamada('v1', VERIF, 'ontem'), T0 + 1000), AMBIGUO)
+  for (const apos of [undefined, null, NaN, Infinity, String(T0)])
+    assert.deepEqual(limpo(chamada('v1', VERIF, 2000), apos), AMBIGUO, 'aposMs = ' + String(apos))
+})
+
+test('stopLimpo: transcript ausente, relativo ou que não é arquivo comum', () => {
+  const d = tmpd('stop-limpo-dir-')
+  for (const transcript of [undefined, '', 'sessao.jsonl', path.join(d, 'nao-existe.jsonl'), d])
+    assert.deepEqual(M.stopLimpo({ transcript, aposMs: T0 }), SEM_TRANSCRIPT, String(transcript))
+  // relativo que EXISTE também recusa: dependeria da pasta de quem chama
+  const f = path.join(d, 's.jsonl')
+  fs.writeFileSync(f, chamada('v1', VERIF, 2000).map(l => JSON.stringify(l)).join('\n') + '\n')
+  assert.equal(M.stopLimpo({ transcript: f, aposMs: T0 }).ok, true) // controle
+  assert.deepEqual(M.stopLimpo({ transcript: path.relative(process.cwd(), f), aposMs: T0 }), SEM_TRANSCRIPT)
+})
+
+test('stopLimpo: nome curto só com a base e a raiz gerenciada; bases injetadas valem no lugar das do transcript', () => {
+  const V = 'verification-before-completion'
+  const raiz = raizGerenciada([V])
+  const uso = chamada('v1', V, 2000)
+  const base = baseSkill('v1', baseGerenciada(raiz, V), { isSidechain: false, timestamp: new Date(T0 + 2001).toISOString() })
+  assert.equal(limpo([...uso, base], T0 + 1000, { raiz }).ok, true)
+  assert.deepEqual(limpo(uso, T0 + 1000, { raiz }), SEM_VERIFICACAO)
+  assert.equal(limpo(uso, T0 + 1000, { raiz, bases: new Map([['v1', [baseGerenciada(raiz, V)]]]) }).ok, true)
+  assert.deepEqual(limpo([...uso, base], T0 + 1000, { raiz, bases: new Map() }), SEM_VERIFICACAO)
 })

@@ -99,6 +99,11 @@ EOF
 _dono_modo_ok() { # <caminho> <uid esperado>
   [ "$(stat -c %u -- "$1" 2>/dev/null)" = "$2" ] && [ $(( 0$(stat -c %a -- "$1") & 022 )) -eq 0 ]
 }
+# v10 A: as Skills que a trava cobra, uma lista só. t6_versao.sh confere que toda Skill citada em tools/porta/*.mjs e no
+# balcao.js está aqui. Fora dela, de propósito: writing-skills e diagnosing-superpowers.
+SKILLS_DA_TRAVA="using-superpowers brainstorming writing-plans using-git-worktrees executing-plans subagent-driven-development \
+dispatching-parallel-agents test-driven-development systematic-debugging requesting-code-review receiving-code-review \
+verification-before-completion finishing-a-development-branch"
 _aprovar_superpowers_nova() {
   local spv=$1 a=$2 ip=$3 arq=$4 aa s t d u=0
   d=$(dirname "$arq"); [ -z "${TRAVA_RAIZ_TESTE:-}" ] || u=$(id -u)
@@ -115,7 +120,7 @@ _aprovar_superpowers_nova() {
       return 1
     fi
   fi
-  for s in test-driven-development systematic-debugging receiving-code-review requesting-code-review verification-before-completion; do
+  for s in $SKILLS_DA_TRAVA; do
     [ -f "$ip/skills/$s/SKILL.md" ] || { _bloq "Superpowers nova $spv sem a skill $s; não instalei o claude-comprimido"; return 1; }
   done
   { [ -d "$d" ] || install -d -m 0755 "$d"; } && t=$(mktemp "$arq.XXXXXX") \

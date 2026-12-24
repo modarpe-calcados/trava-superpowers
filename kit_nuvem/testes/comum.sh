@@ -10,6 +10,7 @@ GIT_REAL="$(command -v git)"
 CURL_REAL="$(command -v curl)"
 _ok=0; _falhas=0
 _tmps=()
+unset PONTE_NAVEGADOR_URL # a do ambiente é a de verdade: cada teste põe a sua
 export TRAVA_TESTE=1  # a raiz falsa (TRAVA_RAIZ_TESTE, sob /tmp/) só vale com isto: kit_nuvem/raiz_teste.sh
 trap 'rm -rf "${_tmps[@]}"' EXIT
 

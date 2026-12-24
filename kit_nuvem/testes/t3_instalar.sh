@@ -6,6 +6,7 @@
 # O que só existe sem raiz falsa (apt-get de bubblewrap/socat) fica para a Tarefa 9.
 # Saída: "OK <caso>" ou "FALHOU <caso>: <motivo>"; rc 0 só se todos passarem.
 set -u
+export PONTE_NAVEGADOR_URL=https://ponte.exemplo.invalid/mcp # nunca a de verdade
 export TRAVA_TESTE=1  # a raiz falsa (TRAVA_RAIZ_TESTE, sob /tmp/) só vale com isto: kit_nuvem/raiz_teste.sh
 KIT=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 INST="$KIT/kit_nuvem/instalar_nuvem.sh"
@@ -107,6 +108,9 @@ difere_da_lista() {
 # retrato da raiz falsa: caminho, modo, dono e sha256 de cada arquivo
 retrato() { (cd "$R" && find . -printf '%p %m %u %g\n' | sort && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
 
+# sessão livre só ganha a declaração da ponte do navegador (t16_ponte.sh), nada mais
+SO_PONTE=etc/claude-code/managed-settings.d/50-ponte-navegador.json
+alem_da_ponte() { (cd "$R" && find etc opt srv ! -type d 2>/dev/null | grep -vxF "$SO_PONTE"); }
 # --- projeto_desconhecido: com nome pedido, o repo anexado é outro (aqui, um projeto novo) ⇒ rc 3, nada instalado
 #     (projeto novo só pela detecção, sem argumento: é assim que o bootstrap chama) ---
 nova_raiz; repo_falso outro "https://github.com/fulano/outro.git"
@@ -149,6 +153,46 @@ elif [ -e "$R/opt" ] || [ -e "$R/srv" ]; then falhou nome_divergente "instalou a
 else ok nome_divergente; fi
 rm -rf "$R"
 
+# sem_desde / desde_malformado: projeto cadastrado no kit tem de dizer de onde a trava confere a história (`desde`)
+desde_ruim() { # desde_ruim <caso> <expressão JS sobre c> <texto esperado>
+  nova_raiz; repo_falso fixture-balcao "$URL_FIXTURE"
+  local k; k=$(mktemp -d "$BASE/t3_kit.XXXXXX") || exit 1; cp -R "$KIT/kit_nuvem" "$KIT/tools" "$k/" || exit 1
+  node -e 'const fs=require("fs"),p=process.argv[1],c=JSON.parse(fs.readFileSync(p,"utf8"));c.desde="0".repeat(39)+"1";eval(process.argv[2]);fs.writeFileSync(p,JSON.stringify(c))' \
+    "$k/kit_nuvem/projetos/fixture-balcao.json" "$2" || exit 1
+  : > "$KN_LOG"
+  SAIDA=$(TRAVA_RAIZ_TESTE="$R" KIT_SHA="$SHA_FALSO" KN_TESTE_VERSAO="$STUBS/versao.sh" KN_TESTE_VERIFICAR="$STUBS/verificar.sh" \
+    bash "$k/kit_nuvem/instalar_nuvem.sh" fixture-balcao 2>&1); RC=$?
+  if [ "$RC" != 1 ]; then falhou "$1" "rc=$RC (esperado 1)"
+  elif ! printf '%s\n' "$SAIDA" | grep -qF "$3"; then falhou "$1" "recusou por outro motivo: $(printf '%s' "$SAIDA" | tail -n1)"
+  elif [ -e "$R/etc/balcao/projetos/fixture-balcao.json" ] || [ -e "$R/etc/claude-code/trava.json" ]; then falhou "$1" "instalou apesar da recusa"
+  else ok "$1"; fi
+  rm -rf "$R" "$k"
+}
+desde_ruim sem_desde 'delete c.desde' 'projeto fixture-balcao sem "desde" no kit'
+desde_ruim desde_malformado 'c.desde="9204c08f"' 'config_projeto.mjs recusou a config: RECUSA: config_invalida'
+desde_ruim desde_lista_malformada 'c.desde=["0".repeat(40),"xyz"]' 'config_projeto.mjs recusou a config: RECUSA: config_invalida'
+# ponte_trava_falha: com trava, não conseguir declarar a ponte é falha de instalação (como os outros passos)
+nova_raiz; repo_falso fixture-balcao "$URL_FIXTURE"; mkdir -p "$R/etc/claude-code"; : > "$R/etc/claude-code/managed-settings.d"
+instalar fixture-balcao
+if [ "$RC" != 1 ] || ! printf '%s\n' "$SAIDA" | grep -qF 'FALHA: declarar_ponte'; then falhou ponte_trava_falha "rc=$RC (esperado 1 e FALHA: declarar_ponte)"
+else ok ponte_trava_falha; fi
+rm -rf "$R"
+# ponte_trava_invalida: com trava, endereço inválido é falha de instalação e o valor não aparece na saída
+nova_raiz; repo_falso fixture-balcao "$URL_FIXTURE"
+PONTE_NAVEGADOR_URL='https://u:p@ponte.exemplo.invalid/mcp' instalar fixture-balcao
+if [ "$RC" != 1 ] || ! printf '%s\n' "$SAIDA" | grep -q 'FALHA: declarar_ponte'; then falhou ponte_trava_invalida "rc=$RC (esperado 1 e FALHA: declarar_ponte)"
+elif printf '%s\n' "$SAIDA" | grep -qF exemplo.invalid; then falhou ponte_trava_invalida "a saída repete o valor"
+elif [ -e "$R/$SO_PONTE" ]; then falhou ponte_trava_invalida "declarou mesmo assim"
+else ok ponte_trava_invalida; fi
+rm -rf "$R"
+# ponte_trava_sem_url: sem a variável a trava instala igual, sem a ponte e com um aviso
+nova_raiz; repo_falso fixture-balcao "$URL_FIXTURE"
+PONTE_NAVEGADOR_URL='' instalar fixture-balcao
+if [ "$RC" != 0 ]; then falhou ponte_trava_sem_url "rc=$RC (esperado 0)"
+elif [ -e "$R/$SO_PONTE" ]; then falhou ponte_trava_sem_url "declarou sem endereço"
+elif [ "$(printf '%s\n' "$SAIDA" | grep -c '^AVISO: ponte do navegador')" != 1 ]; then falhou ponte_trava_sem_url "sem o aviso (ou mais de um)"
+else ok ponte_trava_sem_url; fi
+rm -rf "$R"
 # --- detectar_projeto: um só repo casando (com remoto no formato do proxy da nuvem) ⇒ imprime o nome, rc 0 ---
 nova_raiz; repo_falso fixture-balcao "http://local_proxy@127.0.0.1:43121/git/modarpe-calcados/fixture-balcao"
 repo_falso alheio "https://github.com/fulano/alheio"
@@ -195,6 +239,7 @@ elif ! node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"u
 elif [ "$(node "$KIT/tools/config_projeto.mjs" "$CFG_N")" != OK ]; then falhou projeto_novo "o validador recusa a config gerada"
 elif [ ! -f "$R/etc/claude-code/trava.json" ]; then falhou projeto_novo "sem trava.json"
 elif ! orientacao_mais "Config deste projeto gerada automaticamente"; then falhou projeto_novo "o CLAUDE.md gerenciado não avisa da config gerada"
+elif ! orientacao_mais "mcp__balcao__juntar_principal e mcp__balcao__publicar recusam"; then falhou projeto_novo "o aviso de início não diz que a junção fica recusada até o cadastro com desde"
 elif ! orientacao_mais "--test"; then falhou projeto_novo "o aviso de início não traz o aviso do gerador (--test descartado)"
 elif ! grep -qF "projeto novo: fulano/outro" "$R/var/lib/balcao/bootstrap.log" 2>/dev/null; then
   falhou projeto_novo "sem o registro no /var/lib/balcao/bootstrap.log"
@@ -226,7 +271,7 @@ for livre in vault-calcados ponte-code-chatgpt trava-superpowers boletos-automac
   instalar
   if [ "$RC" != 4 ]; then falhou "livre_$livre" "rc=$RC (esperado 4: lista livre)"
   elif ! printf '%s\n' "$SAIDA" | grep -qF "projeto livre: modarpe-calcados/$livre"; then falhou "livre_$livre" "mensagem 'projeto livre' ausente"
-  elif [ -e "$R/opt" ] || [ -e "$R/etc" ] || [ -e "$R/srv" ]; then falhou "livre_$livre" "instalou algo"
+  elif [ -n "$(alem_da_ponte)" ]; then falhou "livre_$livre" "instalou algo"
   else ok "livre_$livre"; fi
   rm -rf "$R"
 done
@@ -234,7 +279,7 @@ done
 nova_raiz; mkdir -p "$R/home/user/pasta-solta"
 instalar
 if [ "$RC" != 4 ]; then falhou sem_nome_sem_projeto "rc=$RC (esperado 4: nenhum repositório)"
-elif [ -e "$R/opt" ] || [ -e "$R/etc" ] || [ -e "$R/srv" ]; then falhou sem_nome_sem_projeto "instalou algo apesar da recusa"
+elif [ -n "$(alem_da_ponte)" ]; then falhou sem_nome_sem_projeto "instalou algo apesar da recusa"
 else ok sem_nome_sem_projeto; fi
 SAIDA=$(TRAVA_RAIZ_TESTE="$R" bash -c '. "$1"; detectar_projeto' x "$INST" 2>&1); RC=$?
 if [ "$RC" != 4 ]; then falhou nenhum_detectar "detectar_projeto rc=$RC (esperado 4: nenhum ≠ ambíguo)"; else ok nenhum_detectar; fi
@@ -414,6 +459,10 @@ SAIDA=$SAIDA_INST
 if ! printf 'REDE_AUTENTICA\n' | cmp -s - "$R/etc/balcao/revisor.token"; then falhou revisor "passo 9 (Tarefa 7) não gravou o marcador do revisor"
 else ok revisor; fi
 
+# ponte_trava: passo 9c, a ponte do navegador declarada também na sessão com trava, igual à do kit
+if ! sed "s#@PONTE_URL@#$PONTE_NAVEGADOR_URL#" "$KIT/kit_nuvem/managed/ponte_navegador.json" | cmp -s - "$R/$SO_PONTE"; then falhou ponte_trava "$SO_PONTE ausente ou diferente do modelo com o endereço"
+elif [ "$(stat -c '%U %a' "$R/$SO_PONTE")" != "root 644" ]; then falhou ponte_trava "dono ou modo errado"
+else ok ponte_trava; fi
 # inbox: o passo 9b liga crossSessionInbound "accept" em /root/.claude/settings.json (detalhes em t10_inbox.sh)
 v=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).crossSessionInbound)' "$R/root/.claude/settings.json" 2>&1)
 if [ "$v" != accept ]; then falhou inbox "crossSessionInbound='$v' (esperado accept)"
@@ -583,7 +632,7 @@ else ok pecas_so_no_teste; fi
 rm -rf "$R"; nova_raiz; repo_falso estoque-app "https://github.com/modarpe-calcados/estoque.git"
 KCOP=$(mktemp -d "$BASE/t3_kit.XXXXXX") || exit 1
 cp -R "$KIT/kit_nuvem" "$KIT/tools" "$KCOP/" || exit 1
-printf '%s\n' '{"repo":"modarpe-calcados/estoque","esquema":1,"raiz":"/home/user/estoque-app","claude":"/root/.claude","alvo":"main","testes":{"pasta":"testes","padrao":"*.test.mjs"},"codigo":["src"],"teste":["node","--test"]}' \
+printf '%s\n' '{"repo":"modarpe-calcados/estoque","esquema":1,"raiz":"/home/user/estoque-app","claude":"/root/.claude","alvo":"main","desde":"0000000000000000000000000000000000000001","testes":{"pasta":"testes","padrao":"*.test.mjs"},"codigo":["src"],"teste":["node","--test"]}' \
   > "$KCOP/kit_nuvem/projetos/estoque.json"
 INST_ORIG=$INST; INST="$KCOP/kit_nuvem/instalar_nuvem.sh"; instalar estoque; INST=$INST_ORIG
 rm -rf "$KCOP"

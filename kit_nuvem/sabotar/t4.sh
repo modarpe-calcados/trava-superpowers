@@ -157,6 +157,10 @@ sabota libera_desliga_regras_managed '"allowManagedPermissionRulesOnly": true' '
 sabota ghbalcao:sem_github_com '["github.com", ' '['
 sabota ghbalcao:sem_curinga_github '"*.github.com", ' ''
 sabota ghbalcao:fora_do_sandbox '"allowUnsandboxedCommands": false' '"allowUnsandboxedCommands": true'
+# v10 B: a API da Cloudflare fica fora do Bash, e só ela
+sabota v10b_cloudflare_livre ', "api.cloudflare.com"]' ']'
+sabota v10b_cloudflare_so_curinga_errado '"api.cloudflare.com"' '"*.api.cloudflare.com"'
+sabota v10b_cloudflare_inteira '"api.cloudflare.com"' '"api.cloudflare.com", "*.cloudflare.com"'
 
 # prazo da ferramenta MCP: a nuvem corta em 60 s; o managed tem de cobrir testes + revisor do balcão
 sabota mcpprazo:sem_chave '"MCP_TOOL_TIMEOUT": "2400000"' ''

@@ -45,6 +45,8 @@ arquivo_de() { # $1 = tipo → caminho relativo à RAIZ em $f; rc 1 se o tipo fo
     portaagent) f=tools/porta/porta_agent.mjs ;;
     ghl) f=tools/balcao.js ;;   # USO NORMAL: a conferência do GitHub livre mora no balcao.js
     revp) f=tools/revisor_pedido.js ;;
+    resp) f=tools/revisor_resposta.js ;;   # v10 A
+    spver) f=kit_nuvem/instalar_versao.sh ;;   # v10 A
     *) return 1 ;;
   esac
 }
@@ -122,6 +124,10 @@ if [ "${1:-}" = "--job" ]; then
     node --test tools/github_livre.test.js > "$j/saida" 2>&1; grc=$?
     if [ "$grc" -ne 0 ]; then echo "FALHA: github_livre.test.js reprovou (rc=$grc)" >> "$j/saida"; (exit "$grc")
     else node tools/balcao.test.js >> "$j/saida" 2>&1; fi
+  # v10 A: resposta do revisor — a unidade primeiro; se ela não pegar, o balcão inteiro.
+  elif [ "$tipo" = resp ]; then node tools/revisor_resposta.test.js > "$j/saida" 2>&1 && node tools/balcao.test.js >> "$j/saida" 2>&1
+  # v10 A: Skills cobradas de uma Superpowers nova — quem julga é o t6 do kit.
+  elif [ "$tipo" = spver ]; then TRAVA_TESTE=1 bash kit_nuvem/testes/t6_versao.sh > "$j/saida" 2>&1
   # A3.7: limpeza dos órfãos de /srv e o uso dela pela suíte: a unidade é quem julga.
   elif [ "$tipo" = limp ] || [ "$tipo" = suite ]; then node tools/limpeza_teste.test.js > "$j/saida" 2>&1
   # A4.1: barreira entregar (tools/entregar.js e a cola dela no balcao.js): a suíte dela é quem julga.
@@ -181,6 +187,8 @@ sabota_portastop() { enfileira portastop "$@"; }    # PORTA COBERTURA: tools/por
 sabota_portaagent() { enfileira portaagent "$@"; }    # SKILL AJUDANTE (d): tools/porta/porta_agent.mjs, julgado por porta_agent.test.mjs
 sabota_ghl() { enfileira ghl "$@"; }    # USO NORMAL: GitHub livre no tools/balcao.js, julgado por github_livre.test.js e, se ela não pegar, pela suíte
 sabota_revp() { enfileira revp "$@"; }    # PEDIDO VIVO: tools/revisor_pedido.js, julgado pela unidade dentro da suíte
+sabota_resp() { enfileira resp "$@"; }    # v10 A: tools/revisor_resposta.js, julgado pela unidade e, se ela não pegar, pela suíte
+sabota_spver() { enfileira spver "$@"; }    # v10 A: kit_nuvem/instalar_versao.sh, julgado por kit_nuvem/testes/t6_versao.sh
 sabota_entrt() { enfileira entrt "$@"; }   # HIGIENE-GIT: helpers git de tools/entregar.test.js, julgados pela própria suíte
 sabota_motor() { enfileira motor "$@"; }   # AJ-SAB: tools/sabotar.sh; mordida = sabotar_prazo.sh falha
 sabota_motorc() { enfileira motorc "$@"; }   # AJ-SAB: tools/sabotar_comum.sh; idem
@@ -188,7 +196,7 @@ sabota_prazoj() { enfileira prazoj "$@"; }   # AJ-SAB: tools/prazo_teste.js; ide
 sabota_runnerq() { enfileira runnerq "$@"; }   # CONF3: tools/sabotar_runner.sh; mordida = sabotar_prazo.sh falha (suíte falsa)
 
 sabota "roda como root (sem usuario sem poder)" "'-u', USUARIO, '--', BIN.bash, '-c', comando]" "s#'-u', USUARIO, '--', BIN.bash, '-c', comando\]#'-u', 'root', '--', BIN.bash, '-c', comando]#"
-sabota "item 7: visível sem runuser (GREEN grava prompt/regras do revisor)" "'--kill-child', '--', BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comando]" "s#'--kill-child', '--', BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comando\]#'--kill-child', '--', BIN.bash, '-c', comando]#"
+sabota "item 7: visível sem runuser (GREEN grava prompt/regras do revisor)" "BIN.mount, BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comando]" "s#BIN.mount, BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comando\]#BIN.mount, BIN.bash, '-c', comando]#"
 sabota "RED aceita qualquer falha" "r.codigo !== 0 && falhaDeTeste(r.saida)" "s#r.codigo !== 0 \&\& falhaDeTeste(r.saida)#r.codigo !== 0#"
 sabota "GREEN aceita sem passar" "if (r.codigo !== 0 || hashDepois !== pend.hash) {" "s#if (r.codigo !== 0 || hashDepois !== pend.hash) {#if (hashDepois !== pend.hash) {#"
 sabota "sem bloqueio de RED pendente" "if (pend && !corrigindo) return recusa('já existe um RED pendente" "s#if (pend \&\& !corrigindo) return recusa('já existe um RED pendente#if (false) return recusa('já existe um RED pendente#"
@@ -231,7 +239,7 @@ sabota "RED aceita módulo ausente fora das pastas de código" "  return dentroD
 # AJ6-SC2: o uid tem de ser único, de ninguém, fora de root e com o grupo juiz; sem cgroup obrigatório; e a faixa
 # grande conferida contra os processos visíveis (a caixa não tem user namespace; o RLIMIT_NPROC é do kernel inteiro).
 sabota "AJ6: visível sem pdeathsig (teste órfão se o servidor morre)" "executarAssincrono(BIN.setpriv, ['--pdeathsig', 'KILL', '--', BIN.unshare, " "s#executarAssincrono(BIN.setpriv, \\['--pdeathsig', 'KILL', '--', BIN.unshare, #executarAssincrono(BIN.unshare, [#"
-sabota "AJ6: visível sem namespace de pid (runuser morre, teste fica)" "BIN.unshare, '--pid', '--fork', '--kill-child', '--', BIN.runuser" "s#BIN.unshare, '--pid', '--fork', '--kill-child', '--', BIN.runuser#BIN.unshare, '--', BIN.runuser#"
+sabota "AJ6: visível sem namespace de pid (runuser morre, teste fica)" "BIN.unshare, '--pid', '--fork', '--kill-child', '--net'" "s#BIN.unshare, '--pid', '--fork', '--kill-child', '--net'#BIN.unshare, '--net'#"
 # AJ6C: os mesmos limites nas provas congeladas da SP (rodarCongelada). Cada um morde sozinho em provaLimitesCongelada.
 sabota "item 1: teste visível volta ao PATH fixo /opt/node22/bin + node sem caminho" "const comandoTeste = arquivo => [NODE, ...cfgPastas().opcoes, arquivo].map(aspas).join(' ');" "s#const PATH_LIMPO = .*#const PATH_LIMPO = '/opt/node22/bin:/usr/local/bin:/usr/bin:/bin';#; s#const comandoTeste = arquivo => \[NODE, #const comandoTeste = arquivo => ['node', #"
 sabota "item 5: GREEN não aceito não restaura src/ (finally)" "    if (!aceito) restaurarSrcTests();" "s#    if (!aceito) restaurarSrcTests();#    ;#"
@@ -246,8 +254,7 @@ sabota "item 5: restauração sem git clean (sobra arquivo novo)" "git('clean', 
 sabota "item 5: restauração sem reset do índice" "git('reset', '-q', '--', ...pastasGravaveis());" "/git('reset', '-q', '--', ...pastasGravaveis());/d"
 sabota "item 5: restauração sem checkout do HEAD" "if (presentes.length) git('checkout'" "s#if (presentes.length) git('checkout'#if (false) git('checkout'#"
 sabota "F5: recusa do RED devolve a saída do teste" "    return recusa(motivo);" "s#^    return recusa(motivo);#    return recusa(motivo + ' ' + r.saida);#"
-# Item 5 (trava simples): o consultar só tem o prazo largo de 30 min — rede do host, saída inteira, mais de 60 s.
-sabota "item 5: consultar sem rede (unshare --net)" "BIN.unshare, '--pid', " "s#BIN.unshare, '--pid', #BIN.unshare, '--net', '--pid', #"
+# Item 5 (trava simples): o consultar só tem o prazo largo de 30 min e, desde a v10 D2 (bloco no fim), a rede própria.
 sabota "item 5: saída do consultar cortada em 20.000" "const r = await comoBalcao(comando);" "s#const r = await comoBalcao(comando);#const r = await comoBalcao(comando); r.saida = r.saida.slice(0, 20000);#"
 sabota "item 5: prazo de 60 s" "const TEMPO_MAX_MS = 30 * 60 * 1000;" "s#const TEMPO_MAX_MS = 30 \\* 60 \\* 1000;#const TEMPO_MAX_MS = 60000;#"
 sabota "item 2: RAIZ pelo cwd" "const RAIZ = path.resolve(__dirname, '..');" "s#const RAIZ = path.resolve(__dirname, '..');#const RAIZ = process.cwd();#"
@@ -266,9 +273,9 @@ sabota "item 8: marca de modo de teste sem conferir dono root" "st.isFile() && s
 sabota "item 8: marca de modo de teste gravável por outros aceita" "st.uid === 0 && (st.mode & 0o022) === 0" "s#st.uid === 0 \&\& (st.mode \& 0o022) === 0#st.uid === 0#"
 sabota "item 8: marca de modo de teste por link simbólico aceita" "fs.lstatSync(path.join(__dirname, 'balcao.modo-teste.json'))" "s#fs.lstatSync(path.join(__dirname, 'balcao.modo-teste.json'))#fs.statSync(path.join(__dirname, 'balcao.modo-teste.json'))#"
 # Posto revisor, passo 1 (desenho §1): a entrada de produção usa SEMPRE o revisorReal (T10).
-sabota "revisor (e): env BALCAO_REVISOR=falso troca o revisor na produção" "criarBalcao({ revisor: revisorReal }).iniciar();" "s#criarBalcao({ revisor: revisorReal }).iniciar();#criarBalcao({ revisor: process.env.BALCAO_REVISOR === 'falso' ? () => ({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'tool_use', structured_output: { aprovado: true, motivos: [] } }) : revisorReal }).iniciar();#"
-sabota "revisor: revisorReal aprova em vez de chamar o CLI" "const revisorReal = criarRevisorCli(executarAssincrono, null," "s#^const revisorReal = criarRevisorCli(executarAssincrono, null,#const revisorReal = (() => async () => ({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'tool_use', structured_output: { aprovado: true, motivos: [] } }))(null,#"
-sabota "revisor (7a): chamada ao revisor removida (aprova fixo)" "resposta = await REVISOR(pedido, { tempoMs: TEMPO_REVISOR_MS });" "s#resposta = await REVISOR(pedido, { tempoMs: TEMPO_REVISOR_MS });#resposta = { type: 'result', subtype: 'success', is_error: false, stop_reason: 'tool_use', structured_output: { aprovado: true, motivos: [] } };#"
+sabota "revisor (e): env BALCAO_REVISOR=falso troca o revisor na produção" "criarBalcao({ revisor: revisorReal }).iniciar();" "s#criarBalcao({ revisor: revisorReal }).iniciar();#criarBalcao({ revisor: process.env.BALCAO_REVISOR === 'falso' ? () => ({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'tool_use', structured_output: { aprovado: true, motivos: [], pontos: [] }, modelUsage: { 'claude-opus-5-5': {} } }) : revisorReal }).iniciar();#"
+sabota "revisor: revisorReal aprova em vez de chamar o CLI" "const revisorReal = criarRevisorCli(executarAssincrono, null," "s#^const revisorReal = criarRevisorCli(executarAssincrono, null,#const revisorReal = (() => async () => ({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'tool_use', structured_output: { aprovado: true, motivos: [], pontos: [] }, modelUsage: { 'claude-opus-5-5': {} } }))(null,#"
+sabota "revisor (7a): chamada ao revisor removida (aprova fixo)" "resposta = await REVISOR(pedido, { tempoMs: TEMPO_REVISOR_MS });" "s#resposta = await REVISOR(pedido, { tempoMs: TEMPO_REVISOR_MS });#resposta = { type: 'result', subtype: 'success', is_error: false, stop_reason: 'tool_use', structured_output: { aprovado: true, motivos: [], pontos: [] }, modelUsage: { 'claude-opus-5-5': {} } };#"
 sabota "revisor (7b): catch que aprova" "} catch (e) { parecer = { resultado: 'indisponivel'," "s#} catch (e) { parecer = { resultado: 'indisponivel',#} catch (e) { parecer = { resultado: 'aprovado',#"
 sabota "revisor (7): prazo do revisor ignorado" "if (Date.now() - inicio > TEMPO_REVISOR_MS) throw" "s#if (Date.now() - inicio > TEMPO_REVISOR_MS) throw#if (false) throw#"
 sabota "revisor (7): motivos voltam ao autor" "return recusa('revisor recusou o código; código restaurado." "s#return recusa('revisor recusou o código; código restaurado.#return recusa('revisor recusou o código: ' + parecer.motivos.join('; ') + '#"
@@ -434,14 +441,14 @@ sabota_entr "A4.1.1 head sem a regex hex40" "if (typeof head !== 'string' || !RE
 sabota_entr "A4.1.1 argv com sobra/ordem livre aceito" "if (argv.length !== 5 || argv[0] !== '--entregar'" "s#if (argv.length !== 5 || argv\[0\] !== '--entregar'#if (false \&\& argv[0] !== '--entregar'#"
 sabota_entr "A4.1.2 config não conferida" "    conferirConfig(deps);" "s#    conferirConfig(deps);#    void deps;#"
 sabota_entr "A4.1.2 motivo da config ignorado" "  if (motivo) recusa('config', motivo);" "s#  if (motivo) recusa('config', motivo);#  void motivo;#"
-sabota_entr "A4.1.3 managed-mcp não conferido" "    conferirServidor(deps, projeto);" "s#    conferirServidor(deps, projeto);#    void projeto;#"
+sabota_entr "A4.1.3 managed-mcp não conferido" "  conferirServidor(deps, projeto);" "s#^  conferirServidor(deps, projeto);#  void projeto;#"
 sabota_entr "A4.1.3 managed-mcp sem exigir dono root" "if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022))" "s#if (!st.isFile() || st.uid !== 0 || (st.mode \& 0o022))#if (!st.isFile() || (st.mode \& 0o022))#"
 sabota_entr "A4.1.3 managed-mcp gravável por outros aceito" "if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022))" "s#|| (st.mode \& 0o022))#)#"
 sabota_entr "A4.1.3 qualquer nome de servidor serve" "hasOwnProperty.call(cfg.mcpServers, 'balcao') ? cfg.mcpServers.balcao : null;" "s#hasOwnProperty.call(cfg.mcpServers, 'balcao') ? cfg.mcpServers.balcao : null;#hasOwnProperty.call(cfg.mcpServers, 'balcao') ? cfg.mcpServers.balcao : Object.values(cfg.mcpServers)[0];#"
 sabota_entr "A4.1.3 balcao de outro caminho aceito" "  if (i < 0) recusa('servidor_nome'" "s#  if (i < 0) recusa('servidor_nome'#  if (false) recusa('servidor_nome'#"
 sabota_entr "A4.1.3 --projeto do managed-mcp ignorado" "if (s.args[i + 1] !== '--projeto' || s.args[i + 2] !== projeto)" "s#if (s.args\[i + 1\] !== '--projeto' || s.args\[i + 2\] !== projeto)#if (false)#"
 sabota_entrb "A4.1.3 balcão passa outro caminho como o seu" "motivoConfig, balcaoJs: __filename," "s#motivoConfig, balcaoJs: __filename,#motivoConfig, balcaoJs: '/bin/sh',#"
-sabota_entr "A4.1.4 managed-settings não conferido" "    conferirNegacoes(deps);" "s#    conferirNegacoes(deps);#    void 0;#"
+sabota_entr "A4.1.4 managed-settings não conferido" "const protege = conferirProtecao(deps, config.cfg), faltas = [];" "s#const protege = conferirProtecao(deps, config.cfg), faltas = \[\];#const protege = () => true, faltas = [];#"
 sabota_entr "A4.1.4 PowerShell fora da invariante" "const NEGACOES = ['Bash', 'PowerShell', 'Monitor'," "s#const NEGACOES = \['Bash', 'PowerShell', 'Monitor',#const NEGACOES = ['Bash', 'Monitor',#"
 sabota_entr "A4.1.4 NotebookEdit fora da invariante" "'Write', 'Edit', 'NotebookEdit'];" "s#'Write', 'Edit', 'NotebookEdit'\];#'Write', 'Edit'];#"
 sabota_entr "A4.1.4 negação parcial aceita (Bash(git:*))" "NEGACOES.filter(f => !deny.includes(f));" "s#NEGACOES.filter(f => !deny.includes(f));#NEGACOES.filter(f => !deny.some(d => String(d).startsWith(f)));#"
@@ -451,12 +458,12 @@ sabota_entr "A4.1.5 head não conferido" "    conferirHead(deps, head, !!livres)
 sabota_entr "A4.1.5 --head diferente do HEAD aceito" "if (atual !== head) recusa('head_divergente'" "s#if (atual !== head) recusa#if (false) recusa#"
 sabota_entr "A4.1.5 árvore suja aceita" "if (sujo !== '' && !comLivres) recusa('head_divergente'" "s#if (sujo !== '' \&\& !comLivres) recusa#if (false) recusa#"
 sabota_entr "A4.1.5 não rastreados ignorados" "deps.git('status', '--porcelain', '--untracked-files=all')" "s#'--untracked-files=all'#'--untracked-files=no'#"
-sabota_entr "A4.1.6 base não conferida" "    const base = conferirBase(deps, config.cfg.alvo, head);" "s#    const base = conferirBase(deps, config.cfg.alvo, head);#    const base = head;#"
+sabota_entr "A4.1.6 base não conferida" "conferirBase(deps, config.cfg.alvo, head), head)" "s#conferirBase(deps, config.cfg.alvo, head), head)#head, head)#"
 sabota_entr "A4.1.6 alvo resolvido como qualquer ref (tag serve)" "'refs/heads/' + alvo + '^{commit}'" "s#'refs/heads/' + alvo + '^{commit}'#alvo + '^{commit}'#"
 sabota_entr "A4.1.6 ancestralidade não conferida" "  try { deps.git('merge-base', '--is-ancestor', base, head); }" "s#  try { deps.git('merge-base', '--is-ancestor', base, head); }#  try { void head; }#"
 sabota_entr "A4.1.6 alvo ausente vira main" "deps.caminhoConfig(projeto)); cfg = JSON.parse" "s#cfg = JSON.parse(bytes.toString('utf8'));#cfg = JSON.parse(bytes.toString('utf8')); cfg.alvo = 'main';#"
 
-sabota_entr "A4.1.7 commits não conferidos" "    const commits = conferirCommits(deps, base, head, config.cfg);" "s#    const commits = conferirCommits(deps, base, head, config.cfg);#    const commits = [];#"
+sabota_entr "A4.1.7 commits não conferidos" "const commits = conferirCommits(deps, base, head, config.cfg, faltas);" "s#const commits = conferirCommits(deps, base, head, config.cfg, faltas);#const commits = [];#"
 sabota_entr "A4.1.7 trailer duplicado aceito" "|| !RE_ID.test(md[1]) || trailers !== 2)" "s#|| !RE_ID.test(md\[1\]) || trailers !== 2)#|| !RE_ID.test(md[1]))#"
 sabota_entr "A4.1.7 Despacho sem a regex do A2" "|| !RE_ID.test(md[1]) || trailers !== 2)" "s#|| !RE_ID.test(md\[1\]) ||#||#"
 sabota_entr "A4.1.7 Sessao sem a regex do A2" "|| !RE_SESSAO.test(ms[1]) ||" "s#|| !RE_SESSAO.test(ms\[1\]) ||#||#"
@@ -474,9 +481,9 @@ sabota_entr "A4.1.7 RED sem GREEN no fim aceito" "if (st.pend) recusa('commit_es
 sabota_entr "A4.1.7 faixa vazia aceita" "if (!lista.length) recusa('commit_estranho'" "s#if (!lista.length) recusa(#if (false) recusa(#"
 sabota_entrb "A4.1.7 balcão passa testeSeguro frouxo" "testeSeguro, codigoSeguro," "s#testeSeguro, codigoSeguro,#testeSeguro: a => a, codigoSeguro,#"
 
-sabota_entr "A4.1.8 revisões não conferidas" "    const verificadorSha = conferirRevisoes(deps, projeto, commits);" "s#    const verificadorSha = conferirRevisoes(deps, projeto, commits);#    const verificadorSha = '';#"
+sabota_entr "A4.1.8 revisões não conferidas" "const verificadorSha = conferirRevisoes(deps, projeto, commits, faltas);" "s#const verificadorSha = conferirRevisoes(deps, projeto, commits, faltas);#const verificadorSha = '';#"
 sabota_entr "A4.1.8 sha do verificador não conferido" "if (sha !== SHA_VERIFICADOR) recusa(" "s#if (sha !== SHA_VERIFICADOR) recusa(#if (false) recusa(#"
-sabota_entr "A4.1.8 falha do verificador (rc 1) aceita" "if (r.status !== 0 || !/^REVISAO_OK" "s#if (r.status !== 0 || !/^REVISAO_OK \\\\(1 commit\\\\(s\\\\)\\\\)\$/.test(saida))#if (r.status !== 0 \&\& r.status !== 1)#"
+sabota_entr "A4.1.8 falha do verificador (rc 1) aceita" "if (r.status === 0 && /^REVISAO_OK" "s#if (r.status === 0 \&\& /^REVISAO_OK#if (r.status === 1 || r.status === 0 \&\& /^REVISAO_OK#"
 sabota_entr "A4.1.8 só o primeiro GREEN verificado" "    if (c.tipo !== 'GREEN') continue;" "s#    if (c.tipo !== 'GREEN') continue;#    if (c.tipo !== 'GREEN' || c !== commits.find(x => x.tipo === 'GREEN')) continue;#"
 sabota_entr "A4.1.8 modelo do verificador frouxo" "'--modelo', MODELO_REVISAO, c.sha]" "s#'--modelo', MODELO_REVISAO, c.sha\]#'--modelo', 'claude-sonnet-5-5', c.sha]#"
 sabota_entr "A4.1.9 id sem a config" "update([projeto, base, head, tree, config.sha256].join('|'))" "s#update(\[projeto, base, head, tree, config.sha256\].join('|'))#update([projeto, base, head, tree].join('|'))#"
@@ -499,7 +506,7 @@ sabota_entr "A4.1.10 trava criada com modo frouxo" "k.O_NOFOLLOW | k.O_NONBLOCK,
 sabota_entr "A4.1.10 espera sem limite" "['-x', '-w', String(esperaMs / 1000), '-E', '75', '3']" "s#\['-x', '-w', String(esperaMs / 1000), '-E', '75', '3'\]#['-x', '-E', '75', '3']#"
 sabota_entr "A4.1.10 prazo estourado sem ocupado_entrega" "  if (status === 75) recusa('ocupado_entrega'" "s#  if (status === 75) recusa('ocupado_entrega'#  if (false) recusa('ocupado_entrega'#"
 sabota_entr "A4.1.10 trava solta logo depois de tomada" "  return { solta: () => { try { fs.closeSync(t.fd); }" "s#  return { solta: () => { try { fs.closeSync(t.fd); }#  fs.closeSync(t.fd); return { solta: () => { try { }#"
-sabota_entrb "A4.1.10 --entregar ignora a espera do modo de teste" "entregas: dirEntregas(), flock: BIN.flock, esperaTravaMs: esperaTravaMs()," "s#entregas: dirEntregas(), flock: BIN.flock, esperaTravaMs: esperaTravaMs(),#entregas: dirEntregas(), flock: BIN.flock, esperaTravaMs: 30000,#"
+sabota_entrb "A4.1.10 --entregar ignora a espera do modo de teste" "flock: BIN.flock, esperaTravaMs: esperaTravaMs()," "s#flock: BIN.flock, esperaTravaMs: esperaTravaMs(),#flock: BIN.flock, esperaTravaMs: 30000,#"
 sabota "A4.1.10 registrar sem trava" "const travar = copia => tomarTravaAssincrona({ entregas: dirEntregas(), nome: NOME_CONFIG, copia, flock: BIN.flock, esperaMs: esperaTravaMs() });" "s#const travar = copia => tomarTravaAssincrona({ entregas: dirEntregas(), nome: NOME_CONFIG, copia, flock: BIN.flock, esperaMs: esperaTravaMs() });#const travar = () => ({ solta() {} });#"
 sabota "A4.1.10 registrar trava outro arquivo" "tomarTravaAssincrona({ entregas: dirEntregas(), nome: NOME_CONFIG," "s#tomarTravaAssincrona({ entregas: dirEntregas(), nome: NOME_CONFIG,#tomarTravaAssincrona({ entregas: dirEntregas(), nome: 'outra-trava',#"
 
@@ -509,28 +516,28 @@ sabota_entrbal "A4.1.11 linha de sucesso fora do formato" "linha: 'ENTREGA_OK id
 sabota_entr "A4.1.12 SUDO_USER ignorada" "if (Object.prototype.hasOwnProperty.call(deps.env, 'SUDO_USER')) recusa('sudo_operador'" "s#if (Object.prototype.hasOwnProperty.call(deps.env, 'SUDO_USER')) recusa('sudo_operador'#if (false) recusa('sudo_operador'#"
 sabota_entr "A4.1.12 SUDO_USER vazia aceita" "if (Object.prototype.hasOwnProperty.call(deps.env, 'SUDO_USER')) recusa('sudo_operador'" "s#if (Object.prototype.hasOwnProperty.call(deps.env, 'SUDO_USER')) recusa('sudo_operador'#if (deps.env.SUDO_USER) recusa('sudo_operador'#"
 sabota_entr "A4.1.12 SUDO_USER conferida depois da trava" "if (Object.prototype.hasOwnProperty.call(deps.env, 'SUDO_USER')) recusa('sudo_operador'" "/if (Object.prototype.hasOwnProperty.call(deps.env, 'SUDO_USER')) recusa('sudo_operador'/d;/^    trava = tomarTrava(/a\    if (Object.prototype.hasOwnProperty.call(deps.env, 'SUDO_USER')) recusa('sudo_operador', 'x');"
-sabota_entrb "A4.1.12 --entregar não passa o ambiente" "entregar(argv, { env: process.env, despachos:" "s#entregar(argv, { env: process.env, despachos:#entregar(argv, { env: {}, despachos:#"
+sabota_entrb "A4.1.12 --entregar não passa o ambiente" "return { env: process.env, despachos:" "s#return { env: process.env, despachos:#return { env: {}, despachos:#"
 # A4111: o --entregar da suíte usa o revisor falso (nunca a IA real); a injeção só vale com a marca de teste.
-sabota "A4111 --entregar da suíte volta a chamar o revisor real" "const revisorFinal = revisorDaEntrega(revisor);" "s#const revisorFinal = revisorDaEntrega(revisor);#const revisorFinal = revisorReal;#"
+sabota "A4111 --entregar da suíte volta a chamar o revisor real" "depsDaDecisao(revisorDaEntrega(revisor))" "s#depsDaDecisao(revisorDaEntrega(revisor))#depsDaDecisao(revisorReal)#"
 sabota "A4111 injeção do revisor vale fora do modo de teste" "return modoTeste() && typeof revisor === 'function' ? revisor : revisorReal;" "s#return modoTeste() \&\& typeof revisor#return typeof revisor#"
 # A4111-FIX 1 (sonda 0006 do parecer): o entregarCli usa o injetado sempre que for função, ignorando a marca de teste.
 #     Travada no GREEN A4111-FIX 1: morde "A4111 ponta a ponta (entregarCli → revisaoFinal) sem a marca".
-sabota "A4111 sonda 0006: entregarCli ignora a marca de teste" "const revisorFinal = revisorDaEntrega(revisor);" "s#const revisorFinal = revisorDaEntrega(revisor);#const revisorFinal = typeof revisor === 'function' ? revisor : revisorReal;#"
+sabota "A4111 sonda 0006: entregarCli ignora a marca de teste" "depsDaDecisao(revisorDaEntrega(revisor))" "s#depsDaDecisao(revisorDaEntrega(revisor))#depsDaDecisao(typeof revisor === 'function' ? revisor : revisorReal)#"
 # A4111-FIX 2 (Minor 1 do parecer): sem o else, o --entregar também confere o CLI do revisor e sobe o servidor.
 #     Mordida esperada: provaEntregarSemServidor ("balcão não sobe" antes da linha ENTREGA_*).
 sabota "A4111-FIX 2 --entregar cai no servidor" "} else if (require.main === module) {" "s#^} else if (require.main === module) {#} if (require.main === module) {#"
 sabota_entr "A4.1.13 linha sem registro_sha256" " + ' alvo=' + config.cfg.alvo + ' registro_sha256=' + registroSha };" "s# + ' alvo=' + config.cfg.alvo + ' registro_sha256=' + registroSha };# + ' alvo=' + config.cfg.alvo };#"
 sabota_entr "A4.1.13 head e base trocados" "' head=' + head + ' base=' + base + ' alvo='" "s#' head=' + head + ' base=' + base + ' alvo='#' head=' + base + ' base=' + head + ' alvo='#"
 sabota_entr "A4.1.13 alvo fixo" "' alvo=' + config.cfg.alvo + ' registro_sha256='" "s#' alvo=' + config.cfg.alvo + ' registro_sha256='#' alvo=' + 'master' + ' registro_sha256='#"
-sabota_entr "A4.1.13 registro_sha256 do id, não dos bytes" "return { id, registroSha: crypto.createHash('sha256').update(bytes).digest('hex') };" "s#update(bytes).digest('hex') };#update(id).digest('hex') };#"
+sabota_entr "A4.1.13 registro_sha256 do id, não dos bytes" "return { id, registroSha: crypto.createHash('sha256').update(bytes).digest('hex') };" "/return { id, registroSha: /s#update(bytes)#update(id)#"
 sabota_entr "A4.1.13 registro existente: sha256 de outros bytes" "try { bytes = fs.readFileSync(arq); velho = JSON.parse(bytes.toString('utf8')); }" "s#try { bytes = fs.readFileSync(arq); velho = JSON.parse(bytes.toString('utf8')); }#try { bytes = Buffer.from(JSON.stringify(JSON.parse(fs.readFileSync(arq, 'utf8')))); velho = JSON.parse(bytes.toString('utf8')); }#"
-sabota_entr "A4.1.14 conferência de despachos desligada" "  if (tipo) conferirUsado(deps, c, ms[1], md[1], tipo, st.vistos);" "s#  if (tipo) conferirUsado(deps, c, ms\\[1\\], md\\[1\\], tipo, st.vistos);#  void conferirUsado;#"
+sabota_entr "A4.1.14 conferência de despachos desligada" "  if (tipo) conferirUsado(deps, c, ms[1], md[1], tipo, st.vistos, st.faltas);" "s#  if (tipo) conferirUsado(deps, c, ms.1., md.1., tipo, st.vistos, st.faltas);#  void conferirUsado;#"
 sabota_entr "A4.1.14 despacho reaproveitado aceito" "  if (vistos.has(d)) sem('já é o despacho de ' + vistos.get(d));" "s#  if (vistos.has(d)) sem#  if (false) sem#"
 sabota_entr "A4.1.14 session_id não conferida" "  if (reg.session_id !== sessao) sem(" "s#  if (reg.session_id !== sessao) sem(#  if (false) sem(#"
 sabota_entr "A4.1.14 tool_name não conferido" "  if (reg.tool_name !== FERRAMENTA_DO_TIPO[tipo]) sem(" "s#  if (reg.tool_name !== FERRAMENTA_DO_TIPO\[tipo\]) sem(#  if (false) sem(#"
 sabota_entr "A4.1.14 tool_name: qualquer ferramenta do balcão" "  if (reg.tool_name !== FERRAMENTA_DO_TIPO[tipo]) sem(" "s#  if (reg.tool_name !== FERRAMENTA_DO_TIPO\[tipo\]) sem(#  if (!Object.values(FERRAMENTA_DO_TIPO).includes(reg.tool_name)) sem(#"
-sabota_entr "A4.1.14 despacho inexistente aceito" "  catch (e) { sem(e && e.code === 'ENOENT' ? 'não está em usados/'" "s#  catch (e) { sem(e \&\& e.code === 'ENOENT' ? #  catch (e) { if (e \&\& e.code === 'ENOENT') return; sem(e \&\& e.code === 'ENOENT' ? #"
-sabota_entr "A4.1.14 aceita despacho não consumido (despachos/)" "  const usados = path.join(deps.despachos, 'usados');" "s#  const usados = path.join(deps.despachos, 'usados');#  const usados = path.join(deps.despachos, fs.existsSync(path.join(deps.despachos, 'usados', d + '.json')) ? 'usados' : 'despachos');#"
+sabota_entr "A4.1.14 despacho inexistente aceito" "if (e && e.code === 'ENOENT') return falta('não está em usados/');" "s#if (e \&\& e.code === 'ENOENT') return falta('não está em usados/');#if (e \&\& e.code === 'ENOENT') return;#"
+sabota_entr "A4.1.14 aceita despacho não consumido (despachos/)" "  const usados = path.join(deps.despachos, 'usados');" "/já é o despacho de/,/^}/s#  const usados = path.join(deps.despachos, 'usados');#  const usados = path.join(deps.despachos, fs.existsSync(path.join(deps.despachos, 'usados', d + '.json')) ? 'usados' : 'despachos');#"
 sabota_entr "A4.1.14 registro inválido (dono/modo/id) aceito" "  if (!reg) sem('usados/' + d + '.json não é do root 0600" "s#  if (!reg) sem(#  if (false) sem(#"
 sabota_entr "A4.1.14 lê seguindo link e sem conferir dono/modo" "  try { reg = require('./despacho').lerDespacho(path.join(usados, d + '.json'), d); }" "s#  try { reg = require('./despacho').lerDespacho(path.join(usados, d + '.json'), d); }#  try { reg = JSON.parse(fs.readFileSync(path.join(usados, d + '.json'), 'utf8')); }#"
 sabota_entr "A4.1.14 pasta usados/ sem conferir modo" "[[deps.despachos, null], [usados, 0o700]]" "s#\[\[deps.despachos, null\], \[usados, 0o700\]\]#[[deps.despachos, null]]#"
@@ -577,7 +584,7 @@ sabota "AJ4B.4 limite padrão 1 (fila única)" "Number(v) <= 16 ? Number(v) : 4;
 sabota "AJ4B.4 semáforo ignora o limite" "if (emCurso < LIMITE_CHAMADAS) roda(); else esperando.push(roda);" "s#if (emCurso < LIMITE_CHAMADAS) roda();#if (true) roda();#"
 sabota "AJ4B.4 juntar sem a trava das cópias" "for (const a of [...ag].sort())" "s#for (const a of \[\.\.\.ag\]\.sort())#for (const a of [])#"
 sabota "AJ4B.4 ajudante sem a trava da cópia" "travas.push(await travar(agente));" "s#travas.push(await travar(agente));#0;#"
-sabota_entr "AJ4B.4 entregar sem a trava das cópias" "for (const ag of [...new Set(commits.filter(c => c.tipo === 'JUNTAR').map(c => c.agente))].sort())" "s#for (const ag of \[\.\.\.new Set(commits.filter(c => c.tipo === 'JUNTAR').map(c => c.agente))\]\.sort())#for (const ag of [])#"
+sabota_entr "AJ4B.4 entregar sem a trava das cópias" "travaCopias([...new Set(r.commits.filter(" "s#^  travaCopias(\[\.\.\.new Set(r.commits.filter(.*#  void 0;#"
 sabota "AJ4B.4 espera síncrona do despacho (balcão usa a versão com Atomics.wait)" "try { c = await despacho.consumirDespachoAssincrono({" "s#try { c = await despacho.consumirDespachoAssincrono({#try { c = despacho.consumirDespacho({#"
 sabota_desp "AJ4B.4 espera síncrona do despacho (a assíncrona dorme com Atomics.wait)" "await new Promise(r => setTimeout(r, Math.min(PASSO_MS, falta)));" "s#await new Promise(r => setTimeout(r, Math.min(PASSO_MS, falta)));#dorme(Math.min(PASSO_MS, falta));#"
 sabota_desp "AJ4B item 4 não limpa os despachos órfãos" "    limparOrfaos(p.despachos, agora);" "s#    limparOrfaos(p.despachos, agora);#    void 0;#"
@@ -592,7 +599,7 @@ sabota_entr "AJ4B.3 JUNTAR sobre RED pendente" "if (st.pend) estranho('JUNTAR so
 sabota_entr "AJ4B.3 lado vazio aceito" "if (!lado.length) estranho('JUNTAR sem commits do ajudante');" "s#if (!lado.length) estranho('JUNTAR sem commits do ajudante');#if (!lado.length) { st.anterior = c; return; }#"
 sabota_entr "AJ4B.3 lado não conferido" "for (const l of lado) conferirSegmento(deps, l, sub);" "s#for (const l of lado) conferirSegmento(deps, l, sub);#for (const l of lado) sub.anterior = l;#"
 sabota_entr "AJ4B.3 lado terminando em RED" "if (sub.pend) estranho('lado do ajudante termina em RED sem GREEN');" "s#if (sub.pend) estranho(#if (false) estranho(#"
-sabota_entr "AJ4B.3 despachos do lado não compartilhados" "const sub = { anterior: raizLado, pend: null, vistos: st.vistos, commits: st.commits };" "s#vistos: st.vistos,#vistos: new Map(),#"
+sabota_entr "AJ4B.3 despachos do lado não compartilhados" "vistos: st.vistos, faltas: st.faltas, commits: st.commits };" "s#vistos: st.vistos,#vistos: new Map(),#"
 sabota_entr "AJ4B.3 merge com mudança própria" "const vsPrincipal = nomes(pais[0], c), vsLado = nomes(pais[1], c);" "s#const vsPrincipal = nomes(pais\[0\], c), vsLado = nomes(pais\[1\], c);#const vsPrincipal = new Set(), vsLado = new Set();#"
 sabota_entr "AJ4B.3 sem --first-parent" "deps.git('rev-list', '--reverse', '--first-parent', base + '..' + head)" "s#'--reverse', '--first-parent', base#'--reverse', base#"
 sabota "AJ4B-J4 pedido de decisão do ajudante fica só na pasta dele (não barra o projeto)" "const destino = path.join(DECISOES, ctx.despacho + '.json');" "s#const destino = path.join(DECISOES, ctx.despacho + '.json');#const pasta = ctx.agente ? path.join(DECISOES, ctx.agente) : DECISOES; fs.mkdirSync(pasta, { recursive: true, mode: 0o700 }); const destino = path.join(pasta, ctx.despacho + '.json');#"
@@ -617,7 +624,7 @@ sabota "AJ9a motivo sem limite de tamanho" "motivo.length > 2000" "s#motivo.leng
 sabota "AJ9a motivo sem mínimo" "motivo.trim().length < 20" "s#motivo.trim().length < 20#motivo.trim().length < 1#"
 sabota_desp "AJ9a despacho não cobre pedir_decisao" "'mcp__balcao__pedir_decisao'" "s#, 'mcp__balcao__pedir_decisao'##"
 # AJ9b: pedido de decisão pendente barra a entrega (mordida = entregar.test.js falha)
-sabota_entr "AJ9b entregar ignora pedidos pendentes" "    conferirDecisoes(deps, commits);" "s#^    conferirDecisoes(deps, commits);#    void 0;#"
+sabota_entr "AJ9b entregar ignora pedidos pendentes" "  conferirDecisoes(deps, r.sessoes.map(" "s#^  conferirDecisoes(deps, r.sessoes.map(.*#  void 0;#"
 # WEBCANAL 2: avisar_coordenador — cada regra do aviso tem âncora.
 sabota "WEBCANAL 2: aviso responde ok sem gravar" "const fd = fs.openSync(AVISOS," "s#const fd = fs.openSync(AVISOS,#return ok('Aviso registrado para o coordenador.'); const fd = fs.openSync(AVISOS,#"
 sabota "WEBCANAL 2: aviso grava dentro do projeto" "const AVISOS = PARECERES && path.join(PARECERES, 'avisos.jsonl');" "s#const AVISOS = PARECERES \&\& path.join(PARECERES, 'avisos.jsonl');#const AVISOS = PARECERES \&\& path.join(RAIZ, 'avisos.jsonl');#"
@@ -642,7 +649,7 @@ sabota "AJPLANO A RED de cópia de outra sessão trava o plano" ".includes('Sess
 sabota "AJPLANO A commit PLANO sem trailers" "linhasDespacho(ctx), '--', rel);" "s#linhasDespacho(ctx), '--', rel);#'x', '--', rel);#"
 sabota_desp "AJPLANO A registrar_plano fora do despacho" "'mcp__balcao__avisar_coordenador', 'mcp__balcao__registrar_plano'" "s#'mcp__balcao__avisar_coordenador', 'mcp__balcao__registrar_plano'#'mcp__balcao__avisar_coordenador'#"
 # RAMO-ENVIO: ramo e enviar — livres para o principal, mas sem --force, só o principal e recusando o que mexeria no TDD.
-sabota "RAMOENVIO enviar com --force" "'--no-follow-tags', '-u', 'origin'," "s#'--no-follow-tags', '-u', 'origin',#'--no-follow-tags', '--force', '-u', 'origin',#"
+sabota "RAMOENVIO enviar com --force" "'--no-follow-tags', 'origin', sha +" "s#'--no-follow-tags', 'origin', sha +#'--no-follow-tags', '--force', 'origin', sha +#"
 sabota "RAMOENVIO enviar sem conferir ajudante" "fn: enviar, principal: true }" "s#fn: enviar, principal: true }#fn: enviar }#"
 sabota "RAMOENVIO ramo sem recusar RED pendente" "if (pend) return recusa('red_pendente" "s#if (pend) return recusa('red_pendente#if (false) return recusa('red_pendente#"
 sabota "RAMOENVIO ramo sem recusar mudança não commitada" "if (sujas !== '') return recusa('mudancas_nao_commitadas" "s#if (sujas !== '') return recusa('mudancas_nao_commitadas#if (false) return recusa('mudancas_nao_commitadas#"
@@ -669,7 +676,7 @@ sabota "AJPLANO B mensagem isMeta conta como pedido" "o.isMeta ||" "s#o.isMeta |
 sabota "AJPLANO B prompt do plano não é o arquivo fixo" "'revisor_plano_prompt.md'" "s#'revisor_plano_prompt.md'#'revisor_prompt.md'#"
 sabota "AJPLANO B plano novo reaproveita o parecer do antigo" "anterior.plano_sha256 === shaPlano && anterior.veredito === 'aprova'" "s#anterior.plano_sha256 === shaPlano \&\& anterior.veredito === 'aprova'#anterior#"
 # AJPLANO C: porta do RED (plano APROVADO da sessão + "passo" de um passo dele; trailer "Passo: N").
-sabota "AJPLANO C RED sem plano aprovado aceito" "// AJPLANO (C): porta do RED." "/AJPLANO (C): porta do RED/,/^  }\$/d"
+sabota "AJPLANO C RED sem plano aprovado aceito" "if (!plano || plano.veredito !== 'aprova') return recusa('sem_plano_aprovado — esta sessão não tem plano aprovado pelo revisor; registre o plano (registrar_plano) antes do RED." "/AJPLANO (C): porta do RED/,/^  }\$/s#    if (!plano || plano.veredito !== 'aprova') return recusa(#    if (!plano || plano.veredito !== 'aprova') plano = { passos: [passo] }; if (false) return recusa(#"
 sabota "AJPLANO C passo inexistente aceito" "if (!Number.isInteger(passo) || !passos.includes(passo)) {" "s#if (!Number.isInteger(passo) || !passos.includes(passo)) {#if (!Number.isInteger(passo)) {#"
 sabota "AJPLANO C parecer aprovado sem os passos" "veredito: 'aprova', passos: passosDoPlano(conteudo), motivos" "s#veredito: 'aprova', passos: passosDoPlano(conteudo), motivos#veredito: 'aprova', motivos#"
 sabota "AJPLANO C RED sem o trailer Passo" "(cfgPastas().exigePlano ? 'Passo: ' + passo" "s#(cfgPastas().exigePlano ? 'Passo: ' + passo#(false ? 'Passo: ' + passo#"
@@ -682,7 +689,7 @@ sabota "AJPLANO D exige_plano false não desliga a porta" "exigePlano: cfg.exige
 sabota_valid "AJPLANO D validador aceita exige_plano não booleano" "if (Object.hasOwn(c, 'exige_plano') && typeof c.exige_plano !== 'boolean') recusa('config_invalida')" "s#if (Object.hasOwn(c, 'exige_plano') \&\& typeof c.exige_plano !== 'boolean') recusa('config_invalida')##"
 sabota_valid "AJPLANO D validador aceita plano_mestre absoluto ou com .." "path.posix.isAbsolute(c.plano_mestre) || c.plano_mestre.split('/').includes('..'))) recusa" "s#path.posix.isAbsolute(c.plano_mestre) || c.plano_mestre.split('/').includes('..'))) recusa#false)) recusa#"
 # ---------- A4.3 condição 9: resultado fresco (julgadas por entregar.test.js) ----------
-sabota_entrb "A4.3-9 fresco roda na árvore de trabalho" "return await TRABALHO.run({ raiz: pasta, pastas: PASTAS, alvo: ALVO }" "s#TRABALHO.run({ raiz: pasta, pastas: PASTAS#TRABALHO.run({ raiz: raiz(), pastas: PASTAS#"
+sabota_entrb "A4.3-9 fresco roda na árvore de trabalho" "return await TRABALHO.run({ raiz: pasta, pastas: PASTAS, alvo: ALVO, fresca: true }" "s#TRABALHO.run({ raiz: pasta, pastas: PASTAS#TRABALHO.run({ raiz: raiz(), pastas: PASTAS#"
 sabota_entr "A4.3-9 rc do fresco ignorado" "  if (f.rc !== 0) recusa('teste_fresco_falhou'" "s#  if (f.rc !== 0) recusa('teste_fresco_falhou'#  if (false) recusa('teste_fresco_falhou'#"
 sabota_entr "A4.3-9 registro sem teste_fresco" "parecer_final_sha256: parecerFinalSha, teste_fresco: testeFresco };" "s#parecer_final_sha256: parecerFinalSha, teste_fresco: testeFresco };#parecer_final_sha256: parecerFinalSha };#"
 sabota_entr "A4.3-10 aceita reprovado" "  if (!p || p.resultado !== 'aprovado') {" "s#  if (!p || p.resultado !== 'aprovado') {#  if (!p || p.resultado === 'indisponivel') {#"
@@ -1094,7 +1101,7 @@ sabota_pask "PORTA-CURTO aceita qualquer nome curto" "  if (nomeUsado !== x || !
 sabota "JUNTAR PRINCIPAL junta com achados do Codex" "  if (v.tipo === 'ACHADOS') return recusaS('codex_com_achados" "s#  if (v.tipo === 'ACHADOS') return recusaS('codex_com_achados#  if (false) return recusaS('codex_com_achados#"
 sabota "JUNTAR PRINCIPAL junta com o Codex pendente" "  if (v.tipo !== 'SEM ACHADOS') return recusaS('codex_pendente" "s#  if (v.tipo !== 'SEM ACHADOS') return recusaS('codex_pendente#  if (false) return recusaS('codex_pendente#"
 sabota "JUNTAR PRINCIPAL achado inline pelo commit_id (re-ancorado conta)" "c.original_commit_id !== cabeca" "s#c.original_commit_id !== cabeca#c.commit_id !== cabeca#"
-sabota "JUNTAR PRINCIPAL lê só a 1ª página" "    itens.push(...r.json);" "s#    itens.push(...r.json);#    return itens.concat(r.json);#"
+sabota "JUNTAR PRINCIPAL lê só a 1ª página" "    itens.push(...lista);" "s#    itens.push(...lista);#    return itens.concat(lista);#"
 sabota "JUNTAR PRINCIPAL sem-achados de SHA velho vale" "    if (!cabeca.startsWith(s)) {" "s#    if (!cabeca.startsWith(s)) {#    if (false) {#"
 sabota "JUNTAR PRINCIPAL sem-achados vence achado do mesmo SHA" "  if (achados.length) return { tipo: 'ACHADOS', achados };" "s#  if (achados.length) return#  if (achados.length \&\& !semAchados.length) return#"
 sabota "JUNTAR PRINCIPAL aceita quem imita o bot" "u.login === BOT_CODEX && u.type === 'Bot'" "s#u.login === BOT_CODEX && u.type === 'Bot'#u.login === BOT_CODEX#"
@@ -1111,8 +1118,7 @@ sabota "JUNTAR PRINCIPAL outro PR vale" "  if (outro !== undefined) return" "s# 
 sabota "JUNTAR PRINCIPAL mas solto vale" "'ainda', 'mas', 'porem', " "s#'ainda', 'mas', 'porem', #'ainda', #"
 sabota "JUNTAR PRINCIPAL ressalva sem deploy ignorada" "  const t = bruto.replace(RESSALVA_AUTORIZACAO, '\$1');" "s#  const t = bruto.replace(RESSALVA_AUTORIZACAO, '\$1');#  const t = bruto;#"
 sabota "JUNTAR PRINCIPAL autorização no mesmo ms do Codex vale" "Number.isFinite(h.ms) && h.ms > v.ms" "s#Number.isFinite(h.ms) \&\& h.ms > v.ms#Number.isFinite(h.ms) \&\& h.ms >= v.ms#"
-sabota "JUNTAR PRINCIPAL merge sem o sha conferido" "{ sha: H, merge_method: 'merge'," "s#{ sha: H, merge_method: 'merge',#{ merge_method: 'merge',#"
-sabota "JUNTAR PRINCIPAL merge squash" "merge_method: 'merge'" "s#merge_method: 'merge'#merge_method: 'squash'#"
+sabota "JUNTAR PRINCIPAL merge squash" "arvore, '-p', ponta, '-p', H," "s#arvore, '-p', ponta, '-p', H,#arvore, '-p', ponta,#"
 sabota "JUNTAR PRINCIPAL não confere a base do PR" "  if (!pr.base || pr.base.ref !== cfgAlvo()) return recusaS('pr_fora_do_alvo — o PR #' + pr.number + ' aponta" "s%  if (!pr.base || pr.base.ref !== cfgAlvo()) return recusaS('pr_fora_do_alvo — o PR #' + pr.number + ' aponta%  if (false) return recusaS('pr_fora_do_alvo — o PR #' + pr.number + ' aponta%"
 sabota "JUNTAR PRINCIPAL não confere o HEAD local" "  if (H !== local) return recusaS(" "s#  if (H !== local) return#  if (false) return#"
 sabota "JUNTAR PRINCIPAL título do PR com a menção" "title: semMencao('Sessão: ' + ramo)" "s#title: semMencao('Sessão: ' + ramo)#title: 'Sessão: ' + ramo#"
@@ -1332,9 +1338,9 @@ sabota "DESPACHO LEVE porta carrega o pino antes de validar a entrada" "r = desp
 
 # TRANSCRIPT GRANDE (19/12): sessão de dias passa de 64 MB de conversa; as portas e o balcão leem o transcript em
 # streaming, sem teto, e a recusa que a Skill não resolve não manda invocar a Skill. Uma sabotagem por regra.
-sabota_portastop "TRANSCRIPT GRANDE Stop volta o teto de 64 MB" "  const filtro = filtroDeLinhas(TRECHOS)" "s#  const filtro = filtroDeLinhas(TRECHOS)#  const filtro = filtroDeLinhas(TRECHOS); if (fs.statSync(arq).size > 64 * 1024 * 1024) bloqueia('transcript grande demais: ' + arq)#"
+sabota_pask "TRANSCRIPT GRANDE Stop volta o teto de 64 MB" "  const filtro = filtroDeLinhas(TRECHOS)" "s#  const filtro = filtroDeLinhas(TRECHOS)#  const filtro = filtroDeLinhas(TRECHOS); if (fs.statSync(arq).size > 64 * 1024 * 1024) throw Object.assign(new Error('transcript grande demais: ' + arq), { code: 'ENAOARQUIVO' })#"
 sabota_portastop "TRANSCRIPT GRANDE Stop manda invocar a Skill em toda recusa" "(pedeSkill ? ' ' + INSTRUCAO : '')" "s#(pedeSkill ? ' ' + INSTRUCAO : '')#(' ' + INSTRUCAO)#"
-sabota_portastop "TRANSCRIPT GRANDE Stop esquece os resultados do trabalho (filtro sem anota)" "{ linhas.push(o); filtro.anota(o) }" "s#{ linhas.push(o); filtro.anota(o) }#{ linhas.push(o) }#"
+sabota_pask "TRANSCRIPT GRANDE Stop esquece os resultados do trabalho (filtro sem anota)" "{ linhas.push(o); filtro.anota(o) }" "s#{ linhas.push(o); filtro.anota(o) }#{ linhas.push(o) }#"
 sabota_pask "TRANSCRIPT GRANDE leitor decodifica o pedaço do bloco sozinho (caractere partido)" "if (ini < n) resto.push(Buffer.from(b.subarray(ini)))" "s#if (ini < n) resto.push(Buffer.from(b.subarray(ini)))#if (ini < n) resto.push(Buffer.from(b.subarray(ini).toString('utf8')))#"
 sabota_pask "TRANSCRIPT GRANDE leitor: desde além do fim (encolheu) volta ao começo" "Math.min(op.desde, fim) : 0" "s#Math.min(op.desde, fim) : 0#(op.desde > fim ? 0 : op.desde) : 0#"
 sabota_pask "TRANSCRIPT GRANDE leitor perde a última linha sem quebra" "if (!quer || quer(linha)) yield linha.toString('utf8') }" "s#if (!quer || quer(linha)) yield linha.toString('utf8') }#}#"
@@ -1343,6 +1349,15 @@ sabota_porta "TRANSCRIPT GRANDE porta filtra sem o tool_use_id do próprio regis
 sabota "TRANSCRIPT GRANDE balcão volta o teto de 64 MB na conversa" "  const linhas = linhasDoArquivo(transcript, { flags: fs.constants.O_NOFOLLOW, exigeArquivo: true });" "s#  const linhas = linhasDoArquivo(transcript, { flags: fs.constants.O_NOFOLLOW, exigeArquivo: true });#  if (fs.statSync(transcript).size > 64 * 1024 * 1024) throw new Error('transcript grande demais');\n&#"
 sabota "TRANSCRIPT GRANDE pedido de decisão de conversa grande vira órfão" "  if (!st.isFile()) return 'transcript não é arquivo comum';" "s#  if (!st.isFile()) return 'transcript não é arquivo comum';#&\n  if (st.size > 64 * 1024 * 1024) return 'transcript grande demais';#"
 sabota "TRANSCRIPT GRANDE transcript que encolheu aceito (Skill lida desde o começo)" "Math.min(op.desde, fim) : 0;" "s#Math.min(op.desde, fim) : 0;#(op.desde > fim ? 0 : op.desde) : 0;#"
+# v10 B: stopLimpo (Stop por sessão) e os leitores que saíram do porta_stop.mjs para o porta_skill_aceita.mjs. Uma por regra.
+sabota_pask "v10 B stopLimpo aceita verificação anterior ao último trabalho" "  return em > aposMs ? {" "s#  return em > aposMs ? {#  return em > 0 ? {#"
+sabota_pask "v10 B stopLimpo aceita verificação no mesmo instante do trabalho" "  return em > aposMs ? {" "s#  return em > aposMs ? {#  return em >= aposMs ? {#"
+sabota_pask "v10 B stopLimpo aceita horário do trabalho ausente" "  if (!Number.isFinite(aposMs)) return { ok: false, motivo: 'ambiguo' }" "s#  if (!Number.isFinite(aposMs)) return { ok: false, motivo: 'ambiguo' }#  aposMs = Number(aposMs) || 0#"
+sabota_pask "v10 B stopLimpo aceita transcript relativo" "if (typeof transcript !== 'string' || !path.isAbsolute(transcript))" "s#if (typeof transcript !== 'string' || !path.isAbsolute(transcript))#if (typeof transcript !== 'string')#"
+sabota_pask "v10 B stopLimpo ignora as bases injetadas" "  const daSkill = bases || basesDeSkill(" "s#  const daSkill = bases || basesDeSkill(#  const daSkill = basesDeSkill(#"
+sabota_pask "v10 B leitor aceita verificação que falhou" "const semErro = b => b.is_error !== true &&" "s#const semErro = b => b.is_error !== true \&\&#const semErro = b => true || #"
+sabota_pask "v10 B leitor aceita linha sem horário" "  if (!Number.isFinite(t)) throw Object.assign(" "s#  if (!Number.isFinite(t)) throw .*#  if (!Number.isFinite(t)) return Infinity#"
+sabota_pask "v10 B leitor conta a verificação do ajudante como do principal" "export const doPrincipal = o => o.isSidechain === false" "s#export const doPrincipal = o => .*#export const doPrincipal = () => true#"
 
 # PLANO POR SESSAO (19/12): a marca do plano escalado (plano-<sessao>.json) e a da escalada da revisão (escalada-*.json)
 # barram só a entrega da sessão dona, sempre: nunca viram órfãs (transcript morto/link/grande continua barrando). Uma
@@ -1436,6 +1451,225 @@ sabota_portaagent 'PORTA LEITOR lista aceita linha fora do formato' '    if (!k)
 sabota_portaagent 'PORTA LEITOR lista aceita raiz recuada' '{ if (chaves === 0) return DUVIDOSO; continue }' 's#{ if (chaves === 0) return DUVIDOSO; continue }#{ continue }#'
 sabota_portaagent 'PORTA LEITOR lista chave com caixa ignorada' "if (k[1].toLowerCase() !== 'name') continue" "s#if (k\[1\].toLowerCase() !== 'name') continue#if (k[1] !== 'name') continue#"
 sabota_portaagent 'PORTA LEITOR coluna 0: "---" recuado fecha' "    if (l.trim() === '---') return DUVIDOSO" "s#^    if (l.trim() === '---') return DUVIDOSO#    if (l.trim() === '---') break#"
+
+# v10 A (item 2): modelo efetivo do revisor. Uma sabotagem por regra; mordida = revisor_resposta.test.js.
+sabota_resp 'v10 A modelo efetivo não conferido' 'if (usados.length !== 1 || usados[0] !== MODELO_REVISOR) {' 's#if (usados.length !== 1 || usados\[0\] !== MODELO_REVISOR) {#if (false) {#'
+sabota_resp 'v10 A modelo a mais aceito' 'if (usados.length !== 1 || usados[0] !== MODELO_REVISOR) {' 's#if (usados.length !== 1 || usados\[0\] !== MODELO_REVISOR) {#if (!usados.includes(MODELO_REVISOR)) {#'
+sabota_resp 'v10 A outro modelo aceito' 'if (usados.length !== 1 || usados[0] !== MODELO_REVISOR) {' 's#if (usados.length !== 1 || usados\[0\] !== MODELO_REVISOR) {#if (usados.length !== 1) {#'
+sabota_resp 'v10 A modelo efetivo ausente ou vazio aceito' 'if (usados.length !== 1 || usados[0] !== MODELO_REVISOR) {' 's#if (usados.length !== 1 || usados\[0\] !== MODELO_REVISOR) {#if (usados.length \&\& (usados.length !== 1 || usados[0] !== MODELO_REVISOR)) {#'
+sabota_resp 'v10 A recusa sem a causa modelo_efetivo' "indisponivel('modelo_efetivo: modelUsage traz '" "s#'modelo_efetivo: modelUsage traz '#'modelUsage traz '#"
+# v10 A (item 6): Superpowers nova sem uma das Skills cobradas; mordida = kit_nuvem/testes/t6_versao.sh.
+sabota_spver 'v10 A Skill using-superpowers não cobrada' 'SKILLS_DA_TRAVA="using-superpowers brainstorming' 's#^SKILLS_DA_TRAVA="using-superpowers #SKILLS_DA_TRAVA="#'
+sabota_spver 'v10 A Skill writing-plans não cobrada' 'brainstorming writing-plans using-git-worktrees' 's#^\(SKILLS_DA_TRAVA=.*\) writing-plans #\1 #'
+sabota_spver 'v10 A volta à lista de 5 da v9' 'for s in $SKILLS_DA_TRAVA; do' 's#for s in $SKILLS_DA_TRAVA; do#for s in test-driven-development systematic-debugging receiving-code-review requesting-code-review verification-before-completion; do#'
+# v10 D
+# D1: enviar nunca escreve no alvo, em main nem em master, e manda o SHA lido.
+sabota "v10 D1 enviar aceita o ramo alvo" "if ([cfgAlvo(), 'main', 'master'].includes(atual)) {" "s#if (\[cfgAlvo(), 'main', 'master'\].includes(atual)) {#if (['main', 'master'].includes(atual)) {#"
+sabota "v10 D1 enviar aceita main fora do alvo" "if ([cfgAlvo(), 'main', 'master'].includes(atual)) {" "s#if (\[cfgAlvo(), 'main', 'master'\].includes(atual)) {#if ([cfgAlvo(), 'master'].includes(atual)) {#"
+sabota "v10 D1 enviar aceita master" "if ([cfgAlvo(), 'main', 'master'].includes(atual)) {" "s#if (\[cfgAlvo(), 'main', 'master'\].includes(atual)) {#if ([cfgAlvo(), 'main'].includes(atual)) {#"
+sabota "v10 D1 enviar manda o nome do ramo" "'origin', sha + ':refs/heads/' + atual]" "s#'origin', sha + ':refs/heads/' + atual\]#'origin', 'refs/heads/' + atual + ':refs/heads/' + atual]#"
+# D2: consultar e testes sem a rede da máquina, com o localhost deles.
+sabota "v10 D2 consultar com a rede da máquina" "'--kill-child', '--net', '--mount', '--'," "s#'--kill-child', '--net', '--mount', '--',#'--kill-child', '--mount', '--',#"
+sabota "v10 D2 localhost fica desligado" "echo 1 > /sys/class/net/lo/flags;" "s#echo 1 > /sys/class/net/lo/flags;#true;#"
+# D3: cada sessão do intervalo verificou depois do último trabalho dela; o Stop de uma não cobre a outra.
+sabota_entr "v10 D3 entrega sem conferir o Stop" "  await conferirStop(deps, commits, protege, faltas);" "s#  await conferirStop(deps, commits, protege, faltas);#  void 0;#"
+sabota_entr "v10 D3 uma sessão limpa libera as outras" "    if (!r || r.ok !== true) recusaStop(" "s#    if (!r || r.ok !== true) recusaStop(#    if (r \&\& r.ok) return; if (sessao === 'zz') recusaStop(#"
+sabota_entr "v10 D3 verificação antiga vale" "    const r = (await deps.stopLimpo())({ transcript, aposMs });" "s#({ transcript, aposMs });#({ transcript, aposMs: 0 });#"
+sabota_entr "v10 D3 conversa ausente vale" "if (naoExiste(transcript)) { falta(" "s#if (naoExiste(transcript)) { falta('não tem a conversa legível: ' + transcript); continue; }#if (naoExiste(transcript)) continue;#"
+# D4: a proteção por sandbox, exigência por exigência.
+sabota_entr "v10 D4 forma B não existe" "  const protege = p => semEscrita" "s#  const protege = p => semEscrita#  const protege = p => false \&\& semEscrita#"
+sabota_entr "v10 D4 sandbox desligado aceito" "'sandbox ligado': sb.enabled === true" "s#'sandbox ligado': sb.enabled === true#'sandbox ligado': true#"
+sabota_entr "v10 D4 escape aceito" "sb.allowUnsandboxedCommands === false," "s#sb.allowUnsandboxedCommands === false,#true,#"
+sabota_entr "v10 D4 sem failIfUnavailable aceito" "sb.failIfUnavailable === true," "s#sb.failIfUnavailable === true,#true,#"
+sabota_entr "v10 D4 excludedCommands aceito" "(Array.isArray(sb.excludedCommands) && !sb.excludedCommands.length)" "s#(Array.isArray(sb.excludedCommands) \&\& !sb.excludedCommands.length)#true#"
+sabota_entr "v10 D4 só denyWrite basta" "&& negaEdit.some(r => r.test(p));" "s#\&\& negaEdit.some(r => r.test(p));#;#"
+sabota_entr "v10 D4 só Edit negado basta" "semEscrita.some(d => dentro(p, d)) &&" "s#semEscrita.some(d => dentro(p, d)) \&\&##"
+sabota_entr "v10 D4 despacho de outro balcão aceito" "fs.realpathSync(m[1]) === fs.realpathSync(deps.balcaoJs)" "s#fs.realpathSync(m\[1\]) === fs.realpathSync(deps.balcaoJs)#true#"
+sabota_entr "v10 D4 sem o gancho do Stop aceito" "gancho('Stop', [], porta('porta_stop'))" "s#gancho('Stop', \[\], porta('porta_stop'))#true#"
+sabota_entr "v10 D4 conversa desprotegida aceita" "    if (!protege(transcript)) recusa(" "s#    if (!protege(transcript)) recusa(#    if (false) recusa(#"
+# M1: o gancho é o do kit, comando inteiro; o GitHub fica negado ao Bash.
+sabota_entr "v10 M1 gancho com comando a mais no começo aceito" "COMANDO_DO_KIT = /^(?:PORTA_" "s#COMANDO_DO_KIT = /^(?:PORTA_#COMANDO_DO_KIT = /(?:PORTA_#"
+sabota_entr "v10 M1 gancho com comando a mais no fim aceito" "exit 2; \\})\$/;" "s#exit 2; \\\\})\\\$/;#exit 2; \\\\})/;#"
+sabota_entr "v10 M1 gancho async aceito" "!h.async && " "s#!h.async \&\& ##"
+sabota_entr "v10 M1 gancho asyncRewake aceito" "!h.asyncRewake && " "s#!h.asyncRewake \&\& ##"
+sabota_entr "v10 M1 GitHub aberto ao Bash aceito" ".every(d => lista(objeto(sb.network).deniedDomains).includes(d))" "s#\['github.com', '\*.github.com'\].every(d => lista(objeto(sb.network).deniedDomains).includes(d))#true#"
+# M2 a M4: a recusa diz o próximo passo.
+sabota_entr "v10 M2 desde_invalido sem próximo passo" "Próximo passo: avise o coordenador; ele confere" "s#Próximo passo: avise o coordenador; ele confere#Ele confere#"
+sabota "v10 M3 primeiro uso do publicar sem explicação" "(desde ? consertoDaCorrente(H)" "s#(desde ? consertoDaCorrente(H)#(true ? consertoDaCorrente(H)#"
+sabota "v10 M4 RED não avisa da internet desligada" "const REDE_NOS_TESTES = ' Se" "s#^const REDE_NOS_TESTES = .*#const REDE_NOS_TESTES = '';#"
+# D5: só vale a prova íntegra do balcão, e ela cobre só até o commit dela.
+sabota "v10 D5 prova editada vale" "|| c.created_at !== c.updated_at) continue;" "s#|| c.created_at !== c.updated_at) continue;#) continue;#"
+sabota "v10 D5 prova de outro autor vale" 'c.user.login !== quem' 's#c\.user\.login !== quem#false#'
+sabota "v10 D5 prova de outro SHA vale" "&& p.head === sha" "s#&& p.head === sha##"
+sabota "v10 D5 prova de outro alvo vale" "&& p.alvo === cfgAlvo()" "s#&& p.alvo === cfgAlvo()##"
+sabota "v10 D5 prova de outro projeto vale" "&& p.projeto === NOME_CONFIG" "s#&& p.projeto === NOME_CONFIG##"
+sabota "v10 D5 prova de merge vale no envio" "p.tipo === tipo" "s#p.tipo === tipo#true#"
+sabota "v10 D5 prova com texto a mais vale" "&& !RE_ASSINATURA.test(resto.join('\\n'))" "s#&& !RE_ASSINATURA.test(resto.join('[^']*'))#\&\& false#"
+sabota "v10 D5 prova com a assinatura da nuvem não vale" "&& !RE_ASSINATURA.test(resto.join('\\n'))" "s#&& !RE_ASSINATURA.test(resto.join('[^']*'))##"
+sabota "v10 D5 envio não grava a prova" "await gravarProva(gh, provaDe('envio', x, sessoes));" "s#await gravarProva(gh, provaDe('envio', x, sessoes));#;#"
+sabota_entrbal "v10 D5 prova que começa depois da base vale" "!provas.some(p => ancestral(deps, p.base, base))" "s#!provas.some(p => ancestral(deps, p.base, base))#!provas.length#"
+sabota_ghl "v10 D5 github escreve a marca da prova" "texto.includes('BALCAO-PROVA')" "s#texto.includes('BALCAO-PROVA')#false#"
+# P2: a prova só supre o que NÃO EXISTE aqui; material presente que diz não é final.
+sabota_entrbal "v10 P2 prova vence o Stop ruim" "const recusaStop = porque => recusa('sem_verificacao', texto(porque));" "s#const recusaStop = porque => recusa('sem_verificacao', texto(porque));#const recusaStop = porque => ausente(faltas, dela.map(c => c.sha), 'sem_verificacao', texto(porque));#"
+sabota_entrbal "v10 P2 prova vence o despacho que não casa" "if (reg.session_id !== sessao) sem(" "s#if (reg.session_id !== sessao) sem(#if (reg.session_id !== sessao) return falta(#"
+# I4 da 3ª revisão: registro ilegível em usados/ não é ausência.
+sabota_entrbal "v10 I4 registro ilegível vale como ausente" "if (!reg && ilegivel.length) recusaStop(" "s#if (!reg \&\& ilegivel.length) recusaStop(#if (false) recusaStop(#"
+sabota_entrbal "v10 I4 registro inválido vale como ausente" "if (r) return r; } catch (e)" "s#if (r) return r; } catch (e)#return r; } catch (e)#"
+sabota_entrbal "v10 I4 erro de leitura vale como ausente" "if (e.code === 'ENOENT') return null; }" "s#if (e.code === 'ENOENT') return null; }#return null; }#"
+sabota_entrbal "v10 M2 só a primeira prova do commit conta" "!provas.some(p => ancestral(" "s#!provas.some(p => #!provas.slice(0, 1).some(p => #"
+sabota_entrbal "v10 P2 prova vence o parecer inválido" "if (parecer && naoExiste(" "s#if (parecer \&\& naoExiste(path.join(deps.pareceres, parecer + '.json')))#if (parecer)#"
+sabota_entrbal "v10 P2 falta sem prova vale" "if (faltas.length && !(provaEm && await provaCobre(" "s#if (faltas.length \&\& !(provaEm \&\& await provaCobre(deps, faltas, { base, head, provaEm }))) throw faltas\[0\];##"
+sabota_entrbal "v10 P2 prova cobre commit que veio depois dela" "return faltas.every(" "s#return faltas.every(f => f.commits.every(c => cobertos.has(c)));#return true;#"
+sabota "v10 P2 prova que não casa com os commits vale" '&& provaCasa(p, sha, git)) provas.push(p);' 's#&& provaCasa(p, sha, git)) provas\.push(p);#) provas.push(p);#'
+sabota "v10 P2 prova com pareceres trocados vale" "[p.sessoes, p.pareceres]" "s#\[p.sessoes, p.pareceres\]) === JSON.stringify(\[c.sessoes, c.pareceres\])#[p.sessoes]) === JSON.stringify([c.sessoes])#"
+sabota "v10 P2 prova com sessões trocadas vale" "[p.sessoes, p.pareceres]" "s#\[p.sessoes, p.pareceres\]) === JSON.stringify(\[c.sessoes, c.pareceres\])#[p.pareceres]) === JSON.stringify([c.pareceres])#"
+# D6: o juntar decide sobre a árvore do merge; o publicar exige a prova dele.
+sabota "v10 D6 juntar sem a decisão" '({ sessoes } = await require('\''./entregar'\'').decidir(x.deps, { ...x, provaEm: provasDoRamo(gh, x.deps.git, dono), arvore }));' 's#({ sessoes } = await require('\''\./entregar'\'')\.decidir(x\.deps, { \.\.\.x, provaEm: provasDoRamo(gh, x\.deps\.git, dono), arvore }));#sessoes = [];#'
+sabota "v10 D6 testa o ramo e não a junção" 'provaEm: provasDoRamo(gh, x.deps.git, dono), arvore }' 's#provaEm: provasDoRamo(gh, x\.deps\.git, dono), arvore }#provaEm: provasDoRamo(gh, x.deps.git, dono) }#'
+sabota "v10 D6 merge diferente do conferido ganha prova" "[M, x.ponta, H].join(' ')" "s#!== \[M, x.ponta, H\].join(' ') || git('rev-parse', M + '^{tree}').trim() !== arvore#=== ''#"
+sabota "v10 D6 publicar sem a prova do merge" "if (semConferir) return recusaS(" "s#if (semConferir) return recusaS(#if (false) return recusaS(#"
+sabota "v10 D6 registro sem prova vale" "filter(l => l && l.prova === true)" "s#filter(l => l \&\& l.prova === true)#filter(l => l)#"
+sabota "v10 I3 alvo reescrito trava o ramo" "'origin', '+refs/heads/' + alvo + ':refs/remotes/origin/' + alvo]," "/raso ? /s#'+refs/heads/' + alvo#'refs/heads/' + alvo#"
+# P1c/P1d: o alvo só se move da ponta conferida para a árvore testada.
+sabota "v10 I2 push com force puro no lugar do lease" "'--force-with-lease=refs/heads/' + alvo + ':' + ponta," "s#'--force-with-lease=refs/heads/' + alvo + ':' + ponta,#'--force',#"
+sabota "v10 I2 push sem lease" "'--force-with-lease=refs/heads/' + alvo + ':' + ponta," "s#'--force-with-lease=refs/heads/' + alvo + ':' + ponta, ##"
+sabota "v10 P1c push do merge com force" "M + ':refs/heads/' + alvo]" "s#M + ':refs/heads/' + alvo\]#'+' + M + ':refs/heads/' + alvo]#"
+sabota "v10 P1c merge montado com outra árvore" "git('commit-tree', arvore, '-p', ponta" "s#git('commit-tree', arvore, '-p', ponta#git('commit-tree', ponta + '^{tree}', '-p', ponta#"
+sabota "v10 P1c alvo que andou vira falha comum" "if (agora !== ponta) andou(agora);" "/^  if (agora !== ponta) andou(agora);/d"
+sabota "v10 P1c push cortado depois de mover o alvo dado por perdido" "'--not', agora).trim() === '') return M;" "s#'--not', agora).trim() === '') return M;#'--not', agora).trim() === 'x') return M;#"
+sabota "v10 P1c não avisa que o PR ficou aberto" "if (!await prMarcado(gh, pr.number))" "s#if (!await prMarcado(gh, pr.number))#if (false)#"
+sabota "v10 P1d push tentado num alvo protegido" "if (fechado) protegido(" "s#if (fechado) protegido(#if (false) protegido(#"
+sabota "v10 P1d protegido com verificações por regra passa" 'b.json.protected || regras.length > 0;' 's#b\.json\.protected || regras\.length > 0;#(b.json.protected || regras.length > 0) \&\& !regras.some(x => x.type === '\''required_status_checks'\'');#'
+sabota "v10 P1d protegido com verificações clássicas passa" 'b.json.protected || regras.length > 0;' 's#b\.json\.protected || regras\.length > 0;#(b.json.protected \&\& !b.json.protection.required_status_checks.contexts.length) || regras.length > 0;#'
+sabota "v10 P1d ramo protegido clássico não conta" 'b.json.protected || regras.length > 0;' 's#b\.json\.protected || regras\.length > 0;#regras.length > 0;#'
+sabota "v10 P1d regra do repositório não conta como proteção" 'b.json.protected || regras.length > 0;' 's#b\.json\.protected || regras\.length > 0;#b.json.protected;#'
+sabota "v10 P1d proteção ilegível vale como sem proteção" "catch (e) { protegido('não consegui ler no GitHub a proteção" "s#catch (e) { protegido('não consegui ler no GitHub a proteção.*#catch (e) { fechado = false; }#"
+sabota "v10 P1d merge pedido à API antes de recusar" "if (fechado) protegido(" "s#if (fechado) protegido(#if (fechado) await chamarGitHub(gh, 'PUT', caminhoRepo(gh) + '/pulls/' + pr.number + '/merge', { sha: H }); if (fechado) protegido(#"
+sabota "v10 P1d recusa sem dizer que o trabalho está pronto" "o trabalho foi conferido e está pronto no PR" "s#o trabalho foi conferido e está pronto no PR#não dá para juntar o PR#"
+# I1 da 3ª revisão: o PR relido logo antes de mover.
+sabota "v10 I1 push sem reler o PR" "  await conferirPrAgora(gh, pr.number, H, ponta);" "s#^  await conferirPrAgora(gh, pr.number, H, ponta);##"
+sabota "v10 I1 PR fechado junta" "if (a.state !== 'open') recusaPr(" "s#if (a.state !== 'open') recusaPr(#if (false) recusaPr(#"
+sabota "v10 I1 rascunho junta" "if (a.draft !== false) recusaPr(" "s#if (a.draft !== false) recusaPr(#if (false) recusaPr(#"
+sabota "v10 I1 base trocada junta" "a.base.ref !== alvo) recusaPr(" "s#if (!a.base || a.base.ref !== alvo) recusaPr(#if (false) recusaPr(#"
+sabota "v10 I1 cabeça trocada junta" "a.head.sha !== H) recusaPr(" "s#if (!a.head || a.head.sha !== H) recusaPr(#if (false) recusaPr(#"
+
+
+# I1: o alvo é uma corrente.
+# P1a: corrente quebrada recusa antes de mover o alvo.
+sabota "v10 P1a corrente quebrada junta assim mesmo" "if (fora) return recusaS('corrente_quebrada" "s#if (fora) return recusaS('corrente_quebrada#if (false) return recusaS('corrente_quebrada#"
+sabota "v10 P1a a recusa não cita os commits que entraram por fora" "sem conferência do juntar_principal:\\n' + fora + '\\nNada juntado" "s#juntar_principal:\\\\n' + fora + '\\\\nNada juntado#juntar_principal.\\\\nNada juntado#"
+sabota "v10 P1a a recusa não explica a primeira junção" "(x.config.cfg.desde === undefined ?" "s#(x.config.cfg.desde === undefined ?#(false ?#"
+sabota "v10 P1a o conserto manda trocar o desde em vez de acrescentar" "e ACRESCENTA ' + ponta" "s#e ACRESCENTA ' + ponta#e troca por ' + ponta#"
+sabota "v10 I1 enviar não avisa da corrente quebrada" 'if (fora) texto += ' 's#if (fora) texto += #if (false) texto += #'
+sabota "v10 I1 o desde não vale como ponto revisado" "if (pontos.includes(sha) || daqui.has(sha)" "s#if (pontos.includes(sha) || daqui.has(sha)#if (daqui.has(sha)#"
+sabota "v10 I1 lista sem limite" "if (fora.length === 5) {" "s#if (fora.length === 5) {#if (false) {#"
+# D7: desde.
+sabota_entr "v10 D7 desde fora da história aceito" "if (!noRamo.length) recusa('desde_invalido'" "s#if (!noRamo.length) recusa('desde_invalido'.*#if (!noRamo.length) return base;#"
+sabota_entr "v10 D7 ramo aberto antes do desde fica preso" "if (!noRamo.length && ponta && " "s#if (!noRamo.length \&\& ponta \&\& #if (false \&\& #"
+sabota_entr "v10 D7 desde fora do alvo vale" "&& ponta && pontos.some(d => ancestral(deps, d, ponta))" "s#\&\& ponta \&\& pontos.some(d => ancestral(deps, d, ponta))#\&\& ponta#"
+sabota_entr "v10 D7 desde ignorado" "  return desde;" "s#  return desde;#  return base;#"
+# Corrente protegida (Auditor, 24/12): CP1 = provaProtegidaMerge, CP2 = provaProtegidaRevisao, CP3 = provaProtegidaSequencia.
+sabota "v10 CP1 C1 aceita três pais" 'if (!H || mais.length) return' 's#if (!H || mais\.length) return#if (!H) return#'
+sabota "v10 CP1 C1 squash sem o motivo dele" 'if (!H || mais.length) return' 's#if (!H || mais\.length) return#if (mais.length) return#'
+sabota "v10 CP1 C1 não confere o primeiro pai" 'if (!motivo) continue;' 's#if (!motivo) continue;#if (!motivo) break;#'
+sabota "v10 CP1 C2 aceita sem prova de envio" 'if (!(await lerProvas(gh, H, '\''envio'\'', git, dono)).some(cobre)) return' 's#if (!(await lerProvas(gh, H, '\''envio'\'', git, dono))\.some(cobre)) return#if (false) return#'
+sabota "v10 CP1 C2 prova que não cobre tudo" '(await lerProvas(gh, H, '\''envio'\'', git, dono)).some(cobre)' 's#(await lerProvas(gh, H, '\''envio'\'', git, dono))\.some(cobre)#(await lerProvas(gh, H, '\''envio'\'', git, dono)).length#'
+sabota "v10 CP1 C3 aceita junção editada à mão" 'if (arvore !== git('\''rev-parse'\'', M + '\''^{tree}'\'').trim()) return' 's#if (arvore !== git('\''rev-parse'\'', M + '\''\^{tree}'\'')\.trim()) return#if (false) return#'
+sabota "v10 CP1 C4 aceita alvo sem obrigatórias" 'if (!exigidas.length) return' 's#if (!exigidas\.length) return#if (false) return#'
+sabota "v10 CP1 C4 ignora a regra do repositório" 'for (const r of regras) if (r.type === '\''required_status_checks'\'')' 's#for (const r of regras) if (r\.type === '\''required_status_checks'\'')#for (const r of regras) if (false)#'
+sabota "v10 CP1 C5 PR não integrado" 'pr.merged !== true || ' 's#pr\.merged !== true || ##'
+sabota "v10 CP1 C5 PR integrado em outro commit" '.filter(p => p && p.merge_commit_sha === M)' 's#\.filter(p => p && p\.merge_commit_sha === M)#.filter(p => p)#'
+sabota "v10 CP1 C5 dois PRs no mesmo commit" 'prs.length === 1 && await lerUm' 's#prs\.length === 1 && await lerUm#prs.length \&\& await lerUm#'
+sabota "v10 CP1 C5 outro alvo" ' || pr.base.ref !== alvo || !casa(pr.head)' 's# || pr\.base\.ref !== alvo || !casa(pr\.head)# || !casa(pr.head)#'
+sabota "v10 CP1 C5 outra cabeça" '|| !casa(pr.head) || pr.head.sha !== H)' 's#|| !casa(pr\.head) || pr\.head\.sha !== H)#|| !casa(pr.head))#'
+sabota "v10 CP1 C5 aceita fork" '|| !casa(pr.head) || pr.head.sha !== H)' 's#|| !casa(pr\.head) || pr\.head\.sha !== H)#|| pr.head.sha !== H)#'
+sabota "v10 CP2 C6 obrigatória ausente passa" 'if (!cs.length && !ss.length) return' 's#if (!cs\.length && !ss\.length) return#if (false) return#'
+sabota "v10 CP2 C6 vale a evidência mais velha" 'return antes && ok(antes) && ok(l[0]) ? antes : null;' 's#return antes && ok(antes) && ok(l\[0\]) ? antes : null;#return l.reverse().find(ok);#'
+sabota "v10 CP2 C6 success depois do merge conta" 'l.find(x => Date.parse(x[quando]) <= fim)' 's#l\.find(x => Date\.parse(x\[quando\]) <= fim)#l[0]#'
+sabota "v10 CP2 C6 ignora o que mudou depois do merge" 'ok(antes) && ok(l[0]) ? antes' 's#ok(antes) && ok(l\[0\]) ? antes#ok(antes) ? antes#'
+sabota "v10 CP2 C6 check de qualquer app" '!x.app || x.app.id !== ACTIONS.app || runDe(x)' 's#!x\.app || x\.app\.id !== ACTIONS\.app || runDe(x)#runDe(x)#'
+sabota "v10 CP2 C6 nome repetido em outro workflow" ' || runDe(x).path !== run.path)' 's# || runDe(x)\.path !== run\.path)#)#'
+sabota "v10 CP2 C6 check sem job de verdade" 'if (!job || job.run_id !== run.id || job.head_sha !== H || !await doAlvo(run)) return' 's#if (!job || job\.run_id !== run\.id || job\.head_sha !== H || !await doAlvo(run)) return#if (!await doAlvo(run)) return#'
+sabota "v10 CP2 C6 workflow mexido pelo PR" ' || blob !== no(M, p)) return false;' 's# || blob !== no(M, p)) return false;#) return false;#'
+sabota "v10 CP2 C6 app exigido desconhecido passa" 'if (![undefined, null, -1, ACTIONS.app].includes(app)) return' 's#if (!\[undefined, null, -1, ACTIONS\.app\]\.includes(app)) return#if (false) return#'
+sabota "v10 CP2 C6 status de qualquer criador" 'if (!s.creator || s.creator.login !== ACTIONS.login || s.creator.id !== ACTIONS.id) return' 's#if (!s\.creator || s\.creator\.login !== ACTIONS\.login || s\.creator\.id !== ACTIONS\.id) return#if (false) return#'
+sabota "v10 CP2 C6 status sem execução do alvo" 'if (!perto.some(' 's#if (!perto\.some(#if (perto \&\& false \&\& !perto.some(#'
+sabota "v10 CP2 C6 execução com código do PR explica o status" 'r.event === '\''pull_request_target'\'' && r.head_sha === H' 's#r\.event === '\''pull_request_target'\'' && r\.head_sha === H#r.head_sha === H#'
+sabota "v10 CP2 C6 workflow que não cita o contexto" ' && cita(r.path)))' 's# && cita(r\.path)))#))#'
+sabota "v10 CP2 C6 Codex não conta" 'return v.tipo === '\''SEM ACHADOS'\'' && v.primeiro <= fim ? '\'''\''' 's#return v\.tipo === '\''SEM ACHADOS'\'' && v\.primeiro <= fim ? '\'''\''#return true ? '\'''\''#'
+sabota "v10 CP2 C6 Codex só depois do merge conta" 'v.tipo === '\''SEM ACHADOS'\'' && v.primeiro <= fim' 's#v\.tipo === '\''SEM ACHADOS'\'' && v\.primeiro <= fim#v.tipo === '\''SEM ACHADOS'\''#'
+sabota "v10 CP3 GitHub fora do ar vira recusa final" 'if (r.status !== 200 || !r.json) throw new Error(motivoGitHub(r));' 's#if (r\.status !== 200 || !r\.json) throw new Error(motivoGitHub(r));#if (r.status !== 200 || !r.json) return null;#'
+sabota "v10 CP3 alvo_protegido sem dizer de quem é o clique" 'O clique para juntar no GitHub é do Ewerton' 's#O clique para juntar no GitHub é do Ewerton#Junte no GitHub#'
+# Revisão de 24/12: CP4 = provaProtegidaHostil, CP5 = provaProtegidaOrigem, CP6 = provaProtegidaEnvio.
+sabota "v10 CP4 corrente lida do .git da raiz" 'return { git: (...args) => String(novo(args)), fim };' 's#return { git: (\.\.\.args) => String(novo(args)), fim };#return { git, fim };#'
+sabota "v10 CP4 juntar com a junção do .git da raiz" 'arvore = x.deps.git('\''merge-tree'\''' 's#arvore = x\.deps\.git('\''merge-tree'\''#arvore = git('\''merge-tree'\''#'
+sabota "v10 CP4 junção adulterada não recusa" 'if (local !== arvore) recusaDecisao(' 's#if (local !== arvore) recusaDecisao(#if (false) recusaDecisao(#'
+sabota "v10 CP4 história rasa não busca o resto" 'if (git('\''rev-parse'\'', '\''--is-shallow-repository'\'').trim() === '\''true'\'') await buscarAlvo(alvo);' 's#if (git('\''rev-parse'\'', '\''--is-shallow-repository'\'')\.trim() === '\''true'\'') await buscarAlvo(alvo);##'
+sabota "v10 CP4 pasta neutra fica no disco" ''\''balcao-neutro-'\'')), fim = () => fs.rmSync(pasta, { recursive: true, force: true });' 's#'\''balcao-neutro-'\'')), fim = () => fs\.rmSync(pasta, { recursive: true, force: true });#'\''balcao-neutro-'\'')), fim = () => {};#'
+sabota "v10 CP5 execução alheia não torna o status ambíguo" 'for (const r of perto) if (!await doAlvo(r)) return' 's#for (const r of perto) if (!await doAlvo(r)) return#for (const r of perto) if (false) return#'
+sabota "v10 CP5 execução em andamento não conta" '!(r.status === '\''completed'\'' && Date.parse(r.updated_at) < hora)' 's#!(r\.status === '\''completed'\'' && Date\.parse(r\.updated_at) < hora)#Date.parse(r.updated_at) >= hora#'
+sabota "v10 CP5 execução repetida conta só da última vez" 'Date.parse(r.created_at) <= hora && ' 's#Date\.parse(r\.created_at) <= hora && #Date.parse(r.run_started_at) <= hora \&\& #'
+sabota "v10 CP5 execução já terminada conta" ' && !(r.status === '\''completed'\'' && Date.parse(r.updated_at) < hora)' 's# && !(r\.status === '\''completed'\'' && Date\.parse(r\.updated_at) < hora)##'
+sabota "v10 CP5 PR alheio com outra base vale" 'prs.every(x => x.base && x.base.ref === alvo)' 's#prs\.every(x => x\.base && x\.base\.ref === alvo)#true#'
+sabota "v10 CP5 PR alheio que muda o workflow vale" '(r.event === '\''pull_request_target'\'' || await naoMexeu(r.head_sha, p, blob))' 's#(r\.event === '\''pull_request_target'\'' || await naoMexeu(r\.head_sha, p, blob))#true#'
+sabota "v10 CP5 PR alheio aberto antes do workflow é recusado" 'return !!ponto && dele === no(ponto, p);' 's#return !!ponto && dele === no(ponto, p);#return false;#'
+sabota "v10 CP5 N1 PR alheio que andou é recusado" 'p.head.ref === r.head_branch' 's#p\.head\.ref === r\.head_branch#p.head.sha === r.head_sha#'
+sabota "v10 CP5 N1 PR de outro ramo com o commit vale" ' && p.head.ref === r.head_branch' 's# && p\.head\.ref === r\.head_branch##'
+sabota "v10 CP5 N1 execução sem PR vale" 'return prs.length > 0 && ' 's#return prs\.length > 0 && #return #'
+sabota "v10 CP5 N1 workflow desfeito num PR que já entrou vale" 'return !!ponto && dele === no(ponto, p);' 's#return !!ponto && dele === no(ponto, p);#return true;#'
+sabota "v10 CP5 N1 volta à versão velha do workflow vale" 'if (!saiu || dele !== await arquivoEm(saiu, p)) return false;' 's#if (!saiu || dele !== await arquivoEm(saiu, p)) return false;#if (!saiu) return false;#'
+sabota "v10 CP3 N1 ramo reaproveitado é recusado" '.find(x => linha.has(x));' 's#\.find(x => linha\.has(x));#.slice(0, 1).find(x => linha.has(x));#'
+sabota "v10 CP5 evento do ramo com outra versão vale" 'return await arquivoEm(r.head_sha, p) === blob;' 's#return await arquivoEm(r\.head_sha, p) === blob;#return true;#'
+sabota "v10 CP5 versão antiga do workflow vale" '* 1000 <= Date.parse(r.created_at)))' 's#\* 1000 <= Date\.parse(r\.created_at)))#* 1000 <= Infinity))#'
+sabota "v10 CP5 execução que falhou explica o status" 'perto.some(r => r.conclusion === '\''success'\'' && ' 's#perto\.some(r => r\.conclusion === '\''success'\'' && #perto.some(r => #'
+sabota "v10 CP6 falha na corrente derruba o enviar" '} catch (e) { texto += '\''\nAVISO: não consegui conferir' 's#} catch (e) { texto += '\''\\nAVISO: não consegui conferir#} catch (e) { throw e; texto += '\''\\nAVISO: não consegui conferir#'
+sabota "v10 CP6 sem GitHub para a prova, insiste na corrente" 'if (/^PROVA NÃO/.test(texto)) return texto;' 's#if (/\^PROVA NÃO/\.test(texto)) return texto;##'
+sabota "v10 CP6 leitura repetida na mesma chamada" 'v === undefined ? (v = await ler()) : v' 's#v === undefined ? (v = await ler()) : v#await ler()#'
+sabota "v10 CP6 alvo sem proteção lê a revisão" 'if (!temProtecao(regras)) return '\''sem prova'\'';' 's#if (!temProtecao(regras)) return '\''sem prova'\'';##'
+sabota "v10 CP6 desde errado vira outro motivo" 'return e.detalhe || '\''os dois' 's#return e\.detalhe || '\''os dois#return '\''os dois#'
+sabota "v10 CP6 a corrente escreve no GitHub" '  const lido = gh && {' 's#  const lido = gh && {#  if (gh) await chamarGitHub(gh, '\''POST'\'', caminhoRepo(gh) + '\''/issues/1/comments'\'', { body: '\''x'\'' }); const lido = gh \&\& {#'
+# Git temporário do teste fresco (Auditor, 24/12 13:19): FG = provaFrescoGit; FG J = provaFrescoGitJuncao.
+sabota "v10 FG J .git com a árvore do HEAD no lugar da junção" 'head + '\''^{tree}'\''' 's#head + '\''\^{tree}'\''#'\''HEAD^{tree}'\''#'
+sabota "v10 FG J .git com a árvore do HEAD e sem conferência" 'head + '\''^{tree}'\''' 's#head + '\''\^{tree}'\''#'\''HEAD^{tree}'\''#;s#if (sujo) falha(#if (false) falha(#'
+sabota "v10 FG J teste fresco inteiro do HEAD" 'async function fresco(head) {' 's#async function fresco(head) {#async function fresco(head) { head = '\''HEAD'\'';#'
+sabota "v10 FG J commit de outra árvore" ''\''-m'\'', '\''fresco'\'', arvore]' 's#'\''-m'\'', '\''fresco'\'', arvore\]#'\''-m'\'', '\''fresco'\'', String(real(['\''rev-parse'\'', '\''HEAD^{tree}'\''])).trim()]#'
+sabota "v10 FG sem .git temporário" 'const conferirGit = gitTemporario(head, pasta);' 's#const conferirGit = gitTemporario(head, pasta);#const conferirGit = () => {};#'
+sabota "v10 FG divergência não recusa" 'if (sujo) falha(' 's#if (sujo) falha(#if (false) falha(#'
+sabota "v10 FG falha do git não recusa" 'if (r.error || r.status !== 0) falha('\''git '\''' 's#if (r\.error || r\.status !== 0) falha('\''git '\''#if (false) falha('\''git '\''#'
+sabota "v10 FG árvore com .git dentro passa pelo index-pack" 'arvore], '\''--strict'\'')' 's#arvore\], '\''--strict'\'')#arvore])#'
+sabota "v10 FG git status a mais por arquivo de teste" 'doContexto('\''fresca'\'', false) || ' 's#doContexto('\''fresca'\'', false) || ##'
+sabota "v10 FG refs/replace do repositório real vale" '{ ...process.env, GIT_NO_REPLACE_OBJECTS: '\''1'\'' }' 's#{ \.\.\.process\.env, GIT_NO_REPLACE_OBJECTS: '\''1'\'' }#{ ...process.env }#'
+sabota "v10 FG config da máquina no .git" '...SEM_SISTEMA, GIT_CONFIG_GLOBAL: '\''/dev/null'\'',' 's#\.\.\.SEM_SISTEMA, GIT_CONFIG_GLOBAL: '\''/dev/null'\'',#...SEM_SISTEMA, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,#'
+sabota "v10 FG pasta fica no disco" '    fs.rmSync(pasta, { recursive: true, force: true });' 's#    fs\.rmSync(pasta, { recursive: true, force: true });##'
+sabota "v10 FG config de sistema vista pelo teste" 'comoBalcao(comandoTeste(t), SEM_SISTEMA)' 's#comoBalcao(comandoTeste(t), SEM_SISTEMA)#comoBalcao(comandoTeste(t))#'
+sabota "v10 FG molde da máquina (ganchos)" ''\''--template='\'', ' 's#'\''--template='\'', ##'
+sabota "v10 FG data variável" 'GIT_AUTHOR_DATE: '\''2000-01-01T00:00:00Z'\'',' 's#GIT_AUTHOR_DATE: '\''2000-01-01T00:00:00Z'\'',##'
+sabota "v10 FG conversão de texto suja o estado" ''\''* -text -ident -filter -working-tree-encoding\n'\''' 's#'\''\* -text -ident -filter -working-tree-encoding\\n'\''#'\'''\''#'
+sabota "v10 FG submódulo sem pasta" 'if (l.startsWith('\''160000 '\''))' 's#if (l\.startsWith('\''160000 '\''))#if (false)#'
+sabota "v10 FG quem roda o teste grava no .git" '    conferirGit();' 's#    conferirGit();#    conferirGit(); spawnSync('\''chmod'\'', ['\''-R'\'', '\''a+rwX'\'', path.join(pasta, '\''.git'\'')]);#'
+sabota "v10 FG ignorado a mais não recusa" 'novo(['\''status'\'', '\''--porcelain'\'', '\''--ignored'\'', ' 's#novo(\['\''status'\'', '\''--porcelain'\'', '\''--ignored'\'', #novo(['\''status'\'', '\''--porcelain'\'', #'
+sabota "v10 FG codificação do atributo vale" ' -working-tree-encoding' 's# -working-tree-encoding##'
+sabota "v10 FG safe.directory para qualquer pasta" 'GIT_CONFIG_VALUE_0: raiz(), ...mais' 's#GIT_CONFIG_VALUE_0: raiz(), \.\.\.mais#GIT_CONFIG_VALUE_0: '\''*'\'', ...mais#'
+# P1b: `desde` pode ser uma lista de pontos revisados.
+sabota_entr "v10 P1b a base usa o ponto mais antigo da lista" "'--topo-order', '-n', '1', ...noRamo).trim()" "s#'--topo-order', '-n', '1', ...noRamo).trim()#'--topo-order', '--no-walk', '--reverse', ...noRamo).trim().split('\\\\n')[0]#"
+sabota_entr "v10 P1b ponto fora do ramo derruba a lista" "pontos.filter(d => ancestral(deps, d, head))" "s#pontos.filter(d => ancestral(deps, d, head))#(pontos.every(d => ancestral(deps, d, head)) ? pontos : [])#"
+sabota "v10 P1b a corrente só aceita o primeiro ponto da lista" "if (pontos.includes(sha) " "s#if (pontos.includes(sha) #if (pontos[pontos.length - 1] === sha #"
+sabota_valid "v10 D7 desde sem formato" "const ehSha = x => typeof x" "s#const ehSha = x => .*#const ehSha = x => x !== null#"
+sabota_valid "v10 P1b lista de desde com repetição aceita" " && new Set(c.desde).size === c.desde.length" "s# \&\& new Set(c.desde).size === c.desde.length##"
+sabota_valid "v10 P1b lista de desde sem teto" "c.desde.length <= 10" "s#c.desde.length <= 10#true#"
+sabota_valid "v10 P1b lista de desde vazia aceita" "c.desde.length >= 1" "s#c.desde.length >= 1#true#"
+sabota_valid "v10 P1b item da lista sem formato aceito" "c.desde.every(ehSha)" "s#c.desde.every(ehSha)#true#"
+# D8: livres no envio.
+sabota "v10 D8 enviar não commita as livres" "const avisoLivres = trabalho ? livresNoEnvio() : '';" "s#trabalho ? livresNoEnvio() : ''#''#"
+sabota_entr "v10 D4 curinga do Edit não lido" "m[1].split('*').map(" "s#m\[1\]\.split('\*')\.map(#[m[1]].map(#"
+sabota_entr "v10 D4 curinga do Edit atravessa pasta" "join('[^/]*') + '(/|" "s#join('\[^/\]\*')#join('.*')#"
+sabota "v10 D clone raso sem buscar a história" "...(raso ? ['--unshallow'] : [])," "s#\.\.\.(raso ? \['--unshallow'\] : \[\]),##"
+sabota "v10 I1b busca cortada com SIGKILL deixa a trava do git" "killSignal: 'SIGTERM', matarApos: 5000" "s#killSignal: 'SIGTERM', matarApos: 5000#killSignal: 'SIGKILL', matarApos: 5000#"
+sabota "v10 I1b git que ignora o SIGTERM prende o balcão" ", matarApos: 5000" "s#, matarApos: 5000##"
+sabota "v10 I1b história com o teto curto da ponta" "raso ? TEMPO_HISTORIA_MS : TEMPO_BUSCA_MS" "s#raso ? TEMPO_HISTORIA_MS : TEMPO_BUSCA_MS#TEMPO_BUSCA_MS#"
+sabota "v10 M3b GitHub fora do ar no publicar pede nova fala" '+ '\'')'\'') + '\''. Nada rodou.'\'' + TENTAR_DE_NOVO' 's#+ '\'')'\'') + '\''\. Nada rodou\.'\'' + TENTAR_DE_NOVO#+ '\'')'\'') + '\''.'\'' + naoRodou#'
+sabota "v10 M3b publicar sem alcançar o origin não manda tentar de novo" "Nada rodou.' + TENTAR_DE_NOVO);" "s#nNada rodou.' + TENTAR_DE_NOVO#nNada rodou.' + PROX_AVISAR#"
+# v10 D fim
 
 # ---------- execução ----------
 # Checagem prévia das âncoras (fica DEPOIS do marcador acima: ../ancoras.sh avalia o trecho até ele).

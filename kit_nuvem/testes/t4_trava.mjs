@@ -113,8 +113,9 @@ test('web_livre', () => {
   }
   const net = m.sandbox.network || {}
   assert.notEqual(net.strictAllowlist, true, 'strictAllowlist ligado')
-  // só o GitHub fica negado (ver github_so_pelo_balcao); qualquer outra entrada em deniedDomains fere a rede livre
-  assert.ok((net.deniedDomains || []).every((d) => GITHUB_NEGADO.includes(d)), 'deniedDomains nega host fora do GitHub')
+  // só o GitHub (ver github_so_pelo_balcao) e a API da Cloudflare (ver cloudflare_api_negada) ficam negados;
+  // qualquer outra entrada em deniedDomains fere a rede livre
+  assert.ok((net.deniedDomains || []).every((d) => [...GITHUB_NEGADO, ...CLOUDFLARE_NEGADO].includes(d)), 'deniedDomains nega host fora do GitHub e da API da Cloudflare')
   for (const h of ['registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org',
     'api.anthropic.com', 'example.com', 'crates.io', 'deno.land', 'pkg.go.dev', 'loja.com.br', 'archive.ubuntu.com',
     // rede livre: nada de lista de domínios de topo (TLD fora da lista antiga, IP, porta)
@@ -136,11 +137,21 @@ test('github_so_pelo_balcao', () => {
   assert.equal(m.sandbox.allowUnsandboxedCommands, false, 'sandbox.allowUnsandboxedCommands (Bash sairia do sandbox)')
   const negados = (m.sandbox.network || {}).deniedDomains
   assert.ok(Array.isArray(negados), 'sandbox.network.deniedDomains ausente')
-  assert.deepEqual([...negados].sort(), [...GITHUB_NEGADO].sort(), 'deniedDomains não é exatamente o GitHub')
+  assert.deepEqual([...negados].sort(), [...GITHUB_NEGADO, ...CLOUDFLARE_NEGADO].sort(), 'deniedDomains não é exatamente o GitHub e a API da Cloudflare')
   for (const h of ['github.com', 'api.github.com', 'codeload.github.com', 'uploads.github.com',
     'raw.githubusercontent.com', 'objects.githubusercontent.com']) {
     assert.ok(!hostLiberado(m, h), `rede do Bash alcança ${h} (GitHub fora do balcão)`)
   }
+})
+
+// v10 B: o proxy da plataforma injeta a credencial da Cloudflare em toda chamada a api.cloudflare.com, então um deploy
+// pelo Bash dispensaria o publicar do balcão. Só esse host: site e documentação da Cloudflare seguem livres.
+const CLOUDFLARE_NEGADO = ['api.cloudflare.com']
+test('cloudflare_api_negada', () => {
+  const m = carregar()
+  assert.ok(!hostLiberado(m, 'api.cloudflare.com'), 'rede do Bash alcança api.cloudflare.com (Cloudflare fora do publicar)')
+  for (const h of ['registry.npmjs.org', 'pypi.org', 'cloudflare.com', 'www.cloudflare.com', 'developers.cloudflare.com', 'qualquer.workers.' + 'dev'])
+    assert.ok(hostLiberado(m, h), `rede do Bash nega ${h} (só a API da Cloudflare fecha)`)
 })
 
 // sessões da nuvem conversam pelo servidor MCP claude-code-remote (injetado pela plataforma); com

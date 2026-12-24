@@ -305,13 +305,43 @@ gerar_trava() {
     || { rm -f "$dest.novo"; return 1; }
 }
 
+# Endereço da ponte: só https://<host com ponto>/mcp, minúsculo, sem porta, usuário, query nem nada em volta.
+url_da_ponte_ok() {
+  local LC_ALL=C r='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+  [ "${#1}" -le 253 ] && [[ "$1" =~ ^https://($r\.)+[a-z]([a-z0-9-]*[a-z0-9])?/mcp$ ]]
+}
+# Declara a ponte do navegador do dono como confiável no modo automático (managed/ponte_navegador.json, autoMode.environment).
+# O kit é público: o endereço vem de PONTE_NAVEGADOR_URL (setup script, privado) e nunca aparece em mensagem.
+# Sem a variável: avisa e segue. Erro: rc 1 e o motivo em PONTE_ERRO. Nos dois casos não sobra declaração anterior.
+# Drop-in gerenciado, e não /root/.claude/settings.json: com CLAUDE_CODE_REMOTE=true o Claude ignora o autoMode do usuário.
+# Vale com trava e em sessão livre (o bootstrap só tira o managed-settings.json). Ação sensível segue exigindo o ok do dono.
+declarar_ponte() {
+  local d="$RAIZ/etc/claude-code/managed-settings.d" u="${PONTE_NAVEGADOR_URL:-}" f m
+  f="$d/50-ponte-navegador.json"
+  if [ -z "$u" ]; then
+    PONTE_ERRO="não apaguei a declaração anterior"; rm -f "$f" || return 1
+    echo "AVISO: ponte do navegador não declarada: o setup script não exporta PONTE_NAVEGADOR_URL" >&2; return 0
+  fi
+  if ! url_da_ponte_ok "$u"; then rm -f "$f"; PONTE_ERRO="PONTE_NAVEGADOR_URL não é https://<host>/mcp simples"; return 1; fi
+  PONTE_ERRO="não gravei em managed-settings.d"
+  m="$(cat "$KIT_NUVEM/managed/ponte_navegador.json")" && install -d -o root -g root -m 0755 "$RAIZ/etc/claude-code" "$d" \
+    && printf '%s\n' "${m//@PONTE_URL@/$u}" > "$f.novo" && chown root:root "$f.novo" && chmod 0644 "$f.novo" && mv -f "$f.novo" "$f" \
+    || { rm -f "$f.novo"; return 1; }
+}
+
 principal() {
   # sem argumento (é assim que o bootstrap chama: o setup é um só para todo projeto) ⇒ o projeto do único clone
   # anexado que tem config, ou do único projeto novo (config gerada); nenhum ⇒ rc 4 (o bootstrap libera a sessão);
   # mais de um ⇒ rc 3 (recusa, bloqueio fica). Veja detectar_projeto.
   # Com nome pedido e nada casando é recusa (rc 3). Argumento vazio NÃO é ausência.
   local NOME
-  if [ "$#" -eq 0 ]; then detectar_projeto >/dev/null || exit $?; NOME="$DETECTADO_NOME"; else NOME="$1"; fi
+  if [ "$#" -eq 0 ]; then
+    detectar_projeto >/dev/null || {
+      local c=$?   # rc 4 = sessão livre: só a ponte é declarada, e falhar nisso não bloqueia a sessão
+      [ "$c" -ne 4 ] || declarar_ponte || echo "AVISO: ponte do navegador não declarada (sessão livre segue): $PONTE_ERRO" >&2
+      exit "$c"; }
+    NOME="$DETECTADO_NOME"
+  else NOME="$1"; fi
   [[ "$NOME" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || recusa "nome de projeto inválido: '$NOME'"
   [ "$(id -u)" -eq 0 ] || falha "rode como root"
   # com nome pedido, só projeto com config no kit (projeto novo é só pela detecção, sem argumento)
@@ -370,6 +400,9 @@ principal() {
     origem="$gerada"
     echo "projeto novo: config gerada de $DETECTADO_NOVO (alvo $alvo)"
     [ -z "$AVISOS_NOVO" ] || printf '%s' "$AVISOS_NOVO"
+  else  # cadastrado no kit: tem de trazer o ponto revisado de onde a trava confere a história (o formato é do validador)
+    node -e 'process.exit("desde" in JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")) ? 0 : 1)' "$origem" \
+      || falha "projeto $NOME sem \"desde\" no kit (kit_nuvem/projetos/$NOME.json): ponha o commit revisado do alvo"
   fi
   node -e '
     const fs = require("fs"); const [kit, destino, raiz, claude, node] = process.argv.slice(1)
@@ -485,6 +518,7 @@ principal() {
   passo "8: Superpowers + Pxpipe + versao.json (instalar_versao.sh)"; instalar_versao || falha "instalar_versao.sh (passo 8)"
   passo "9: revisor"; instalar_revisor || falha "instalar_revisor"
   passo "9b: mensagens entre sessões"; ligar_inbox || falha "ligar_inbox (/root/.claude/settings.json)"
+  passo "9c: ponte do navegador (autoMode)"; declarar_ponte || falha "declarar_ponte: $PONTE_ERRO"
 
   # 10. managed-mcp: o servidor balcao roda como ROOT, como no PC (sem runuser; caminhos reais, sem o prefixo da raiz falsa)
   passo "10: managed-mcp.json"
@@ -509,7 +543,7 @@ principal() {
       printf 'O repositório %s não tinha config no kit: a trava foi ligada com a config gerada abaixo (%s).\n' \
         "$DETECTADO_NOVO" "/etc/balcao/projetos/$NOME.json"
       printf 'Se ela não descreve o projeto (pasta de testes, padrão, pastas de código), diga ao humano: o certo é\n'
-      printf 'cadastrar a config em kit_nuvem/projetos/ do trava-superpowers. Não contorne a trava.\n\n```json\n'
+      printf 'cadastrar a config em kit_nuvem/projetos/ do trava-superpowers. Não contorne a trava.\nSem esse cadastro, com o ponto `desde`, mcp__balcao__juntar_principal e mcp__balcao__publicar recusam neste projeto: avise o humano no começo do trabalho.\n\n```json\n'
       cat "$ETC_P/$NOME.json"; printf '```\n'
       [ -z "$AVISOS_NOVO" ] || { printf '\nAvisos da geração:\n\n'; printf '%s' "$AVISOS_NOVO" | sed 's/^AVISO: /- /'; }
     fi

@@ -211,15 +211,16 @@ function criarRevisorCli(executar, iso, arqToken, arqProxy, arqCa) {
 // Nunca rejeita: falha de spawn vira `error`, como no spawnSync.
 function executarAssincrono(arq, args, op) {
   return new Promise(resolve => {
-    let filho, erro = null, feito = false, tam = 0, prazo = null;
+    let filho, erro = null, feito = false, tam = 0, prazo = null, fatal = null;
     const saida = [], erros = [], extra = [];
     const texto = b => (op.encoding ? Buffer.concat(b).toString(op.encoding) : Buffer.concat(b));
     const fim = (status, signal) => {
       if (feito) return; feito = true;
-      clearTimeout(prazo);
+      clearTimeout(prazo); clearTimeout(fatal);
       resolve({ status, signal, stdout: texto(saida), stderr: texto(erros), fd3: op.fd3 === 'pipe' ? texto(extra) : undefined, error: erro || undefined });
     };
-    const mata = e => { if (!erro) erro = e; try { filho.kill(op.killSignal || 'SIGTERM'); } catch (x) {} };
+    const mata = e => { if (!erro) erro = e; try { filho.kill(op.killSignal || 'SIGTERM'); } catch (x) {}
+      if (op.matarApos && !fatal) fatal = setTimeout(() => { try { filho.kill('SIGKILL'); } catch (x) {} }, op.matarApos); };
     // AJ4B.4: op.fd3 = 'pipe' (lido como fd3 no resultado) ou um fd herdado pelo filho como 3.
     const stdio = op.fd3 === undefined ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe', op.fd3];
     try { filho = spawn(arq, args, { cwd: op.cwd, env: op.env, stdio }); }

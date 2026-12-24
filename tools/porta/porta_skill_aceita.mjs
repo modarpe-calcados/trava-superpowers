@@ -177,3 +177,67 @@ export function filtroDeLinhas(trechos) {
     },
   }
 }
+
+// LEITORES DO TRANSCRIPT (v10 B): usados pela porta do Stop e pelo stopLimpo (entrega). Recusa = erro com code:
+// ENAOARQUIVO (não é arquivo comum) ou ESEMHORA (linha que conta sem timestamp válido).
+// Só arquivo comum (FIFO, /dev/zero bloqueiam na hora), de qualquer tamanho, em streaming até o tamanho da abertura.
+// Guarda só as linhas que o filtro deixa passar: ferramenta do balcão (cobre o TRABALHO do Stop), Skill, a frase de base e os
+// tool_result deles. Poucos trechos = poucas varreduras por linha (a porta tem 20 s para ler principal e ajudantes).
+const TRECHOS = ['"Skill"', '"mcp__balcao__']
+export function lerLinhas(arq) {
+  const filtro = filtroDeLinhas(TRECHOS)
+  let fonte
+  try { fonte = linhasDoArquivo(arq, { flags: fs.constants.O_NONBLOCK || 0, exigeArquivo: true, quer: filtro.quer }) }
+  catch (e) { if (e.code === 'ENAOARQUIVO') e.message = 'transcript ' + e.message; throw e }
+  const linhas = []
+  for (const bruta of fonte) {
+    if (!bruta.trim()) continue
+    let o
+    try { o = JSON.parse(bruta) } catch { continue } // linha parcial (gravação em andamento)
+    if (o && typeof o === 'object' && o.message && Array.isArray(o.message.content)) { linhas.push(o); filtro.anota(o) }
+  }
+  return linhas
+}
+
+const semErro = b => b.is_error !== true && !(typeof b.content === 'string' ? b.content.includes('<tool_use_error>')
+  : Array.isArray(b.content) && b.content.some(x => x && typeof x.text === 'string' && x.text.includes('<tool_use_error>')))
+const quando = o => {
+  const t = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN
+  if (!Number.isFinite(t)) throw Object.assign(new Error('linha sem timestamp válido no transcript'), { code: 'ESEMHORA' })
+  return t
+}
+
+// instantes dos tool_result sem erro de tool_use que casam com "casa(b)", nas linhas de "dono"
+export function resultados(linhas, dono, casa) {
+  const ids = new Set()
+  const ts = []
+  for (const o of linhas) {
+    if (!dono(o)) continue
+    for (const b of o.message.content) {
+      if (!b || typeof b !== 'object') continue
+      if (o.type === 'assistant' && b.type === 'tool_use' && typeof b.id === 'string' && casa(b)) ids.add(b.id)
+      if (o.type === 'user' && b.type === 'tool_result' && ids.has(b.tool_use_id) && semErro(b)) ts.push(quando(o))
+    }
+  }
+  return ts
+}
+
+// linhas do principal (as de ajudante têm isSidechain true ou agentId)
+export const doPrincipal = o => o.isSidechain === false && o.agentId === undefined
+
+// v10 B: a sessão deste transcript invocou verification-before-completion, com sucesso e no principal, DEPOIS de aposMs
+// (horário do último trabalho dela no intervalo)? bases: Map tool_use_id -> [diretórios] (sem ele, lidas do próprio
+// transcript); raiz: a gerenciada (sem ela, a de produção). Mesma regra do Stop: mesmo instante não vale.
+const VERIFICACAO = PREFIXO + 'verification-before-completion'
+export function stopLimpo({ transcript, aposMs, bases, raiz }) {
+  if (!Number.isFinite(aposMs)) return { ok: false, motivo: 'ambiguo' }
+  if (typeof transcript !== 'string' || !path.isAbsolute(transcript)) return { ok: false, motivo: 'sem_transcript' }
+  let linhas
+  try { linhas = lerLinhas(transcript) } catch { return { ok: false, motivo: 'sem_transcript' } }
+  const daSkill = bases || basesDeSkill(linhas.filter(doPrincipal))
+  let verif
+  try { verif = resultados(linhas, doPrincipal, b => b.name === 'Skill' && b.input && aceitaSkill(b.input.skill, VERIFICACAO, { raiz, bases: daSkill.get(b.id) })) }
+  catch (e) { if (e.code === 'ESEMHORA') return { ok: false, motivo: 'ambiguo' }; throw e }
+  const em = Math.max(...verif)
+  return em > aposMs ? { ok: true, em } : { ok: false, motivo: 'sem_verificacao' }
+}

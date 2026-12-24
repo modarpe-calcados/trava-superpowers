@@ -111,6 +111,14 @@ muta painel_config "extensão .mjs a mais" "$PAI" '"extensoes": [".js"]' '"exten
 muta painel_config "comando de teste trocado" "$PAI" '"teste": ["node"]' '"teste": ["npm"]'
 muta_cmd painel_config "config removida" "rm $PAI"
 
+# ---- desde: o ponto revisado de cada projeto
+muta estoque_config "estoque sem o ponto do ramo e35" "$EST" ', "3d3aca25383d70768f6bc4b76eb5c79572c3574c"' ''
+muta fichas_config "desde de outro commit" "$FIC" '"desde": "b59cc26b' '"desde": "0e5c8533'
+muta painel_config "desde de outro commit" "$PAI" '"desde": "827fcf5c' '"desde": "386f6d55'
+muta todas_validas "desde malformado" "$PAI" '"desde": "827fcf5c' '"desde": "x27fcf5c'
+muta todos_com_desde "config do kit sem desde" kit_nuvem/projetos/fixture-balcao.json '  "desde": "1d1fb61b1867f162c5a74b1778d40184863e9f53",
+' ''
+
 # ---- só configs em projetos/ (sem testes ocultos)
 muta_cmd sem_ocultos "volta a pasta estoque.ocultos/" "mkdir kit_nuvem/projetos/estoque.ocultos"
 muta_cmd sem_ocultos "estoque.ocultos como symlink" "ln -s /tmp kit_nuvem/projetos/estoque.ocultos"

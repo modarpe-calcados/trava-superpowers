@@ -14,9 +14,11 @@ const confere = (nome, ok, extra) => {
 // Contrato: nunca lança. Um throw aqui conta como falha do caso, não como "indisponível".
 const r = (x) => { try { return interpretarResposta(x); } catch (e) { return { lancou: String((e && e.message) || e) }; } };
 const J = (o) => JSON.stringify(o);
+// v10 A: modelo efetivo (chaves de modelUsage). O do revisor é fixo no revisor_cli.js.
+const USO = { 'claude-opus-5-5': { inputTokens: 1, outputTokens: 1 } };
 // Envelope do CLI; `so` é o structured_output. "result" espelha o objeto, como o CLI faz.
 const cli = (so, extra = {}) => ({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'tool_use',
-  duration_ms: 1, num_turns: 2, result: J(so), session_id: 'x', total_cost_usd: 0, structured_output: so, ...extra });
+  duration_ms: 1, num_turns: 2, result: J(so), session_id: 'x', total_cost_usd: 0, structured_output: so, modelUsage: USO, ...extra });
 const indisp = (nome, x) => {
   const v = r(x);
   confere(nome + ' → indisponível', v && v.resultado === 'indisponivel' && typeof v.causa === 'string' && v.motivos === undefined, v);
@@ -123,7 +125,7 @@ indisp('formato antigo da API (content/end_turn)', { stop_reason: 'end_turn', co
 // AJPLANO (B): interpretarRespostaPlano. Mesmo envelope; schema { veredito, motivos }; veredito na lista fechada.
 {
   const P = (so, extra) => Object.assign({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'tool_use',
-    structured_output: so, result: JSON.stringify(so) }, extra || {});
+    structured_output: so, result: JSON.stringify(so), modelUsage: USO }, extra || {});
   const rp = (x) => { try { return interpretarRespostaPlano(x); } catch (e) { return { lancou: String(e && e.message || e) }; } };
   const indispP = (nome, x) => { const v = rp(x); confere('plano: ' + nome + ' → indisponivel', v.resultado === 'indisponivel' && typeof v.causa === 'string', v); };
   confere('plano: vereditos são exatamente aprova, reprova, fora_do_plano_mestre',
@@ -229,6 +231,19 @@ for (const m of [0, 11, -1, 1.5, '1', null, true, [1]])
   indisp('R3: mantem ' + J(m), cli({ aprovado: false, motivos: [], pontos: [{ tipo: 'bloqueante', texto: 'x', mantem: m }] }));
 indisp('R3: mantem num nit', cli({ aprovado: false, motivos: [], pontos: B.concat([{ tipo: 'nit', texto: 'x', mantem: 1 }]) }));
 indisp('R3: ponto com mantem e campo extra', cli({ aprovado: false, motivos: [], pontos: [{ tipo: 'bloqueante', texto: 'x', mantem: 1, n: 1 }] }));
+
+// --- v10 A: modelo efetivo. Só vale o parecer em que modelUsage traz exatamente o modelo do revisor, sem outro junto. ---
+{
+  const u = { inputTokens: 1, outputTokens: 1 }, plano = { veredito: 'aprova', motivos: [] };
+  for (const [nome, uso] of [['outro modelo', { 'claude-haiku-5-5': u }], ['ausente', undefined], ['null', null], ['vazio', {}],
+    ['modelo a mais', { ...USO, 'claude-haiku-5-5': u }], ['lista', ['claude-opus-5-5']], ['string', 'claude-opus-5-5'],
+    ['variante do nome', { 'claude-opus-5-5[1m]': u }]]) {
+    for (const [de, v] of [['código', r(cli(APROVA, { modelUsage: uso }))], ['plano', interpretarRespostaPlano(cli(plano, { modelUsage: uso }))]]) {
+      confere('modelo efetivo (' + de + '): modelUsage ' + nome + ' → indisponível com causa modelo_efetivo',
+        v.resultado === 'indisponivel' && /^modelo_efetivo: /.test(v.causa) && v.motivos === undefined, v);
+    }
+  }
+}
 
 if (falhas) { console.log('FALHOU (' + falhas + ')'); process.exit(1); }
 console.log('TODOS_OK');

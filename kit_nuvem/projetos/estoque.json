@@ -4,6 +4,7 @@
   "raiz": "/home/user/worker-estoque-calcados",
   "claude": "/root/.claude",
   "alvo": "feat/sistema-novo-estoque",
+  "desde": ["9204c08f988e9ccbf68ed21f7e4c85f5a000bfaf", "3d3aca25383d70768f6bc4b76eb5c79572c3574c"],
   "testes": { "pasta": "test", "padrao": "*.mjs" },
   "codigo": ["novo/src", "novo/teste"],
   "extensoes": [".js", ".mjs"],

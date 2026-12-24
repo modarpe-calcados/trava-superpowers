@@ -174,6 +174,20 @@ muta exclude_seguro "não confere se o info/exclude resolvido fica dentro de .gi
   'case "$e" in "$real_g"/*) ;; *)' 'case "$e" in *) ;; "$real_g"/*)'
 muta inbox "instalação não chama ligar_inbox (passo 9b some)" \
   'ligar_inbox || falha "ligar_inbox (/root/.claude/settings.json)"' 'true'
+muta ponte_trava "instalação não declara a ponte (passo 9c some)" \
+  'declarar_ponte || falha "declarar_ponte: $PONTE_ERRO"' 'true'
+muta ponte_trava_falha "falha ao declarar a ponte é engolida" \
+  'declarar_ponte || falha "declarar_ponte: $PONTE_ERRO"' 'declarar_ponte || true'
+muta ponte_trava_invalida "com trava, endereço inválido passa calado" \
+  'PONTE_ERRO="PONTE_NAVEGADOR_URL não é https://<host>/mcp simples"; return 1' 'return 0'
+muta ponte_trava_sem_url "com trava, faltar a variável vira falha" \
+  'exporta PONTE_NAVEGADOR_URL" >&2; return 0' 'exporta PONTE_NAVEGADOR_URL" >&2; return 1'
+muta projeto_novo "aviso de início não diz que a junção fica recusada sem cadastro" \
+  ', mcp__balcao__juntar_principal e mcp__balcao__publicar recusam neste projeto' ''
+muta sem_desde "projeto do kit sem desde é aceito" \
+  '|| falha "projeto $NOME sem' '|| echo "projeto $NOME sem'
+muta desde_malformado "config recusada pelo validador é instalada (desde)" \
+  '[ "$v" = OK ] || { rm -f "$tmpcfg"; falha "config_projeto.mjs recusou a config: $v"; }' 'true'
 muta orientacao "instalação não grava a orientação do agente (passo 10b some)" \
   'chown root:root "$md" && chmod 0644 "$md" && mv -f "$md" "$CC/CLAUDE.md" || { rm -f "$md"; falha "gravar $CC/CLAUDE.md"; }' 'rm -f "$md"'
 muta orientacao "orientação gravada com permissão errada (0666)" \

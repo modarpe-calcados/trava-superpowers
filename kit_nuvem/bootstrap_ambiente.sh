@@ -2,6 +2,7 @@
 # Setup script do ambiente "Código (trava)": colar inteiro. Bloqueio primeiro; qualquer erro deixa o bloqueio.
 # Depois do bloqueio, erro sai com rc=0: a sessão abre só com Read/Grep/Glob e mostra o motivo (TRAVA AUSENTE).
 # Kit: tar.gz do repositório público KIT_REPO no KIT_COMMIT, conferido pela impressão KIT_SHA256 (ATUALIZAR.md).
+# PONTE_NAVEGADOR_URL (opcional, https://<host>/mcp): exportada antes deste trecho, só no setup (privado). Nunca no kit, que é público.
 # TRAVA_RAIZ_TESTE e KIT_BASE_TESTE só valem em teste (TRAVA_TESTE=1); KIT_FORNECEDOR=clone: só em teste. Sem segredo.
 KIT_REPO=modarpe-calcados/trava-superpowers
 KIT_COMMIT=SEM_CANDIDATO

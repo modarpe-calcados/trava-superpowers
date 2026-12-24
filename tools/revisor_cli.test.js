@@ -543,6 +543,9 @@ confere('flagsAusentes: help vazio → acusa todas', cli.flagsAusentes('').lengt
     const r5 = await ex('/caminho/que/nao/existe', [], Object.assign({ timeout: 5000 }, BASE));
     confere('assíncrono: erro de spawn vira error (não lança)', r5.error && r5.error.code === 'ENOENT', r5.error && r5.error.code);
   }
+  // Quem ignora o SIGTERM recebe SIGKILL depois de matarApos.
+  const t6 = Date.now(), r6 = await ex('/bin/sh', ['-c', 'trap "" TERM; sleep 4; sleep 4'], Object.assign({}, BASE, { timeout: 200, killSignal: 'SIGTERM', matarApos: 300 }));
+  confere('assincrono: SIGTERM ignorado vira SIGKILL depois de matarApos', r6.signal === 'SIGKILL' && r6.error && r6.error.code === 'ETIMEDOUT' && Date.now() - t6 < 3000, { s: r6.signal, ms: Date.now() - t6 });
   // criarRevisorCli com um executor que devolve promessa: devolve promessa e só apaga o cwd depois da
   // resposta; as regras de resposta (status, JSON, token) são as mesmas.
   {

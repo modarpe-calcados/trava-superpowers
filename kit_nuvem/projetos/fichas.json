@@ -4,9 +4,11 @@
   "raiz": "/home/user/worker-fichas-producao",
   "claude": "/root/.claude",
   "alvo": "main",
+  "desde": "b59cc26ba7c4272547592a30dcdada12c1c00c22",
   "testes": { "pasta": "test", "padrao": "*.test.js" },
   "codigo": ["src", "tools/vnext_candidato"],
   "extensoes": [".js", ".mjs"],
   "teste": ["node"],
+  "livres": ["db/**"],
   "deploy": ["npx", "wrangler", "deploy"]
 }

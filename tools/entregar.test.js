@@ -11,6 +11,8 @@ const path = require('path');
 
 const SERVIDOR = path.join(__dirname, 'balcao.js');
 let falhas = 0;
+// SO_PROVA=provaDecidir roda só a decisão comum (v10 D3/D4): iteração rápida e sabotagens.
+const SO = process.env.SO_PROVA;
 const confere = (nome, ok, extra) => {
   if (ok) return;
   falhas++;
@@ -50,6 +52,18 @@ function segurarTrava(arq, ms) {
 // O lock está livre agora? (sonda sem criar o arquivo: só se ele existe). 75 = ocupado.
 const travaOcupada = arq => fs.existsSync(arq) && spawnSync('flock', ['-n', '-E', '75', arq, 'true']).status === 75;
 
+// v10 D3: porta_skill_aceita.mjs ao lado do balcão, com o stopLimpo de verdade.
+function copiaPortaSkill(t) {
+  fs.mkdirSync(path.join(t, 'porta'), { recursive: true, mode: 0o755 });
+  fs.copyFileSync(path.join(__dirname, 'porta', 'porta_skill_aceita.mjs'), path.join(t, 'porta', 'porta_skill_aceita.mjs'));
+}
+// Conversa de uma sessão com a verification-before-completion concluída em `ms` (null = nunca).
+function conversa(arq, ms) {
+  const linha = (tipo, bloco) => JSON.stringify({ type: tipo, isSidechain: false, timestamp: new Date(ms).toISOString(), message: { role: tipo, content: [bloco] } }) + '\n';
+  fs.mkdirSync(path.dirname(arq), { recursive: true });
+  fs.writeFileSync(arq, ms === null ? '' : linha('assistant', { type: 'tool_use', id: 'toolu_verif', name: 'Skill', input: { skill: 'superpowers:verification-before-completion' } }) +
+    linha('user', { type: 'tool_result', tool_use_id: 'toolu_verif', content: 'ok' }));
+}
 // ---------- projetos temporários ----------
 // Configs em <base>/projetos (BALCAO_PROJETOS, só vale com a marca de modo de teste ao lado do balcao.js).
 const PROJETOS = path.join(base, 'projetos');
@@ -147,6 +161,7 @@ function projeto({ config = {}, semConfig = false } = {}) {
   const t = path.join(raiz, 'tools');
   fs.mkdirSync(t, { mode: 0o755 });
   for (const f of ARQUIVOS_BALCAO) { fs.copyFileSync(path.join(__dirname, f), path.join(t, f)); fs.chmodSync(path.join(t, f), 0o755); }
+  copiaPortaSkill(t);
   // A4.3 condição 10: o revisor da revisão final é o CLI fixo do revisor_cli.js. Só NESTA cópia o caminho fixo
   // aponta para um falso (como o T10 do balcão): aprova por padrão; com <cli>/reprova presente, reprova; com
   // <cli>/quebra presente, sai 7 (indisponível). Cada chamada grava o stdin (o pedido) em <cli>/chamadas/<n>.
@@ -154,6 +169,7 @@ function projeto({ config = {}, semConfig = false } = {}) {
   fs.mkdirSync(path.join(cli, 'chamadas'), { recursive: true }); fs.chmodSync(cli, 0o755);
   const falsoCli = path.join(cli, 'claude-falso.sh');
   const resp = ap => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'tool_use',
+    modelUsage: { 'claude-opus-5-5': { inputTokens: 1, outputTokens: 1 } }, // v10 A: o revisor confere o modelo efetivo
     // AJDR R1: o schema do revisor (o mesmo da revisão final) exige `pontos`; recusa traz ao menos um bloqueante.
     structured_output: { aprovado: ap, motivos: ap ? [] : ['a branch faz mais do que a spec pede'],
       pontos: ap ? [] : [{ tipo: 'bloqueante', texto: 'a branch faz mais do que a spec pede' }] } });
@@ -201,7 +217,7 @@ function projeto({ config = {}, semConfig = false } = {}) {
     return { pronto: () => fs.existsSync(rc),
       ler: () => ({ rc: Number(fs.readFileSync(rc, 'utf8').trim()), saida: fs.readFileSync(saida, 'utf8') }) };
   };
-  return { nome, raiz, t, cli, git, head, roda, pedir, pedirNoFundo, managedMcp, entradaMcp, gravarMcp, managedSettings, gravarSettings, pareceres, entregas, despachos };
+  return { conversas: path.join(base, nome + '.conversas'), nome, raiz, t, cli, git, head, roda, pedir, pedirNoFundo, managedMcp, entradaMcp, gravarMcp, managedSettings, gravarSettings, pareceres, entregas, despachos };
 }
 const recusaDe = r => (/^ENTREGA_RECUSADA: (\S+) — /m.exec(r.saida) || [])[1] || null;
 // Saiu no protocolo: recusa reconhecida (rc 1) ou ENTREGA_OK (rc 0, A4.1.9). Não vale erro solto.
@@ -215,7 +231,7 @@ const recusou = (r, token) => r.rc !== 0 && r.rc !== null &&
 
 try {
   // ---------- A4.1.1: argv ----------
-  {
+  if (!SO) {
     const casos = [
       ['sem --projeto', ['--entregar', '--head', HEAD_OK], 'projeto_ausente'],
       ['--projeto sem valor', ['--entregar', '--projeto'], 'projeto_ausente'],
@@ -247,7 +263,7 @@ try {
   }
 
   // ---------- A4.1.2: config (validador do A3, sem alterar) + raiz = repo + alvo ----------
-  {
+  if (!SO) {
     const configRecusada = (nome, r, token) => confere('A4.1.2 config: ' + nome + ' → config — ' + token,
       r.rc !== 0 && r.rc !== null && new RegExp('^ENTREGA_RECUSADA: config — ' + token + '\\b', 'm').test(r.saida), r);
     const p = projeto({ semConfig: true });
@@ -271,7 +287,7 @@ try {
   }
 
   // ---------- A4.1.3: managed-mcp registra ESTE balcão como `balcao` (achado 3 da SP) ----------
-  {
+  if (!SO) {
     const p = projeto();
     const nomeRecusado = (nome, r) => confere('A4.1.3 managed-mcp: ' + nome + ' → servidor_nome', recusou(r, 'servidor_nome'), r);
     const ok = p.entradaMcp();
@@ -303,7 +319,7 @@ try {
   }
 
   // ---------- A4.1.4: managed-settings nega as seis ferramentas (invariante) ----------
-  {
+  if (!SO) {
     const p = projeto();
     const negRecusada = (nome, r) => confere('A4.1.4 managed-settings: ' + nome + ' → invariante_negacoes', recusou(r, 'invariante_negacoes'), r);
     for (const f of NEGADAS) {
@@ -331,7 +347,7 @@ try {
   }
 
   // ---------- A4.1.5: --head = HEAD do repo e árvore de trabalho limpa ----------
-  {
+  if (!SO) {
     const p = projeto();
     const headRecusado = (nome, r) => confere('A4.1.5 head: ' + nome + ' → head_divergente', recusou(r, 'head_divergente'), r);
     const antigo = p.head();
@@ -353,7 +369,7 @@ try {
 
   // ---------- LIVRES item 2 (unidade): conferirLivres — as três condições, inclusive as que o validador da config já
   // barra antes (componente reservado, código/testes, docs/planos): o helper não pode depender só dele ----------
-  {
+  if (!SO) {
     const { conferirLivres } = require(path.join(__dirname, 'entregar.js'));
     const P = ['docs/specs/**', 'src/**', 'docs/**', 'wrangler*.toml'];
     const R = ['src', 'tests'];
@@ -377,7 +393,7 @@ try {
   // Todas livres → o balcão commita "LIVRES" (caminhos no corpo) e segue com esse HEAD; se uma condição depois recusar,
   // o commit é desfeito e os livres voltam pendentes (o HEAD continua o que o operador conhece). Qualquer uma fora dos
   // livres → recusa fora_dos_livres citando o caminho, nada commitado.
-  {
+  if (!SO) {
     const p = projeto({ config: { livres: ['docs/specs/**', 'wrangler*.toml'] } });
     const st = () => p.git('status', '--porcelain', '--untracked-files=all');
     const commitouLivres = () => /commit: LIVRES/.test(p.git('reflog', '-n', '20'));
@@ -407,7 +423,7 @@ try {
   }
 
   // ---------- A4.1.6: BASE = ponta da branch `alvo` da config; BASE ancestral de HEAD ----------
-  {
+  if (!SO) {
     const baseRecusada = (nome, r) => confere('A4.1.6 base: ' + nome + ' → base_divergente', recusou(r, 'base_divergente'), r);
     const commitEm = (p, arq) => { fs.writeFileSync(path.join(p.raiz, arq), arq + '\n'); p.git('add', arq); p.git('commit', '-q', '-m', arq); };
     {
@@ -430,7 +446,7 @@ try {
   }
 
   // ---------- A4.1.7: todo commit de BASE..HEAD é RED/GREEN do balcão com trailers Sessao/Despacho ----------
-  {
+  corpo: {
     const sha = t => crypto.createHash('sha256').update(t).digest('hex');
     const ANTES = ['config', 'servidor_nome', 'invariante_negacoes', 'head_divergente', 'base_divergente', 'commit_sem_sessao', 'commit_estranho'];
     // Despacho novo a cada chamada sem `d` (um despacho só vale para UM commit, A4.1.14).
@@ -451,7 +467,9 @@ try {
     const commit = (p, msg, { usado } = {}) => {
       const l = msg.split('\n'), ms = /^Sessao: (.*)$/.exec(l[l.length - 2] || ''), md = /^Despacho: (toolu_[A-Za-z0-9]+)$/.exec(l[l.length - 1] || '');
       if (ms && md && usado !== false) {
-        const reg = { tool_use_id: md[1], session_id: ms[1], tool_name: FERRAMENTA[/^GREEN: /.test(l[0]) ? 'GREEN' : /^PLANO: /.test(l[0]) ? 'PLANO' : /^COBERTURA: /.test(l[0]) ? 'COBERTURA' : 'RED'] };
+        const falada = path.join(p.conversas, ms[1] + '.jsonl');
+        if (!fs.existsSync(falada)) conversa(falada, Date.now() + 3600e3);
+        const reg = { tool_use_id: md[1], session_id: ms[1], transcript_path: falada, tool_name: FERRAMENTA[/^GREEN: /.test(l[0]) ? 'GREEN' : /^PLANO: /.test(l[0]) ? 'PLANO' : /^COBERTURA: /.test(l[0]) ? 'COBERTURA' : 'RED'] };
         if (typeof usado === 'function') usado(reg);
         gravarUsado(p, md[1], reg);
       }
@@ -598,6 +616,165 @@ try {
       green(p, 'tests/b.test.js', { 'src/a.js': 'y\n', 'src/b.js': 'b\n' }, { trailers: tr('sessao-a', 'toolu_01Ddd') });
       return p;
     };
+    // ---------- v10 D3/D4: decidir (Stop por sessão) e conferirProtecao (forma A ou B) ----------
+    const provaDecidir = () => {
+      const fala = (p, s) => path.join(p.conversas, s + '.jsonl');
+      const semRegistro = p => !fs.existsSync(path.join(p.entregas, p.nome)) || !fs.readdirSync(path.join(p.entregas, p.nome)).some(a => a.endsWith('.json'));
+      const semStop = (nome, p, sessao) => {
+        const r = p.pedir();
+        confere('v10 D3 ' + nome + ' → sem_verificacao', recusou(r, 'sem_verificacao') && r.saida.includes(sessao) && /Próximo passo: .*verification-before-completion/.test(r.saida) && semRegistro(p), r);
+      };
+      {
+        const p = honesto();
+        conversa(fala(p, 'sessao-a'), null);
+        semStop('A sem verificação + B limpa', p, 'sessao-a');
+        conversa(fala(p, 'sessao-a'), Date.now() - 3600e3);
+        semStop('verificação anterior ao último trabalho', p, 'sessao-a');
+        fs.rmSync(fala(p, 'sessao-a'));
+        semStop('conversa sumiu', p, 'sessao-a');
+        conversa(fala(p, 'sessao-a'), Date.now() + 3600e3);
+        const r = p.pedir();
+        confere('v10 D3 verificou depois do último trabalho → ENTREGA_OK', r.rc === 0 && okCampos(r) !== null, r);
+      }
+      {
+        const p = honesto(), d = path.join(p.despachos, 'usados', 'toolu_01Bbb.json');
+        const reg = JSON.parse(fs.readFileSync(d, 'utf8')); delete reg.transcript_path; fs.writeFileSync(d, JSON.stringify(reg) + '\n');
+        semStop('despacho sem a conversa', p, 'sessao-b');
+      }
+      {
+        const p = honesto();
+        p.git('update-index', '--assume-unchanged', 'tools/porta/porta_skill_aceita.mjs');
+        fs.writeFileSync(path.join(p.t, 'porta', 'porta_skill_aceita.mjs'), 'export const outra = 1\n');
+        const r = p.pedir();
+        confere('v10 D3 porta sem stopLimpo → recusa (falha fecha)', r.rc !== 0 && okCampos(r) === null && recusaDe(r) !== 'head_divergente' && semRegistro(p), r);
+      }
+      // Forma B: a config que o kit gera de verdade (gerar_trava), só com as pastas de teste somadas às de produção.
+      const kit = path.join(__dirname, '..', 'kit_nuvem');
+      const estadoDe = p => [p.entregas, p.despachos, p.pareceres, p.conversas];
+      const protegida = (o, ps) => { for (const d of ps) { o.sandbox.filesystem.denyWrite.push(d); o.permissions.deny.push('Edit(/' + d + '/**)'); } return o; };
+      const doKitCru = p => {
+        const dest = path.join(base, p.nome + '.trava.json');
+        const r = spawnSync('bash', ['-c', '. "$1"; gerar_trava "$2" "$3" "$4" "$5" "$6" "$7" "$8"', 'x', path.join(kit, 'instalar_nuvem.sh'), p.raiz, p.nome, '/home/user/kit', 'a'.repeat(40), dest,
+          fs.realpathSync(process.execPath), path.join(PROJETOS, p.nome + '.json')], { encoding: 'utf8', env: { ...process.env, TRAVA_TESTE: '1', TRAVA_RAIZ_TESTE: base } });
+        if (r.status !== 0) throw new Error('gerar_trava: ' + r.stdout + r.stderr);
+        return JSON.parse(fs.readFileSync(dest, 'utf8'));
+      };
+      const doKit = p => protegida(doKitCru(p), estadoDe(p));
+      // v10 integração: a config gerada SEM acréscimo nenhum protege as pastas de produção. O Edit do kit usa curinga
+      // (//var/lib/balcao*/**), que vale dentro de um componente só e não protege vizinho.
+      {
+        const p = honesto(), { conferirProtecao } = require('./entregar'), so = path.join(base, p.nome + '.cru.json');
+        const cfg = JSON.parse(fs.readFileSync(path.join(PROJETOS, p.nome + '.json'), 'utf8'));
+        const da = (estado, muda = () => {}) => { const o = doKitCru(p); muda(o); fs.writeFileSync(so, JSON.stringify(o), { mode: 0o644 }); fs.chmodSync(so, 0o644);
+          try { conferirProtecao({ managedSettings: so, balcaoJs: path.join(p.t, 'balcao.js'), estado }, cfg); return 'passou'; } catch (e) { return e.token + ' ' + (e.detalhe || e); } };
+        const PROD = ['/var/lib/balcao-entregas', '/var/lib/balcao-sessoes', '/srv/balcao-pareceres/' + p.nome];
+        confere('v10 D4 config do kit sem acréscimo protege as pastas de produção', da(PROD) === 'passou', da(PROD));
+        const larga = o => o.sandbox.filesystem.denyWrite.push('/var/lib');
+        for (const d of ['/var/lib/outra', '/var/lib/xbalcao-entregas', '/var/lib'])
+          confere('v10 D4 curinga do Edit não protege ' + d, /^invariante_negacoes /.test(da([d], larga)), da([d], larga));
+        const semBalcao = o => { o.permissions.deny = o.permissions.deny.filter(r => !r.includes('/var/lib/balcao')); };
+        confere('v10 D4 curinga não atravessa pasta', /^invariante_negacoes /.test(da(['/var/lib/a/entregas'], o => { semBalcao(o); larga(o); o.permissions.deny.push('Edit(//var/lib*entregas/**)'); })), null);
+        confere('v10 D4 sem a regra do Edit → recusa', /^invariante_negacoes /.test(da(PROD, semBalcao)), da(PROD, semBalcao));
+      }
+      {
+        const p = honesto(), ok = doKit(p);
+        p.gravarSettings(ok);
+        let r = p.pedir();
+        confere('v10 D4 config gerada pelo kit → ENTREGA_OK', r.rc === 0 && okCampos(r) !== null, r);
+        // Caixa do PC (leitura de 23/12): pastas-mãe inteiras no denyWrite. Aqui /srv e a casa do operador são a pasta da suíte.
+        const pc = JSON.parse(JSON.stringify(ok));
+        pc.permissions.deny = ['Agent(isolation:remote)']; pc.sandbox.filesystem.denyWrite = [];
+        p.gravarSettings(protegida(pc, [base, '/etc', '/opt', '/usr/local', '/var/lib/balcao']));
+        r = p.pedir();
+        confere('v10 D4 config da caixa do PC → ENTREGA_OK', r.rc === 0 && okCampos(r) !== null, r);
+        // Conversa fora do que a config protege: o agente a escreveria.
+        const aberta = JSON.parse(JSON.stringify(ok));
+        aberta.sandbox.filesystem.denyWrite = aberta.sandbox.filesystem.denyWrite.filter(d => d !== p.conversas);
+        p.gravarSettings(aberta);
+        r = p.pedir();
+        confere('v10 D4 pasta das conversas desprotegida → invariante_negacoes', recusou(r, 'invariante_negacoes') && r.saida.includes(p.conversas), r);
+        // Cada exigência da forma B, sozinha, derruba (direto na função: a mesma que a entrega chama).
+        const { conferirProtecao } = require('./entregar');
+        const cfg = JSON.parse(fs.readFileSync(path.join(PROJETOS, p.nome + '.json'), 'utf8'));
+        const deps = { managedSettings: p.managedSettings, balcaoJs: path.join(p.t, 'balcao.js'), estado: [p.entregas, p.despachos, p.pareceres] };
+        const da = muda => { const o = JSON.parse(JSON.stringify(ok)); muda(o); p.gravarSettings(o); try { conferirProtecao(deps, cfg); return 'passou'; } catch (e) { return e.token || String(e); } };
+        confere('v10 D4 controle: a config inteira passa', da(() => {}) === 'passou', da(() => {}));
+        const pre = o => o.hooks.PreToolUse;
+        // Os ganchos como o kit do PC os escreve: portas direto em /etc/claude-code, estado por variável e sudo no despacho.
+        const doPc = o => { const [porta, desp] = pre(o)[0].hooks, stop = o.hooks.Stop[0].hooks[0], semPasta = h => { h.command = h.command.replace('/claude-code/porta/', '/claude-code/'); };
+          [porta, stop, pre(o)[1].hooks[0]].forEach(semPasta); porta.command = 'PORTA_DESPACHOS=/var/lib/balcao-portas/despachos ' + porta.command;
+          stop.command = 'PORTA_STOP_ESTADO=/var/lib/balcao-portas/stop ' + stop.command; desp.command = desp.command.replace('KILL 20 ', 'KILL 20 /usr/bin/sudo -n '); };
+        confere('v10 M1 controle: os ganchos na forma do kit do PC passam', da(doPc) === 'passou', da(doPc));
+        const tira = (l, x) => l.splice(l.indexOf(x), 1);
+        const casos = {
+          'sandbox desligado': o => { o.sandbox.enabled = false; }, 'sem failIfUnavailable': o => { delete o.sandbox.failIfUnavailable; },
+          'escape permitido': o => { delete o.sandbox.allowUnsandboxedCommands; }, 'excludedCommands': o => { o.sandbox.excludedCommands = ['git']; },
+          'ganchos não gerenciados': o => { delete o.allowManagedHooksOnly; }, 'regras não gerenciadas': o => { delete o.allowManagedPermissionRulesOnly; },
+          'bypass permitido': o => { delete o.permissions.disableBypassPermissionsMode; }, 'ganchos desligados': o => { o.disableAllHooks = true; },
+          'sem a porta': o => { pre(o)[0].hooks.shift(); }, 'sem o despacho': o => { pre(o)[0].hooks.pop(); },
+          'despacho de outro balcão': o => { pre(o)[0].hooks[1].command = pre(o)[0].hooks[1].command.replace(p.raiz, '/tmp/outro'); },
+          'porta fora do registrar_green': o => { pre(o)[0].matcher = pre(o)[0].matcher.split('|').filter(f => f !== 'mcp__balcao__registrar_green').join('|'); },
+          'sem o gancho do Agent': o => { pre(o).splice(1, 1); }, 'sem o Stop': o => { delete o.hooks.Stop; },
+        };
+        // v10 M1: gancho com o nome certo que não barra nada, e o GitHub aberto ao Bash.
+        const ganchos = { porta: o => pre(o)[0].hooks[0], despacho: o => pre(o)[0].hooks[1], Agent: o => pre(o)[1].hooks[0], Stop: o => o.hooks.Stop[0].hooks[0] };
+        for (const [nome, g] of Object.entries(ganchos)) Object.assign(casos, {
+          [nome + ' com || true']: o => { g(o).command = g(o).command.replace(/ \|\| .*/, ' || true'); }, [nome + ' sem || exit 2']: o => { g(o).command = g(o).command.replace(/ \|\| .*/, ''); },
+          [nome + ' com comando a mais no fim']: o => { g(o).command += '; true'; }, [nome + ' com comando a mais no começo']: o => { g(o).command = 'exit 0; ' + g(o).command; },
+          [nome + ' trocado por echo']: o => { g(o).command = 'echo ' + g(o).command; }, [nome + ' async']: o => { g(o).async = true; }, [nome + ' asyncRewake']: o => { g(o).asyncRewake = true; },
+        });
+        casos['Stop trocado por true porta_stop.mjs'] = o => { ganchos.Stop(o).command = 'true /etc/claude-code/porta/porta_stop.mjs'; };
+        casos['sem deniedDomains'] = o => { delete o.sandbox.network.deniedDomains; };
+        for (const d of ['github.com', '*.github.com']) casos['rede sem negar ' + d] = o => tira(o.sandbox.network.deniedDomains, d);
+        for (const d of ['src', 'tests', '.git', 'tools'].map(x => path.join(p.raiz, x)).concat('/etc', p.entregas, p.despachos, p.pareceres)) {
+          casos['denyWrite sem ' + path.basename(d)] = o => tira(o.sandbox.filesystem.denyWrite, d);
+          casos['Edit liberado em ' + path.basename(d)] = o => tira(o.permissions.deny, 'Edit(/' + d + '/**)');
+        }
+        for (const [nome, muda] of Object.entries(casos)) { const v = da(muda); confere('v10 D4 ' + nome + ' → invariante_negacoes', v === 'invariante_negacoes', v); }
+      }
+    };
+    // ---------- v10 D7: desde ----------
+    const provaDesde = () => {
+      const com = (desdeDe) => {
+        const p = projeto(); p.git('checkout', '-q', '-b', 'trabalho');
+        p.git('commit', '-q', '--allow-empty', '-m', 'antes da trava'); const antes = p.head();
+        red(p, 'tests/a.test.js', 'require("assert")(1)\n', { trailers: tr('sessao-a', 'toolu_01Aaa') });
+        green(p, 'tests/a.test.js', undefined, { trailers: tr('sessao-a', 'toolu_01Bbb') });
+        const extra = desdeDe(p, antes); gravarConfig(p.nome, configDe(p.raiz, extra));
+        return p.pedir();
+      };
+      let r = com(() => ({})); confere('v10 D7 sem desde, commit anterior à trava recusa', recusou(r, 'commit_sem_sessao') || recusou(r, 'commit_estranho'), r);
+      r = com((p, a) => ({ desde: a })); confere('v10 D7 desde vira a base → ENTREGA_OK', r.rc === 0 && okCampos(r) !== null, r);
+      r = com(() => ({ desde: 'a'.repeat(40) })); confere('v10 D7 desde que não existe → desde_invalido', recusou(r, 'desde_invalido'), r);
+      r = com(p => ({ desde: p.git('commit-tree', 'HEAD^{tree}', '-p', 'main', '-m', 'de outro ramo').trim() })); confere('v10 D7 desde fora da história → desde_invalido', recusou(r, 'desde_invalido'), r);
+      confere('v10 M2 desde_invalido explica e diz o próximo passo', /nasceu antes/.test(r.saida) && /Próximo passo: avise o coordenador/.test(r.saida) && /refazer o ramo a partir do main/.test(r.saida), r);
+      // Por que a mensagem não manda juntar o alvo no ramo: a entrega recusa esse merge.
+      r = com((p, a) => { p.git('checkout', '-q', 'main'); p.git('merge', '-q', '--ff-only', a); p.git('commit', '-q', '--allow-empty', '-m', 'marco'); const m = p.git('rev-parse', 'HEAD').trim(); p.git('checkout', '-q', 'trabalho'); p.git('merge', '-q', '--no-ff', '-m', 'traz o main', 'main'); return { desde: m }; });
+      confere('v10 M2 alvo juntado no ramo por fora → commit_estranho', recusou(r, 'commit_estranho') && /não é linear/.test(r.saida), r);
+      // Ramo aberto ANTES do marco: o `desde` andou com o alvo, não com o ramo. A base segue sendo o merge-base; nada se esconde.
+      {
+        const p = projeto(); p.git('checkout', '-q', '-b', 'trabalho'); p.git('commit', '-q', '--allow-empty', '-m', 'trabalho aberto antes'); const cabeca = p.head();
+        p.git('checkout', '-q', 'main'); const inicio = p.head(); p.git('commit', '-q', '--allow-empty', '-m', 'marco'); const marco = p.head(); p.git('checkout', '-q', 'trabalho');
+        const { baseComDesde } = require('./entregar'), baseDe = ponta => { try { return baseComDesde({ git: p.git }, { alvo: 'main', desde: marco }, inicio, cabeca, ponta); } catch (e) { return e.token; } };
+        confere('v10 D7 ramo aberto antes do desde: usa o merge-base', baseDe(marco) === inicio, { rc: 0, saida: String(baseDe(marco)) });
+        confere('v10 D7 desde fora do ramo e fora do alvo segue recusado', baseDe(inicio) === 'desde_invalido', { rc: 0, saida: String(baseDe(inicio)) });
+      }
+      // v10 P1b: lista. Base = o mais novo dela na história do head, em qualquer ordem; quem não está na história não conta.
+      {
+        const p = projeto(); const vazio = m => { p.git('commit', '-q', '--allow-empty', '-m', m); return p.head(); };
+        const c1 = p.head(), c2 = vazio('dois'), c3 = vazio('tres'), H = vazio('quatro'); p.git('checkout', '-q', '-b', 'outro', c1); const lado = vazio('alvo andou'), nada = 'a'.repeat(40);
+        const { baseComDesde } = require('./entregar'), b = (desde, base, ponta) => { try { return baseComDesde({ git: p.git }, { alvo: 'main', desde }, base, H, ponta); } catch (e) { return e.token || String(e); } };
+        for (const [caso, desde, base, ponta, quer] of [['um só', [c2], c1, c1, c2], ['o mais novo, em ordem', [c2, c3], c1, c1, c3], ['o mais novo, fora de ordem', [c3, c2], c1, c1, c3],
+          ['ponta revisada fora do ramo + ponto antigo no ramo', [lado, c2], c1, lado, c2], ['idem sem a ponta (--entregar)', [lado, c2], c1, undefined, c2], ['todos anteriores à base', [c1, c2], c3, c3, c3],
+          ['nenhum no ramo, um no alvo', [nada, lado], c1, lado, c1], ['nenhum no ramo nem no alvo', [nada], c1, lado, 'desde_invalido'], ['nenhum no ramo, sem a ponta', [lado], c1, undefined, 'desde_invalido']]) {
+          const v = b(desde, base, ponta); confere('v10 P1b base com lista: ' + caso, v === quer, { rc: 0, saida: v + ' ≠ ' + quer });
+        }
+      }
+      r = com(p => ({ desde: p.head() })); confere('v10 D7 desde na ponta não libera entrega vazia', r.rc !== 0 && okCampos(r) === null, r);
+    };
+    provaDesde();
+    provaDecidir();
+    if (SO) break corpo;
     const cfgSha = p => sha(fs.readFileSync(path.join(PROJETOS, p.nome + '.json')));
     const idDe = (p, h = p.head()) => sha([p.nome, p.git('rev-parse', 'main').trim(), h, p.git('rev-parse', h + '^{tree}').trim(), cfgSha(p)].join('|'));
     const okDe = r => (okCampos(r) || {}).id || null;
@@ -607,11 +784,19 @@ try {
     // Lado do ajudante: ramo ajudante/<id> criado do HEAD atual de `trabalho`, montado por `lado(p)`, juntado com
     // `git merge --no-ff` e a mensagem exata do balcao.js (juntar), salvo `msg`.
     const trJ = (id, s = 'sessao-a') => 'JUNTAR ' + id + '\n\nSessao: ' + s + '\nJuntar: ' + id;
+    // O juntar também roda sob despacho (o commit não o cita): é dele que sai a conversa de quem só juntou.
+    const despachoJuntar = (p, id, msg) => {
+      const sj = (/^Sessao: (\S+)$/m.exec(msg) || [])[1];
+      if (!sj) return;
+      conversa(path.join(p.conversas, sj + '.jsonl'), Date.now() + 3600e3);
+      gravarUsado(p, 'toolu_01Juntar' + id, { tool_use_id: 'toolu_01Juntar' + id, session_id: sj, transcript_path: path.join(p.conversas, sj + '.jsonl'), tool_name: 'mcp__balcao__juntar' });
+    };
     const juntarLado = (p, id, lado, { msg = trJ(id) } = {}) => {
       p.git('checkout', '-q', '-b', 'ajudante/' + id, 'trabalho');
       lado(p);
       p.git('checkout', '-q', 'trabalho');
       p.git('merge', '-q', '--no-ff', '-m', msg, 'ajudante/' + id);
+      despachoJuntar(p, id, msg);
     };
     const ladoOk = (teste, arq, d1, d2) => p => {
       red(p, teste, 'require("assert")(' + d1.length + ')\n', { trailers: tr('sessao-c', d1) });
@@ -635,6 +820,7 @@ try {
       ladoOk('tests/c.test.js', 'src/c.js', 'toolu_01Jca', 'toolu_01Jcb')(p);
       p.git('checkout', '-q', 'trabalho');
       p.git('merge', '-q', '--no-ff', '-m', trJ('C3'), 'ajudante/C3');
+      despachoJuntar(p, 'C3', trJ('C3'));
       const r = p.pedir();
       confere('AJ4B.3 JUNTAR de ajudante criado antes de commits da linha principal → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
     }
@@ -1187,6 +1373,20 @@ try {
       const seg2 = segurarTrava(path.join(p.entregas, p.nome + '.Z9.lock'), 20000);
       try { r = p.pedir(undefined, { BALCAO_ESPERA_TRAVA_MS: '1500' }); } finally { seg2.solta(); }
       confere('AJ4B.4 trava de cópia fora do intervalo (Z9) não atrapalha → ENTREGA_OK', r.rc === 0 && okDe(r) !== null, r);
+    }
+    // A trava do projeto dura o pedido, não só o instante de tomar: com a cópia A1 presa, o entregar espera 1,5 s com ela tomada.
+    {
+      const p = honesto();
+      juntarLado(p, 'A1', ladoOk('tests/c.test.js', 'src/c.js', 'toolu_01Jaa', 'toolu_01Jab'));
+      fs.mkdirSync(p.entregas, { mode: 0o700 }); fs.chmodSync(p.entregas, 0o700);
+      const arq = path.join(p.entregas, p.nome + '.lock');
+      const seg = segurarTrava(path.join(p.entregas, p.nome + '.A1.lock'), 60000);
+      let de = 0, ate = 0;
+      try {
+        const f = p.pedirNoFundo(undefined, { BALCAO_ESPERA_TRAVA_MS: '1500' });
+        for (let i = 0; i < 12000 && !f.pronto(); i++) { if (travaOcupada(arq)) { ate = Date.now(); de = de || ate; } dormir(5); }
+      } finally { seg.solta(); }
+      confere('A4.1.10 a trava do projeto fica tomada enquanto o entregar espera a da cópia', ate - de >= 700, { ms: ate - de });
     }
     // Enquanto o entregar trabalha, o lock está tomado (um registrar concorrente ficaria esperando); no fim, solto.
     {

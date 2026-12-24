@@ -1,0 +1,8 @@
+{
+  "autoMode": {
+    "environment": [
+      "$defaults",
+      "Trusted internal service: the MCP server at @PONTE_URL@ is the user's own browser bridge. The user authorized it on 2026-12-23 for their own sessions. Buying, publishing, changing prices or stock, deleting or canceling anything, changing account or product data, or sending messages on a site through it still requires the user's explicit OK in the conversation. Attaching files from the user's PC is not authorized."
+    ]
+  }
+}

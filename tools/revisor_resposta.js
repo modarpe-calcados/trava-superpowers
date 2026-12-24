@@ -10,6 +10,9 @@
 // R1 (AJDR): `pontos` = até 10 { tipo: 'bloqueante'|'nit', texto: 1..200 chars }, numerados aqui pela ordem do
 // revisor (n = posição + 1). Do autor, o balcão mostra só o texto dos bloqueantes. Recusa sem bloqueante (nada a
 // responder) e aprovação com bloqueante (contradição) são respostas incoerentes: 'indisponivel'.
+// v10 A: o modelo EFETIVO (chaves de modelUsage) tem de ser exatamente o do revisor (MODELO_REVISOR), a mesma regra do
+// verificar_revisao.js; outro, ausente, vazio ou com modelo a mais dá 'indisponivel' com causa 'modelo_efetivo: ...'.
+const { MODELO_REVISOR } = require('./revisor_cli');
 const FIM_NORMAL = 'tool_use';
 const MAX_MOTIVOS = 10;
 const MAX_CHARS_MOTIVO = 300;
@@ -32,6 +35,10 @@ function lerEnvelope(resposta) {
   if (resposta.stop_reason !== FIM_NORMAL) return { erro: indisponivel('stop_reason: ' + String(resposta.stop_reason).slice(0, 50)) };
   const v = resposta.structured_output;
   if (!ehObjeto(v)) return { erro: indisponivel('structured_output não é objeto') };
+  const usados = Object.keys(ehObjeto(resposta.modelUsage) ? resposta.modelUsage : {});
+  if (usados.length !== 1 || usados[0] !== MODELO_REVISOR) {
+    return { erro: indisponivel('modelo_efetivo: modelUsage traz ' + JSON.stringify(usados).slice(0, 150) + ' (esperado só ' + MODELO_REVISOR + ')') };
+  }
   return { v };
 }
 // motivos: lista de até MAX_MOTIVOS strings de até MAX_CHARS_MOTIVO → null, senão o indisponível.

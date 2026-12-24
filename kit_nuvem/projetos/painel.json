@@ -4,6 +4,7 @@
   "raiz": "/home/user/worker-painel-vendas",
   "claude": "/root/.claude",
   "alvo": "main",
+  "desde": "827fcf5cd5309e64b660fe1f6708a6964d2c1010",
   "testes": { "pasta": "test", "padrao": "*.mjs" },
   "codigo": ["src"],
   "extensoes": [".js"],

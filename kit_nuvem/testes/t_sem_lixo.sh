@@ -4,7 +4,7 @@
 # que anota tudo o que foi criado (pega também os modelos absolutos, ex. /tmp/t3_raiz.XXXXXX, sem confundir com
 # sobras de outros processos). No fim, nada do que foi anotado pode existir.
 # t3_interrompido: o t3 morto por SIGTERM no meio (ex.: timeout de quem chama) também não pode deixar a raiz falsa.
-# Uso: bash kit_nuvem/testes/t_sem_lixo.sh [suíte ...]   (padrão: t1 t2 t3 t6 t7 t10 t14). Saída "OK <caso>" / "FALHOU <caso>: <motivo>".
+# Uso: bash kit_nuvem/testes/t_sem_lixo.sh [suíte ...]   (padrão: t1 t2 t3 t6 t7 t10 t14 t16). Saída "OK <caso>" / "FALHOU <caso>: <motivo>".
 set -u
 AQUI=$(cd "$(dirname "$0")" && pwd)
 falhas=0
@@ -46,8 +46,8 @@ dentro() {
   if [ -n "$fora" ]; then falhou "dentro_$1" "o mktemp criou fora de $B/$1: $fora"; else ok "dentro_$1"; fi
 }
 
-declare -A ARQ=([t1]=t1_bloqueio.sh [t2]=t2_fixacao.sh [t3]=t3_instalar.sh [t6]=t6_versao.sh [t7]=t7_segredo.sh [t10]=t10_inbox.sh [t14]=t14_gerar_config.sh)
-SUITES=("$@"); [ ${#SUITES[@]} -gt 0 ] || SUITES=(t1 t2 t3 t6 t7 t10 t14)
+declare -A ARQ=([t1]=t1_bloqueio.sh [t2]=t2_fixacao.sh [t3]=t3_instalar.sh [t6]=t6_versao.sh [t7]=t7_segredo.sh [t10]=t10_inbox.sh [t14]=t14_gerar_config.sh [t16]=t16_ponte.sh)
+SUITES=("$@"); [ ${#SUITES[@]} -gt 0 ] || SUITES=(t1 t2 t3 t6 t7 t10 t14 t16)
 for s in "${SUITES[@]}"; do
   [ -n "${ARQ[$s]:-}" ] || { echo "suíte desconhecida: $s"; exit 2; }
   roda "sem_lixo_$s" "${ARQ[$s]}"

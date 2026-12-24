@@ -14,6 +14,11 @@ class Recusa extends Error {
   constructor(token, detalhe) { super(token + ' — ' + detalhe); this.token = token; this.detalhe = detalhe; }
 }
 const recusa = (token, detalhe) => { throw new Recusa(token, detalhe); };
+// v10 P2: o material local (despacho, parecer ou conversa) NÃO EXISTE nesta máquina. Só esses três pontos chamam isto; a
+// recusa não é lançada: entra em `faltas` com os commits que ficam sem conferência, e só uma prova do GitHub que cubra todos
+// a supre. Qualquer outra recusa (material presente que diz não) é lançada na hora e é final.
+const ausente = (faltas, commits, token, detalhe) => { faltas.push(Object.assign(new Recusa(token, detalhe), { ausente: true, commits })); };
+const naoExiste = arq => { try { fs.lstatSync(arq); return false; } catch (e) { return e.code === 'ENOENT'; } };
 
 // argv sem "node balcao.js": exatamente ['--entregar', '--projeto', <nome>, '--head', <sha>].
 function lerArgv(argv) {
@@ -60,16 +65,49 @@ function conferirServidor(deps, projeto) {
 // Condição 4 (invariante de negações, RED k): o managed-settings (dono root, sem escrita alheia) nega as seis
 // ferramentas pelo nome nu — "Bash(git:*)" nega só parte e não conta.
 const NEGACOES = ['Bash', 'PowerShell', 'Monitor', 'Write', 'Edit', 'NotebookEdit'];
-function conferirNegacoes(deps) {
+// v10 M1: o comando INTEIRO de um gancho dos kits (nuvem e PC): só os caminhos variam, e a falha tem de sair com 2. [1] script, [2] despacho.
+const COMANDO_DO_KIT = /^(?:PORTA_[A-Z_]+=\/[\w./-]+ )?\/usr\/bin\/timeout -s KILL 20 (?:\/usr\/bin\/sudo -n )?\/[\w./-]+\/node (\/[\w./@+-]+)( --despacho)? \|\| (?:exit 2|\{ echo '[^']*' >&2; exit 2; \})$/;
+// v10 D4: forma A (as seis negações) ou forma B (sandbox). Devolve protege(caminho): o agente não o escreve por ferramenta nenhuma.
+function conferirProtecao(deps, cfg) {
   const arq = deps.managedSettings;
-  let st, cfg;
+  let st, ger;
   try { st = fs.lstatSync(arq); } catch (e) { recusa('invariante_negacoes', 'managed-settings ausente: ' + arq); }
   if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022)) recusa('invariante_negacoes', 'managed-settings não é arquivo do root sem escrita alheia: ' + arq);
-  try { cfg = JSON.parse(fs.readFileSync(arq, 'utf8')); } catch (e) { recusa('invariante_negacoes', 'managed-settings ilegível'); }
-  const deny = cfg && cfg.permissions && cfg.permissions.deny;
+  try { ger = JSON.parse(fs.readFileSync(arq, 'utf8')); } catch (e) { recusa('invariante_negacoes', 'managed-settings ilegível'); }
+  const deny = ger && ger.permissions && ger.permissions.deny;
   if (!Array.isArray(deny)) recusa('invariante_negacoes', 'managed-settings sem permissions.deny');
   const faltam = NEGACOES.filter(f => !deny.includes(f));
-  if (faltam.length) recusa('invariante_negacoes', 'managed-settings não nega: ' + faltam.join(', '));
+  if (!faltam.length) return () => true;
+  // Forma B (v10 D4): as ferramentas ficam abertas, e quem protege é o sandbox + as regras e ganchos gerenciados.
+  const objeto = v => v && typeof v === 'object' ? v : {};
+  const lista = v => Array.isArray(v) ? v : [];
+  const sb = objeto(ger.sandbox), ganchos = objeto(ger.hooks);
+  const dentro = (p, d) => p === d || p.startsWith(d + '/');
+  // O `*` da regra vale dentro de um componente (Edit(//var/lib/balcao*/**), do kit); outro metacaractere fica literal: não casa e recusa.
+  const negaEdit = deny.map(r => /^Edit\(\/(\/.+)\/\*\*\)$/.exec(r)).filter(Boolean)
+    .map(m => new RegExp('^' + m[1].split('*').map(x => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*') + '(/|$)'));
+  const semEscrita = lista(objeto(sb.filesystem).denyWrite).filter(d => typeof d === 'string');
+  const protege = p => semEscrita.some(d => dentro(p, d)) && negaEdit.some(r => r.test(p));
+  const gancho = (evento, ferramentas, casa) => lista(ganchos[evento]).some(g => g && (!g.matcher || g.matcher === '*' ||
+    ferramentas.every(f => String(g.matcher).split('|').includes(f))) && lista(g.hooks).some(h => h && h.type === 'command' && !h.async && !h.asyncRewake && casa(COMANDO_DO_KIT.exec(String(h.command)) || [])));
+  const porta = nome => ([, script, despacho]) => !despacho && ['/etc/claude-code/porta/', '/etc/claude-code/'].some(d => script === d + nome + '.mjs');
+  const despacho = m => { try { return !!m[2] && fs.realpathSync(m[1]) === fs.realpathSync(deps.balcaoJs); } catch (e) { return false; } };
+  const gravam = Object.values(FERRAMENTA_DO_TIPO);
+  let raiz; try { raiz = fs.realpathSync(cfg.raiz); } catch (e) { recusa('invariante_negacoes', 'raiz do projeto ilegível: ' + cfg.raiz); }
+  const falta = Object.entries({
+    'sandbox ligado': sb.enabled === true, 'sandbox.failIfUnavailable': sb.failIfUnavailable === true,
+    'sandbox sem escape (allowUnsandboxedCommands: false)': sb.allowUnsandboxedCommands === false,
+    'sandbox sem excludedCommands': sb.excludedCommands === undefined || (Array.isArray(sb.excludedCommands) && !sb.excludedCommands.length),
+    'GitHub negado na rede do sandbox': ['github.com', '*.github.com'].every(d => lista(objeto(sb.network).deniedDomains).includes(d)),
+    'allowManagedHooksOnly': ger.allowManagedHooksOnly === true, 'allowManagedPermissionRulesOnly': ger.allowManagedPermissionRulesOnly === true,
+    'bypass desligado': ger.permissions.disableBypassPermissionsMode === 'disable', 'ganchos ligados': !ger.disableAllHooks,
+    'gancho da porta': gancho('PreToolUse', gravam, porta('porta')), 'gancho do despacho deste balcão': gancho('PreToolUse', gravam, despacho),
+    'gancho do Agent': gancho('PreToolUse', ['Agent'], porta('porta_agent')), 'gancho do Stop': gancho('Stop', [], porta('porta_stop')),
+  }).filter(([, ok]) => !ok).map(([nome]) => nome);
+  for (const d of [...[...cfg.codigo, cfg.testes.pasta, '.git', 'tools'].map(x => path.join(raiz, x)), '/etc', ...deps.estado])
+    if (!protege(path.join(d, '.').replace(/\/$/, ''))) falta.push('pasta protegida (denyWrite e Edit negado): ' + d);
+  if (falta.length) recusa('invariante_negacoes', 'managed-settings não nega: ' + faltam.join(', ') + '; e a proteção por sandbox está incompleta: ' + falta.join('; '));
+  return protege;
 }
 
 // Condição 5: o --head pedido é o HEAD atual do repo e não há nada fora dele (índice, rastreados, não rastreados).
@@ -126,19 +164,20 @@ function mudancas(deps, pai, c) {
 // só cria/altera docs/planos/<s>.md, fora de RED pendente. O passo não é reconferido contra o plano (o balcão já o faz).
 const FERRAMENTA_DO_TIPO = { RED: 'mcp__balcao__registrar_red', GREEN: 'mcp__balcao__registrar_green', PLANO: 'mcp__balcao__registrar_plano' };
 FERRAMENTA_DO_TIPO.COBERTURA = 'mcp__balcao__registrar_cobertura'; // COBERTURA (19/12)
-function conferirUsado(deps, c, sessao, d, tipo, vistos) {
+function conferirUsado(deps, c, sessao, d, tipo, vistos, faltas) {
   const sem = motivo => recusa('commit_sem_sessao', c + ' (despacho ' + d + ': ' + motivo + ')');
   if (vistos.has(d)) sem('já é o despacho de ' + vistos.get(d));
   vistos.set(d, c);
   if (typeof deps.despachos !== 'string' || !path.isAbsolute(deps.despachos)) recusa('erro_interno', 'pasta de despachos não informada');
   const usados = path.join(deps.despachos, 'usados');
+  const falta = motivo => ausente(faltas, [c], 'commit_sem_sessao', c + ' (despacho ' + d + ': ' + motivo + ')');
   for (const [p, modo] of [[deps.despachos, null], [usados, 0o700]]) {
-    let st; try { st = fs.lstatSync(p); } catch (e) { sem(p + ' não existe'); }
+    let st; try { st = fs.lstatSync(p); } catch (e) { if (naoExiste(p)) return falta(p + ' não existe'); sem(p + ' ilegível'); }
     if (!st.isDirectory() || st.uid !== 0 || (modo === null ? (st.mode & 0o022) : (st.mode & 0o7777) !== modo)) sem(p + ' não é pasta do root sem escrita alheia');
   }
   let reg = null;
   try { reg = require('./despacho').lerDespacho(path.join(usados, d + '.json'), d); }
-  catch (e) { sem(e && e.code === 'ENOENT' ? 'não está em usados/' : 'usados/' + d + '.json ilegível (' + ((e && (e.code || e.message)) || e) + ')'); }
+  catch (e) { if (e && e.code === 'ENOENT') return falta('não está em usados/'); sem('usados/' + d + '.json ilegível (' + ((e && (e.code || e.message)) || e) + ')'); }
   if (!reg) sem('usados/' + d + '.json não é do root 0600 com esse tool_use_id');
   if (reg.session_id !== sessao) sem('session_id ' + JSON.stringify(reg.session_id) + ' ≠ Sessao ' + sessao);
   if (reg.tool_name !== FERRAMENTA_DO_TIPO[tipo]) sem('tool_name ' + JSON.stringify(reg.tool_name) + ' ≠ ' + FERRAMENTA_DO_TIPO[tipo]);
@@ -261,7 +300,7 @@ function conferirSegmento(deps, c, st) {
   // Assunto nem RED nem GREEN: não há ferramenta a conferir; o commit_estranho abaixo recusa.
   let tipo = RE_RED.test(linhas[0]) ? 'RED' : RE_GREEN.test(linhas[0]) ? 'GREEN' : RE_PLANO.test(linhas[0]) ? 'PLANO' : null;
   if (!tipo && RE_COBERTURA.test(linhas[0])) tipo = 'COBERTURA';
-  if (tipo) conferirUsado(deps, c, ms[1], md[1], tipo, st.vistos);
+  if (tipo) conferirUsado(deps, c, ms[1], md[1], tipo, st.vistos, st.faltas);
   const estranho = motivo => recusa('commit_estranho', c + ' (' + motivo + ')');
   if (pais.length !== 1 || pais[0] !== st.anterior) estranho('não é linear sobre o commit anterior');
   let mudou = mudancas(deps, st.anterior, c);
@@ -380,7 +419,7 @@ function conferirJuntar(deps, c, st) {
   const raizLado = lerCommit(deps, lado[0]).pais[0];
   if (!raizLado) estranho('lado do ajudante sem raiz');
   try { deps.git('merge-base', '--is-ancestor', raizLado, pais[0]); } catch (e) { estranho('lado do ajudante não parte da linha principal'); }
-  const sub = { anterior: raizLado, pend: null, vistos: st.vistos, commits: st.commits };
+  const sub = { anterior: raizLado, pend: null, vistos: st.vistos, faltas: st.faltas, commits: st.commits };
   for (const l of lado) conferirSegmento(deps, l, sub);
   if (sub.anterior !== pais[1]) estranho('lado do ajudante não é linear até o 2º pai');
   if (sub.pend) estranho('lado do ajudante termina em RED sem GREEN');
@@ -423,7 +462,7 @@ function conferirCommitLivres(deps, c, st, livres, reservadas) {
   st.commits.push({ sha: c, tipo: 'LIVRES' });
   st.anterior = c;
 }
-function conferirCommits(deps, base, head, cfg = {}) {
+function conferirCommits(deps, base, head, cfg = {}, faltas = []) {
   const livres = Array.isArray(cfg.livres) ? cfg.livres : null;
   const testes = { pasta: pastaNormal(cfg.testes.pasta), sufixo: cfg.testes.padrao.slice(1) };
   deps = { ...deps, testes }; // vale também para o lado do ajudante (conferirJuntar)
@@ -431,7 +470,7 @@ function conferirCommits(deps, base, head, cfg = {}) {
   try { lista = deps.git('rev-list', '--reverse', '--first-parent', base + '..' + head).split('\n').filter(Boolean); }
   catch (e) { recusa('commit_estranho', 'rev-list falhou'); }
   if (!lista.length) recusa('commit_estranho', 'nada a entregar: BASE = HEAD');
-  const st = { anterior: base, pend: null, vistos: new Map(), commits: [] };
+  const st = { anterior: base, pend: null, vistos: new Map(), faltas, commits: [] };
   for (const c of lista) {
     const lc = lerCommit(deps, c);
     if (lc.linhas[0] === 'LIVRES') conferirCommitLivres(deps, c, st, livres, livres ? reservadasDe(cfg) : []);
@@ -453,7 +492,7 @@ const sessoesDe = commits => [...new Set(commits.filter(c => c.tipo !== 'LIVRES'
 // root do balcão (o balcao.js já o carrega), então não troca entre a conferência e o exec.
 const SHA_VERIFICADOR = 'd4aff2ff9726024418fe5476911b86a7495836b4b39ebb76aeecfd0c2e061c5d';
 const MODELO_REVISAO = 'claude-opus-5-5';
-function conferirRevisoes(deps, projeto, commits) {
+function conferirRevisoes(deps, projeto, commits, faltas) {
   const v = deps.verificador();
   let bytes;
   try { bytes = fs.readFileSync(v.caminho); } catch (e) { recusa('revisao_invalida', 'verificador ilegível: ' + v.caminho); }
@@ -465,8 +504,11 @@ function conferirRevisoes(deps, projeto, commits) {
       '--modelo', MODELO_REVISAO, c.sha],
       { env: v.env, cwd: '/', encoding: 'utf8', timeout: 60000, maxBuffer: 1024 * 1024 });
     const saida = String(r.stdout || '').trim();
-    if (r.status !== 0 || !/^REVISAO_OK \(1 commit\(s\)\)$/.test(saida))
-      recusa('revisao_invalida', c.sha + ': ' + (saida.split('\n')[0] || 'verificador falhou (rc ' + r.status + ')').slice(0, 400));
+    if (r.status === 0 && /^REVISAO_OK \(1 commit\(s\)\)$/.test(saida)) continue;
+    const detalhe = c.sha + ': ' + (saida.split('\n')[0] || 'verificador falhou (rc ' + r.status + ')').slice(0, 400);
+    const parecer = cobertura(deps, c.sha + '^', c.sha).pareceres[0];
+    if (parecer && naoExiste(path.join(deps.pareceres, parecer + '.json'))) ausente(faltas, [c.sha], 'revisao_invalida', detalhe);
+    else recusa('revisao_invalida', detalhe);
   }
   return sha;
 }
@@ -646,6 +688,94 @@ async function conferirRevisaoFinal(deps, base, head) {
   return p.sha256;
 }
 
+// v10 D3: a sessão de cada commit do intervalo concluiu a verification-before-completion DEPOIS do último trabalho dela aqui.
+// Recalculado na hora, da conversa que o despacho (root) aponta: outra sessão limpa não cobre a que não verificou.
+async function conferirStop(deps, commits, protege, faltas) {
+  const { lerDespacho } = require('./despacho');
+  const usados = path.join(deps.despachos, 'usados');
+  // I4: ausente é só o que não existe (ENOENT). Registro que está aqui e não dá para ler é material: recusa, a prova não o supre.
+  const conversaDe = (id, ilegivel) => {
+    try { const r = lerDespacho(path.join(usados, id + '.json'), id); if (r) return r; } catch (e) { if (e.code === 'ENOENT') return null; }
+    ilegivel.push(id + '.json'); return null;
+  };
+  for (const sessao of sessoesDe(commits)) {
+    const dela = commits.filter(c => c.sessao === sessao);
+    const texto = porque => 'sessão ' + sessao + ' ' + porque + '. Próximo passo: nessa sessão, invoque a Skill superpowers:verification-before-completion e chame mcp__balcao__enviar de novo';
+    const recusaStop = porque => recusa('sem_verificacao', texto(porque));
+    // A prova que suprir a conversa ausente tem de cobrir TODOS os commits da sessão: é o Stop depois do último deles.
+    const falta = porque => ausente(faltas, dela.map(c => c.sha), 'sem_verificacao', texto(porque));
+    // O commit JUNTAR não traz o despacho dele: sem outro commit da sessão aqui, procura nos despachos usados.
+    const ilegivel = [];
+    let reg = dela.filter(c => c.despacho).map(c => conversaDe(c.despacho, ilegivel)).pop();
+    if (!reg && !naoExiste(usados)) {
+      let nomes; try { nomes = fs.readdirSync(usados); } catch (e) { recusaStop('não pôde ser procurada: ' + usados + ' ilegível (' + e.code + ')'); }
+      reg = nomes.filter(a => a.endsWith('.json')).map(a => conversaDe(a.slice(0, -5), ilegivel)).find(r => r && r.session_id === sessao);
+      if (!reg && ilegivel.length) recusaStop('pode ter o registro num despacho ilegível em ' + usados + ' (' + ilegivel.slice(0, 3).join(', ') + '); peça ao coordenador para conferir esse arquivo');
+    }
+    if (!reg) { falta('não tem a conversa registrada no despacho'); continue; }
+    const transcript = reg.transcript_path;
+    if (typeof transcript !== 'string') recusaStop('não tem a conversa registrada no despacho');
+    if (!protege(transcript)) recusa('invariante_negacoes', 'a conversa da sessão não está protegida (denyWrite e Edit negado): ' + transcript);
+    if (naoExiste(transcript)) { falta('não tem a conversa legível: ' + transcript); continue; }
+    // Fim do segundo do último commit dela: na dúvida, a verificação não conta como posterior.
+    const aposMs = Math.max(...dela.map(c => Number(deps.git('log', '-1', '--format=%ct', c.sha)) * 1000 + 999));
+    const r = (await deps.stopLimpo())({ transcript, aposMs });
+    if (!r || r.ok !== true) recusaStop({ sem_transcript: 'não tem a conversa legível: ' + transcript, ambiguo: 'tem horário ilegível na conversa' }[r && r.motivo] ||
+      'não concluiu a verificação depois do último trabalho dela');
+  }
+}
+const ancestral = (deps, a, b) => { try { deps.git('merge-base', '--is-ancestor', a, b); return true; } catch (e) { return false; } };
+// v10 D7/P1b: `desde` (config do root) = um ponto revisado pelo coordenador, ou a lista deles (o último commit anterior à trava, uma ponta conferida do
+// alvo...). O mais novo da lista que está na história do head vira a base quando é mais novo que ela.
+// ponta: a do alvo, recém-buscada. Ponto que está no alvo mas não no ramo (aberto antes do marco) não muda a base: o merge-base confere mais, não menos.
+const pontosDesde = cfg => (cfg.desde === undefined ? [] : [].concat(cfg.desde));
+function baseComDesde(deps, cfg, base, head, ponta) {
+  const pontos = pontosDesde(cfg);
+  if (!pontos.length) return base;
+  const noRamo = pontos.filter(d => ancestral(deps, d, head));
+  if (!noRamo.length && ponta && pontos.some(d => ancestral(deps, d, ponta))) return base;
+  if (!noRamo.length) recusa('desde_invalido', 'nenhum commit do "desde" da config está na história de ' + head + ': ' + pontos.join(', ') + '. Ou este ramo nasceu antes desse ponto, ou o "desde" está errado. Próximo passo: avise o coordenador; ele confere o "desde" e, se estiver certo, precisa refazer o ramo a partir do ' + cfg.alvo + ' atual (juntar o ' + cfg.alvo + ' neste ramo não resolve: a entrega recusa esse merge)');
+  // Em ordem topológica nenhum pai sai antes do filho: o primeiro é o mais novo.
+  const desde = deps.git('rev-list', '--topo-order', '-n', '1', ...noRamo).trim();
+  if (ancestral(deps, desde, base)) return base;
+  if (!ancestral(deps, base, desde)) recusa('desde_invalido', 'o commit "desde" da config não parte da base ' + base + ': ' + desde + '. Próximo passo: avise o coordenador para corrigir o "desde" da config');
+  return desde;
+}
+// O que os trailers de base..sha dizem: as sessões e os pareceres. É o que a prova grava e o que ela tem de repetir ao ser lida.
+const cobertura = (deps, base, sha) => {
+  const texto = deps.git('log', '--format=%B', base + '..' + sha), de = re => [...new Set([...texto.matchAll(re)].map(m => m[1]))].sort();
+  return { sessoes: de(/^Sessao: (.*)$/gm), pareceres: de(/^Revisao: aprovado sha256=([0-9a-f]{64})$/gm) };
+};
+// v10 P2: a prova íntegra mais nova do ramo (provaEm(sha), lida do GitHub) cobre TODOS os commits sem material local?
+// Ela tem de começar na nossa base ou antes: senão sobraria commit sem conferência. Uma mais antiga cobriria menos.
+async function provaCobre(deps, faltas, { base, head, provaEm }) {
+  for (const sha of deps.git('rev-list', '--first-parent', base + '..' + head).split('\n').filter(Boolean)) {
+    let provas; try { provas = await provaEm(sha); } catch (e) { recusa(faltas[0].token, faltas[0].detalhe + ' (e as provas no GitHub não puderam ser lidas: ' + String(e && e.message).slice(0, 200) + ')'); }
+    if (!provas.some(p => ancestral(deps, p.base, base))) continue; // M2: basta uma das provas do commit
+    const cobertos = new Set(deps.git('rev-list', base + '..' + sha).split('\n'));
+    return faltas.every(f => f.commits.every(c => cobertos.has(c)));
+  }
+  return false;
+}
+// v10 D3/P2: commits, pareceres e Stop de BASE..HEAD, sempre conferidos aqui por inteiro. Material presente que diz não é
+// recusa final, com ou sem prova. Só o que NÃO EXISTE nesta máquina (ramo feito em outra) pode vir da prova do GitHub.
+async function conferirTrabalho(deps, { projeto, config, base, head, provaEm }) {
+  conferirServidor(deps, projeto);
+  const protege = conferirProtecao(deps, config.cfg), faltas = [];
+  const commits = conferirCommits(deps, base, head, config.cfg, faltas);
+  const verificadorSha = conferirRevisoes(deps, projeto, commits, faltas);
+  await conferirStop(deps, commits, protege, faltas);
+  if (faltas.length && !(provaEm && await provaCobre(deps, faltas, { base, head, provaEm }))) throw faltas[0];
+  return { commits, verificadorSha, sessoes: sessoesDe(commits) };
+}
+// v10 D3: a decisão comum de incorporar BASE..HEAD, usada pelo --entregar e pelo juntar_principal. Quem chama já tem a trava do
+// projeto e já resolveu config, base e head. Recusa lançando Recusa. `arvore`: o que o teste fresco roda (padrão: o head).
+async function decidir(deps, { projeto, config, base, head, provaEm, arvore = head, travaCopias = () => {} }) {
+  const r = await conferirTrabalho(deps, { projeto, config, base, head, provaEm });
+  conferirDecisoes(deps, r.sessoes.map(sessao => ({ sessao })));
+  travaCopias([...new Set(r.commits.filter(c => c.tipo === 'JUNTAR').map(c => c.agente))].sort());
+  return { ...r, testeFresco: await conferirFresco(deps, arvore) };
+}
 // Devolve { rc, linha }; nunca lança. deps (do balcao.js): { motivoConfig, caminhoConfig, managedMcp, managedSettings,
 // balcaoJs, git, testeSeguro, codigoSeguro, verificador, entregas, flock, esperaTravaMs, env, despachos, decisoes, decisoesVivas, fresco, revisaoFinal }.
 async function entregar(argv, deps) {
@@ -665,8 +795,6 @@ async function entregar(argv, deps) {
     let { head } = lerArgv(argv);
     trava = tomarTrava({ entregas: deps.entregas, nome: projeto, flock: deps.flock, esperaMs: deps.esperaTravaMs });
     conferirConfig(deps);
-    conferirServidor(deps, projeto);
-    conferirNegacoes(deps);
     const config = lerConfig(deps, projeto);
     const livres = Array.isArray(config.cfg.livres) ? config.cfg.livres : null;
     conferirHead(deps, head, !!livres);
@@ -676,15 +804,10 @@ async function entregar(argv, deps) {
       const h = livresParaCommit(deps, config.cfg, livres);
       if (h !== head) { livresFeito = { antes: head, depois: h }; head = h; }
     }
-    const base = conferirBase(deps, config.cfg.alvo, head);
-    const commits = conferirCommits(deps, base, head, config.cfg);
-    conferirDecisoes(deps, commits);
-    // AJ4B.4: e a trava de cada cópia juntada no intervalo (depois da do projeto; cópias em ordem alfabética).
-    for (const ag of [...new Set(commits.filter(c => c.tipo === 'JUNTAR').map(c => c.agente))].sort())
-      travasCopias.push(tomarTrava({ entregas: deps.entregas, nome: projeto, copia: ag, flock: deps.flock, esperaMs: deps.esperaTravaMs }));
-    const verificadorSha = conferirRevisoes(deps, projeto, commits);
-    // A4.3: as condições caras (9) só depois de todas as baratas passarem.
-    const testeFresco = await conferirFresco(deps, head);
+    const base = baseComDesde(deps, config.cfg, conferirBase(deps, config.cfg.alvo, head), head);
+    const { commits, verificadorSha, testeFresco } = await decidir(deps, { projeto, config, base, head,
+      // AJ4B.4: e a trava de cada cópia juntada no intervalo (depois da do projeto; cópias em ordem alfabética).
+      travaCopias: agentes => { for (const ag of agentes) travasCopias.push(tomarTrava({ entregas: deps.entregas, nome: projeto, copia: ag, flock: deps.flock, esperaMs: deps.esperaTravaMs })); } });
     const parecerFinalSha = parecerJaRegistrado(deps, projeto, config, base, head) || await conferirRevisaoFinal(deps, base, head);
     const { id, registroSha } = gravarRegistro(deps, projeto, config, base, head, commits, verificadorSha, testeFresco, parecerFinalSha);
     // A4.1.13: linha exata, nessa ordem.
@@ -767,4 +890,4 @@ function conferirLivres(padroes, mudancas, reservadas) {
   return ruins;
 }
 
-module.exports = { LIVRES_RESERVADOS, PROIBIDOS, nomeProibido, emPastaDeApoio, pastaDeApoio, motivoApoio, motivoPastasDeApoio, motivoArvoreDeApoio, soAcrescenta, casaLivre, conferirLivres, mudancasForaDeHead, commitLivres, reservadasDe, entregar, lerArgv, tomarTrava, tomarTravaAssincrona, Recusa, ESPERA_TRAVA_PADRAO_MS, RE_AGENTE };
+module.exports = { decidir, conferirTrabalho, conferirProtecao, baseComDesde, pontosDesde, cobertura, lerConfig, livresParaCommit, LIVRES_RESERVADOS, PROIBIDOS, nomeProibido, emPastaDeApoio, pastaDeApoio, motivoApoio, motivoPastasDeApoio, motivoArvoreDeApoio, soAcrescenta, casaLivre, conferirLivres, mudancasForaDeHead, commitLivres, reservadasDe, entregar, lerArgv, tomarTrava, tomarTravaAssincrona, Recusa, ESPERA_TRAVA_PADRAO_MS, RE_AGENTE };

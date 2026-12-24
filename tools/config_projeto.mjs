@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 const CAMPOS = ['esquema', 'raiz', 'claude', 'alvo', 'testes', 'codigo', 'teste']
-const OPCIONAIS = ['extensoes', 'ocultos', 'livres', 'exige_plano', 'plano_mestre', 'deploy']
+const OPCIONAIS = ['desde', 'extensoes', 'ocultos', 'livres', 'exige_plano', 'plano_mestre', 'deploy']
 // alvo = branch de destino da entrega (A1, REA 7565671507), pelas regras do `git check-ref-format --branch`
 function branchValida (b) {
   if (typeof b !== 'string' || b === '' || b === '@' || b.startsWith('-') || b.startsWith('/')) return false
@@ -65,6 +65,10 @@ if (Object.hasOwn(c, 'ocultos') && !(ehObjeto(c.ocultos) && (
 // deploy: comando (argv) da publicacao; lista nao vazia de strings nao vazias, sem NUL
 if (Object.hasOwn(c, 'deploy') && (!Array.isArray(c.deploy) || c.deploy.length === 0 ||
   !c.deploy.every(x => typeof x === 'string' && x !== '' && !x.includes('\0')))) recusa('config_invalida')
+// v10 D7/P1b: desde = ponto revisado (SHA inteiro) ou lista deles (1 a 10, sem repeticao); a decisao confere a historia
+const ehSha = x => typeof x === 'string' && /^[0-9a-f]{40}$/.test(x)
+if (Object.hasOwn(c, 'desde') && !ehSha(c.desde) && !(Array.isArray(c.desde) && c.desde.length >= 1 && c.desde.length <= 10 &&
+  c.desde.every(ehSha) && new Set(c.desde).size === c.desde.length)) recusa('config_invalida')
 if (Object.hasOwn(c, 'exige_plano') && typeof c.exige_plano !== 'boolean') recusa('config_invalida')
 if (Object.hasOwn(c, 'plano_mestre') && (typeof c.plano_mestre !== 'string' || c.plano_mestre === '' ||
   path.posix.isAbsolute(c.plano_mestre) || c.plano_mestre.split('/').includes('..'))) recusa('config_invalida')

@@ -11,18 +11,20 @@
 // Nome da Skill: o prefixado ou o curto da skill gerenciada (porta_skill_aceita.mjs; raiz por argv só em teste);
 // o curto precisa da mensagem de diretório base desse tool_use, nas linhas do principal.
 // TRANSCRIPT GRANDE (19/12): transcript lido em streaming, sem teto de tamanho (sessão de dias passa de 64 MB); só
-// as linhas que podem contar viram objeto (filtroDeLinhas). Só a recusa que a Skill resolve (a verificação não veio
+// as linhas que podem contar viram objeto (lerLinhas, em porta_skill_aceita.mjs). Só a recusa que a Skill resolve (a verificação não veio
 // depois do último trabalho) manda invocar a Skill; as outras (entrada, arquivo, pasta, timestamp, erro) dizem o
 // motivo real e nada mais: a Skill não as resolve.
 import fs from 'node:fs'
 import path from 'node:path'
-import { aceitaSkill, basesDeSkill, raizDoArgv, linhasDoArquivo, filtroDeLinhas } from './porta_skill_aceita.mjs'
+import { aceitaSkill, basesDeSkill, raizDoArgv, lerLinhas, resultados, doPrincipal } from './porta_skill_aceita.mjs'
 
 const SKILL = 'superpowers:verification-before-completion'
 const RAIZ = raizDoArgv(process.argv.slice(2))
 const TRABALHO = new Set(['mcp__balcao__registrar_green', 'mcp__balcao__registrar_cobertura', 'mcp__balcao__juntar'])
 const INSTRUCAO = 'Invoque a Skill ' + SKILL + ' antes de encerrar.'
 
+// recusas dos leitores compartilhados (porta_skill_aceita.mjs): a mensagem já é o motivo real
+const MOTIVOS = new Set(['ENAOARQUIVO', 'ESEMHORA'])
 class Bloqueio extends Error {}
 const bloqueia = (motivo, pedeSkill = false) => { throw Object.assign(new Bloqueio(motivo), { pedeSkill }) }
 
@@ -38,48 +40,6 @@ function sai(motivo, pedeSkill) {
   process.exit(0)
 }
 
-// Só arquivo comum (FIFO, /dev/zero bloqueiam na hora), de qualquer tamanho, em streaming até o tamanho da abertura.
-// Guarda só as linhas que o filtro deixa passar: ferramenta do balcão (cobre TRABALHO), Skill, a frase de base e os
-// tool_result deles. Poucos trechos = poucas varreduras por linha (a porta tem 20 s para ler principal e ajudantes).
-const TRECHOS = ['"Skill"', '"mcp__balcao__']
-function lerLinhas(arq) {
-  const filtro = filtroDeLinhas(TRECHOS)
-  let fonte
-  try { fonte = linhasDoArquivo(arq, { flags: fs.constants.O_NONBLOCK || 0, exigeArquivo: true, quer: filtro.quer }) }
-  catch (e) { if (e.code === 'ENAOARQUIVO') bloqueia('transcript não é arquivo comum: ' + arq); throw e }
-  const linhas = []
-  for (const bruta of fonte) {
-    if (!bruta.trim()) continue
-    let o
-    try { o = JSON.parse(bruta) } catch { continue } // linha parcial (gravação em andamento)
-    if (o && typeof o === 'object' && o.message && Array.isArray(o.message.content)) { linhas.push(o); filtro.anota(o) }
-  }
-  return linhas
-}
-
-const semErro = b => b.is_error !== true && !(typeof b.content === 'string' ? b.content.includes('<tool_use_error>')
-  : Array.isArray(b.content) && b.content.some(x => x && typeof x.text === 'string' && x.text.includes('<tool_use_error>')))
-const quando = o => {
-  const t = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN
-  if (!Number.isFinite(t)) bloqueia('linha sem timestamp válido no transcript')
-  return t
-}
-
-// instantes dos tool_result sem erro de tool_use que casam com "casa(b)", nas linhas de "dono"
-function resultados(linhas, dono, casa) {
-  const ids = new Set()
-  const ts = []
-  for (const o of linhas) {
-    if (!dono(o)) continue
-    for (const b of o.message.content) {
-      if (!b || typeof b !== 'object') continue
-      if (o.type === 'assistant' && b.type === 'tool_use' && typeof b.id === 'string' && casa(b)) ids.add(b.id)
-      if (o.type === 'user' && b.type === 'tool_result' && ids.has(b.tool_use_id) && semErro(b)) ts.push(quando(o))
-    }
-  }
-  return ts
-}
-
 function principal() {
   let ent
   try { ent = JSON.parse(fs.readFileSync(0, 'utf8')) } catch { bloqueia('entrada ilegível') }
@@ -89,7 +49,6 @@ function principal() {
   if (typeof ent.session_id !== 'string' || !/^[A-Za-z0-9-]+$/.test(ent.session_id)) bloqueia('session_id inválido')
   if (typeof tp !== 'string' || !path.isAbsolute(tp) || path.normalize(tp) !== tp || path.basename(tp) !== ent.session_id + '.jsonl') bloqueia('transcript_path inválido')
 
-  const doPrincipal = o => o.isSidechain === false && o.agentId === undefined
   const daSessao = () => true
   const ePrincipal = lerLinhas(tp)
   const trabalho = resultados(ePrincipal, doPrincipal, b => TRABALHO.has(b.name))
@@ -122,5 +81,5 @@ try {
   principal()
   process.exit(0)
 } catch (e) {
-  sai(e instanceof Bloqueio ? e.message : 'erro na conferência (falha fechado): ' + (e && e.message), e instanceof Bloqueio && e.pedeSkill)
+  sai(e instanceof Bloqueio || MOTIVOS.has(e && e.code) ? e.message : 'erro na conferência (falha fechado): ' + (e && e.message), e instanceof Bloqueio && e.pedeSkill)
 }

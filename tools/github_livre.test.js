@@ -221,3 +221,11 @@ test('lista do permitido: campo herdado do protótipo não conta como permitido 
 test('lista do permitido: tirar label com "/" no nome (type/bug) passa', () => {
   assert.equal(motivo('DELETE', '/repos/o/r/issues/5/labels/type%2Fbug', undefined), null)
 })
+
+test('v10 D5: ninguém escreve a marca da prova do balcão pela ferramenta github', () => {
+  for (const [m, c] of [['POST', '/repos/o/r/issues/1/comments'], ['PATCH', '/repos/o/r/issues/comments/5']]) {
+    const x = canonGitHub(c); assert.equal(x.ok, true)
+    assert.match(String(motivoEscritaGitHub(m, x.canon, { body: 'BALCAO-PROVA v1\n{}' }, x.consulta)), /^RECUSADO: marca_da_prova/)
+    assert.equal(motivoEscritaGitHub(m, x.canon, { body: 'texto comum' }, x.consulta), null)
+  }
+})

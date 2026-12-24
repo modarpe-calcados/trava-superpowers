@@ -121,6 +121,7 @@ function motivoEscritaGitHub (metodo, canon, corpo, consulta = '') {
   if (/@codex\b/i.test(texto) || /@codex\b/i.test(canon)) {
     return 'RECUSADO: mencao_codex — o pedido de revisão ao @codex só sai pelo balcão (mcp__balcao__abrir_pr).'
   }
+  if (texto.includes('BALCAO-PROVA')) return 'RECUSADO: marca_da_prova — a prova do envio e do merge só o balcão grava (mcp__balcao__enviar, mcp__balcao__juntar_principal).'
   // A consulta iria crua ao GitHub sem passar pela lista (ex.: ?state=closed); nenhuma escrita permitida precisa dela.
   if (String(consulta) !== '') return 'RECUSADO: consulta_em_escrita — escrita não aceita "?..." no caminho; mande os campos no corpo.'
   const item = PERMITIDO.find(x => x.metodos.includes(m) && x.re.test(canon))
@@ -443,7 +444,8 @@ function arquivoConfigGit(r) {
 // RED/GREEN rodam na cópia do ajudante (clone do git, que o agente não grava); o que importa é a RAIZ (consultar, juntar).
 const ARQ_EXECUCAO = ['package.json', 'package-lock.json', '.npmrc', 'node_modules'];
 function execucaoForaDoGit() {
-  if (!fs.existsSync(path.join(raiz(), '.git'))) return ''; // cópia fresca extraída do HEAD: tudo veio do git
+  // Pasta do teste fresco: o gitTemporario já conferiu que não há nela nada além da árvore submetida.
+  if (doContexto('fresca', false) || !fs.existsSync(path.join(raiz(), '.git'))) return '';
   const s = git('status', '--porcelain', '--ignored', '--untracked-files=all', '--', ...ARQ_EXECUCAO).trim();
   return s ? [...new Set(s.split('\n').map(l => l.slice(3).split('/')[0]))].join(', ') : '';
 }
@@ -452,17 +454,21 @@ function exigeExecucaoLimpa() {
   if (fora) throw new (require('./entregar').Recusa)('execucao_fora_do_git', fora + ' na raiz fora do git (criado ou mudado à mão) muda como o teste roda. ' +
     'Tire-o e chame de novo. Nada gravado.');
 }
-async function comoBalcao(comando) {
+// v10 D2: o comando roda numa rede própria e vazia (nada sai da máquina: nem git push, nem API). Só o localhost existe, e nasce
+// desligado; quem o liga é o /sys desta rede (0x1 = IFF_UP), sem precisar do `ip`. Sem conseguir ligar, roda sem ele e avisa.
+const LIGA_LO = '{ "$1" -t sysfs sysfs /sys && echo 1 > /sys/class/net/lo/flags; } || echo "balcao: sem localhost nesta máquina" >&2; shift; exec "$@"';
+async function comoBalcao(comando, mais = {}) {
   exigeExecucaoLimpa();
   // Ambiente limpo: nenhuma variável do processo pai (segredos) passa adiante.
   // safe.directory=RAIZ: o repo é do root e quem roda é o balcao; sem isto o git recusa ("dubious ownership").
   // Só libera a LEITURA: a escrita continua barrada pelas permissões do sistema de arquivos.
   const env = { PATH: PATH_LIMPO, HOME: '/tmp', LANG: 'C.UTF-8', GIT_CONFIG_GLOBAL: arquivoConfigGit(raiz()),
-    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: raiz() };
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: raiz(), ...mais };
   // Sem órfãos (AJ6): o unshare morre com o servidor (PDEATHSIG) e, com --kill-child, leva o namespace de pid
   // inteiro — o teste e tudo que ele disparou. SIGKILL no timeout: o unshare --fork ignora SIGTERM.
   // AJ4B.4: assíncrono — o servidor atende outras chamadas enquanto este teste roda.
-  const r = await executarAssincrono(BIN.setpriv, ['--pdeathsig', 'KILL', '--', BIN.unshare, '--pid', '--fork', '--kill-child', '--', BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comando],
+  const r = await executarAssincrono(BIN.setpriv, ['--pdeathsig', 'KILL', '--', BIN.unshare, '--pid', '--fork', '--kill-child', '--net', '--mount', '--',
+    BIN.sh, '-c', LIGA_LO, 'sh', BIN.mount, BIN.runuser, '-u', USUARIO, '--', BIN.bash, '-c', comando],
     { cwd: raiz(), env, encoding: 'utf8', timeout: TEMPO_MAX_MS, killSignal: 'SIGKILL' });
   const saida = (r.stdout || '') + (r.stderr || '');
   return { codigo: r.status === null ? 124 : r.status, saida: r.error ? saida + '\n' + r.error.message : saida };
@@ -634,6 +640,12 @@ function marcoTranscript(ctx) {
 // Nome CURTO da Skill (Superpowers como skill gerenciada): a mesma regra das portas (porta/porta_skill_aceita.mjs).
 // Sem o módulo, só o nome prefixado vale (o curto é recusado).
 let ACEITA_SKILL = null;
+// v10 D3: a regra do Stop (tarefa B), do mesmo módulo das portas. Sem ela, lança: a decisão falha fechada.
+async function carregarStopLimpo() {
+  const m = await import(require('url').pathToFileURL(path.join(__dirname, 'porta', 'porta_skill_aceita.mjs')).href);
+  if (typeof m.stopLimpo !== 'function') throw new Error('porta_skill_aceita.mjs sem stopLimpo');
+  return m.stopLimpo;
+}
 async function carregarAceitaSkill() {
   if (ACEITA_SKILL) return ACEITA_SKILL;
   try {
@@ -999,7 +1011,7 @@ async function registrarRed({ arquivo, conteudo, passo, corrige, outros }, ctx) 
   const moduloNovo = r.codigo !== 0 && faltaModuloEmSrc(r.saida);
   if (!porAssercao && !moduloNovo) {
     restaurar();
-    const motivo = r.codigo === 0 ? 'o teste PASSOU sem código novo — não é um RED.' : 'o teste falhou, mas não por asserção (erro de carga/sintaxe/outro) — não é um RED válido.';
+    const motivo = r.codigo === 0 ? 'o teste PASSOU sem código novo — não é um RED.' : 'o teste falhou, mas não por asserção (erro de carga/sintaxe/outro) — não é um RED válido.' + REDE_NOS_TESTES;
     // F5: sem a saída do teste. Devolvê-la transformaria o RED recusado num "exec com eco" (rodar qualquer
     // coisa como balcão e ler o resultado); o agente reproduz o erro de carga pelo `consultar`, sem privilégio.
     return recusa(motivo);
@@ -1020,7 +1032,7 @@ async function registrarRed({ arquivo, conteudo, passo, corrige, outros }, ctx) 
     }
     if (!(ro.codigo !== 0 && (falhaDeTeste(ro.saida) || faltaModuloEmSrc(ro.saida)))) {
       restaurar();
-      return recusa(ro.codigo === 0 ? 'o teste ' + e.alvo + ' PASSOU sem código novo — não é um RED. Nada gravado.' : 'o teste ' + e.alvo + ' falhou, mas não por asserção (erro de carga/sintaxe/outro) — não é um RED válido. Nada gravado.');
+      return recusa(ro.codigo === 0 ? 'o teste ' + e.alvo + ' PASSOU sem código novo — não é um RED. Nada gravado.' : 'o teste ' + e.alvo + ' falhou, mas não por asserção (erro de carga/sintaxe/outro) — não é um RED válido.' + REDE_NOS_TESTES + ' Nada gravado.');
     }
     saidasOutros.push(e.alvo + ' (saida_codigo=' + ro.codigo + '):\n' + ro.saida);
   }
@@ -2127,6 +2139,58 @@ function extrairHead(head, destino) {
   const varre = d => { for (const n of fs.readdirSync(d)) { const a = path.join(d, n); const st = fs.lstatSync(a); if (st.isDirectory()) { fs.chmodSync(a, 0o755); varre(a); } } };
   varre(destino);
 }
+// Repositório neutro: um .git descartável em `pasta`, que recebe do repositório real só objetos. Não vêm refs (nem
+// refs/replace), config, atributos, filtros, drivers, ganchos, grafts nem histórico raso: o agente controla o .git da raiz.
+// O index-pack refaz o nome de cada objeto pelo conteúdo; objeto adulterado não chega com o nome antigo. Os atributos
+// neutros fazem "limpo" querer dizer bytes iguais (medido: `text` com CRLF e `ident` sujam). Quem chama apaga a pasta.
+const SEM_SISTEMA = { GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' };
+function repoNeutro(pasta, falha) {
+  const roda = (onde, env, args, input) => {
+    const r = spawnSync(BIN.git, ['-C', onde, ...GIT_SEGURO, ...args], { env, input, maxBuffer: 512 * 1024 * 1024, timeout: 120000, killSignal: 'SIGKILL' });
+    if (r.error || r.status !== 0) falha('git ' + args[0] + ': ' + (r.error ? r.error.message : String(r.stderr).trim() || 'código ' + r.status));
+    return r.stdout;
+  };
+  const real = (args, input) => roda(raiz(), { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' }, args, input);
+  const novo = (args, input) => roda(pasta, { PATH: PATH_LIMPO, HOME: '/nonexistent', LANG: 'C.UTF-8', ...SEM_SISTEMA, GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
+    GIT_AUTHOR_NAME: 'balcao', GIT_AUTHOR_EMAIL: 'balcao@local', GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z', GIT_COMMITTER_NAME: 'balcao', GIT_COMMITTER_EMAIL: 'balcao@local', GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z' }, args, input);
+  novo(['init', '-q', '--template=', '--initial-branch=fresco']);
+  fs.mkdirSync(path.join(pasta, '.git', 'info'), { recursive: true });
+  fs.writeFileSync(path.join(pasta, '.git', 'info', 'attributes'), '* -text -ident -filter -working-tree-encoding\n');
+  const trazer = (lista, ...rigor) => { novo(['index-pack', '--stdin', ...rigor], real(['pack-objects', '--stdout', '-q'], real(['rev-list', ...lista]))); };
+  return { real, novo, trazer };
+}
+// A corrente (rev-list, merge-base, merge-tree, base, cobertura) é lida daqui, nunca do .git da raiz: um git sobre a história
+// das `pontas`, copiada para um repositório neutro. Faltou objeto ou história: git_neutro, sem decisão. Quem chama solta (fim).
+function gitNeutro(pontas) {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-neutro-')), fim = () => fs.rmSync(pasta, { recursive: true, force: true });
+  const falha = t => { throw new (require('./entregar').Recusa)('git_neutro', 'não consegui ler a história num repositório limpo: ' + semSegredo(t).slice(0, 300)); };
+  try {
+    const { novo, trazer } = repoNeutro(pasta, falha);
+    trazer(['--objects', '--no-object-names', ...pontas]);
+    novo(['rev-list', '--quiet', ...pontas]);
+    return { git: (...args) => String(novo(args)), fim };
+  } catch (e) { fim(); throw e; }
+}
+// .git descartável do teste fresco (Auditor, 24/12 13:19): um commit só, feito dos objetos da árvore submetida (a da junção,
+// no juntar_principal), num repositório neutro. Nasce antes dos arquivos: o --strict recusa uma árvore com .git/ dentro sem
+// que nada dela chegue ao disco. Devolve a conferência, para depois da extração. Qualquer falha recusa: o teste não roda sem o .git.
+function gitTemporario(head, pasta) {
+  const falha = t => { throw new (require('./entregar').Recusa)('git_temporario', 'o .git temporário do teste fresco não foi montado: ' + t); };
+  const { real, novo, trazer } = repoNeutro(pasta, falha);
+  const arvore = String(real(['rev-parse', '--verify', head + '^{tree}'])).trim();
+  trazer(['--objects', '--no-object-names', arvore], '--strict');
+  novo(['update-ref', 'refs/heads/fresco', String(novo(['commit-tree', '--no-gpg-sign', '-m', 'fresco', arvore])).trim()]);
+  novo(['read-tree', 'HEAD']);
+  // Submódulo: pasta vazia, como num clone sem --recurse-submodules. O conteúdo dele não está na árvore.
+  for (const l of String(novo(['ls-files', '-s', '-z'])).split('\0')) if (l.startsWith('160000 ')) fs.mkdirSync(path.join(pasta, l.slice(l.indexOf('\t') + 1)), { recursive: true });
+  return () => {
+    novo(['update-index', '-q', '--refresh']);
+    const tem = String(novo(['rev-parse', 'HEAD^{tree}'])).trim();
+    if (tem !== arvore) falha('a árvore dele é ' + tem + ', e a submetida é ' + arvore);
+    const sujo = String(novo(['status', '--porcelain', '--ignored', '--untracked-files=all'])).trim();
+    if (sujo) falha('os arquivos da pasta não são os da árvore submetida: ' + sujo.slice(0, 300));
+  };
+}
 // A4.3 condição 10: revisão final da branch (requesting-code-review). O mesmo pedido/resposta/verificação do revisor
 // do GREEN (montarPedido, revisorReal, interpretarResposta), com o diff inteiro BASE..HEAD das pastas de código, o
 // texto em HEAD de cada arquivo de código tocado, o diff dos testes e a spec do humano de cada módulo tocado.
@@ -2159,14 +2223,16 @@ async function fresco(head) {
   const comando = [NODE, ...cfgPastas().opcoes].map(aspas).join(' ');
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'balcao-fresco-'));
   try {
+    const conferirGit = gitTemporario(head, pasta);
     extrairHead(head, pasta);
+    conferirGit();
     const arquivos = git('ls-tree', '-r', '-z', '--name-only', '--full-tree', head).split('\0').filter(Boolean);
-    return await TRABALHO.run({ raiz: pasta, pastas: PASTAS, alvo: ALVO }, async () => {
+    return await TRABALHO.run({ raiz: pasta, pastas: PASTAS, alvo: ALVO, fresca: true }, async () => {
       // testeSeguro recusa nome com caractere de controle: teste já versionado assim reprova aqui, em vez de ser pulado.
       const naoRoda = arquivos.find(a => RE_CONTROLE.test(a) && a.startsWith(cfgPastas().testes + '/') && a.endsWith(cfgPastas().sufixo));
       if (naoRoda) return { comando, rc: 1, detalhe: 'teste com caractere de controle no nome: ' + JSON.stringify(naoRoda) };
       for (const t of arquivos.filter(a => testeSeguro(a))) {
-        const r = await comoBalcao(comandoTeste(t));
+        const r = await comoBalcao(comandoTeste(t), SEM_SISTEMA);
         if (r.codigo !== 0) return { comando, rc: r.codigo, detalhe: 'teste visível falhou: ' + t };
       }
       return { comando, rc: 0, detalhe: '' };
@@ -2201,8 +2267,8 @@ function ramo(args) {
   return ok((existe ? 'RAMO: checkout de ' : 'RAMO: criado a partir do HEAD e ativo: ') + nome + ' (HEAD ' + git('rev-parse', '--short', 'HEAD').trim() + ').');
 }
 
-// enviar: git push -u origin <ramo atual> — nunca --force, nunca outro ramo, nunca tags (refspec explícito
-// refs/heads/X:refs/heads/X). O git herda o ambiente do balcão (HTTPS_PROXY, HOME com a credencial). A saída volta
+// enviar: git push origin <sha do HEAD>:refs/heads/<ramo atual> — nunca --force, nunca outro ramo, nunca tags
+// (refspec explícito), nunca o alvo, main ou master (v10 D1). O git herda o ambiente do balcão (HTTPS_PROXY, HOME com a credencial). A saída volta
 // sem segredo: credencial em URL e valores de variáveis *TOKEN*/*SECRET*/*PASSWORD* do ambiente viram [segredo].
 function semSegredo(texto) {
   let t = String(texto).replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[segredo]@');
@@ -2211,16 +2277,223 @@ function semSegredo(texto) {
   }
   return t;
 }
-function enviar() {
+async function enviar() {
   let atual;
   try { atual = git('symbolic-ref', '-q', '--short', 'HEAD').trim(); } catch (e) { atual = ''; }
   if (!atual) return recusa('head_destacado — o HEAD não está num ramo; use mcp__balcao__ramo antes de enviar.');
-  const r = spawnSync(BIN.git, ['-C', raiz(), ...GIT_SEGURO, 'push', '--porcelain', '--no-follow-tags', '-u', 'origin', 'refs/heads/' + atual + ':refs/heads/' + atual],
+  // v10 D1: no alvo, em main e em master só entra o que o juntar_principal junta. O que vai é o SHA lido aqui.
+  if ([cfgAlvo(), 'main', 'master'].includes(atual)) {
+    return recusa('ramo_protegido — ' + atual + ' só recebe commit pelo juntar_principal. Nada foi enviado. Próximo passo: mcp__balcao__ramo com nome trabalho/<assunto>, depois enviar.');
+  }
+  const trabalho = RE_TRABALHO.test(atual);
+  const avisoLivres = trabalho ? livresNoEnvio() : '';
+  const sha = git('rev-parse', 'HEAD').trim();
+  const r = spawnSync(BIN.git, ['-C', raiz(), ...GIT_SEGURO, 'push', '--porcelain', '--no-follow-tags', 'origin', sha + ':refs/heads/' + atual],
     { encoding: 'utf8', timeout: TEMPO_ENVIAR_MS, maxBuffer: 1024 * 1024, killSignal: 'SIGKILL' });
   const saida = semSegredo(((r.stdout || '') + (r.stderr || '')).trim()).slice(-3000);
   if (r.error || r.status !== 0) return recusa('push_falhou — git push -u origin ' + atual + (r.error ? ' (' + semSegredo(r.error.message).slice(0, 200) + ')' : ' (código ' + r.status + ')') + ':\n' + saida);
-  return ok('ENVIADO: ' + atual + ' → origin/' + atual + '\n' + saida);
+  try { git('branch', '-q', '--set-upstream-to=origin/' + atual, atual); } catch (e) { /* só conforto: o envio já vale */ }
+  return ok('ENVIADO: ' + atual + ' → origin/' + atual + '\n' + saida + avisoLivres + (trabalho ? '\n' + await provaDoEnvio(sha) : ''));
 }
+// v10 D8: as mudanças livres da config (docs, SQL...) entram num commit LIVRES antes do envio, com a regra do --entregar.
+// O que não é livre fica de fora e é dito; sobre um RED pendente não commita (o GREEN dele deixaria de ser possível).
+function livresNoEnvio() {
+  const E = require('./entregar');
+  const { cfg } = E.lerConfig(depsDaDecisao(), NOME_CONFIG);
+  if (!Array.isArray(cfg.livres) || redPendente()) return '';
+  try { E.livresParaCommit({ git }, cfg, cfg.livres); return ''; }
+  catch (e) { return '\nAVISO: ' + String(e.detalhe || e.message).slice(0, 600); }
+}
+// ---------- v10 D5: PROVA PERSISTENTE ----------
+// As provas do balcão ficam no disco desta máquina. Para o ramo ser juntado de outra, o balcão grava o resultado num comentário do
+// commit: a marca e um JSON. Só vale o comentário do dono da credencial do balcão, nunca editado, com projeto, alvo e SHA exatos. É
+// evidência do que já foi conferido, não autorização. A ferramenta github recusa esse marcador (MARCA_PROVA).
+const recusaDecisao = (token, detalhe) => { throw new (require('./entregar').Recusa)(token, detalhe); };
+async function donoDaCredencial(gh) {
+  const eu = await chamarGitHub(gh, 'GET', '/user');
+  const dono = eu.status === 200 && eu.json && eu.json.login;
+  if (typeof dono !== 'string' || !dono) throw new Error('não sei quem é a credencial do balcão: ' + motivoGitHub(eu));
+  return dono;
+}
+// P2: a prova tem de casar com os commits que diz cobrir (base..sha; no merge, o lado do ramo): mesmas sessões, mesmos pareceres.
+// LIMITE declarado: outra sessão que use a MESMA conta de propósito pode escrever uma prova coerente; está fora do modelo de ameaça.
+function provaCasa(p, sha, git) {
+  try { const c = require('./entregar').cobertura({ git }, p.base, p.tipo === 'merge' ? sha + '^2' : sha); return JSON.stringify([p.sessoes, p.pareceres]) === JSON.stringify([c.sessoes, c.pareceres]); }
+  catch (e) { return false; }
+}
+async function lerProvas(gh, sha, tipo, git, dono) {
+  const provas = [];
+  const quem = await dono();
+  for (const c of await lerTudo(gh, caminhoRepo(gh) + '/commits/' + sha + '/comments')) {
+    if (!c || !c.user || c.user.login !== quem || typeof c.created_at !== 'string' || c.created_at !== c.updated_at) continue;
+    const [marca, json, ...resto] = String(c.body).split('\n');
+    if (marca !== MARCA_PROVA || (resto.length && !RE_ASSINATURA.test(resto.join('\n')))) continue;
+    let p; try { p = JSON.parse(json); } catch (e) { continue; }
+    if (p && p.tipo === tipo && p.projeto === NOME_CONFIG && p.alvo === cfgAlvo() && p.head === sha && /^[0-9a-f]{40}$/.test(p.base) && provaCasa(p, sha, git)) provas.push(p);
+  }
+  return provas;
+}
+const lerProva = async (...a) => (await lerProvas(...a))[0];
+const provasDoRamo = (gh, git, dono) => sha => lerProvas(gh, sha, 'envio', git, dono);
+// A mesma leitura não se repete na mesma chamada; falha não fica guardada.
+const umaVez = ler => { let v; return async () => v === undefined ? (v = await ler()) : v; };
+async function gravarProva(gh, prova) {
+  const r = await chamarGitHub(gh, 'POST', caminhoRepo(gh) + '/commits/' + prova.head + '/comments', { body: MARCA_PROVA + '\n' + JSON.stringify(prova) });
+  if (r.status !== 201) throw new Error(motivoGitHub(r));
+}
+// v10: clone raso (nuvem) não tem a história toda; busca o que falta, senão um ramo antigo pareceria sem ancestral comum.
+// Corte no tempo por SIGTERM: o git apaga as travas dele (.git/shallow.lock) ao sair; com SIGKILL a trava ficava e nenhuma
+// busca passava mais. Git que não sai com o SIGTERM leva SIGKILL 5 s depois: o balcão sempre responde.
+async function buscarAlvo(alvo) {
+  const raso = git('rev-parse', '--is-shallow-repository').trim() === 'true';
+  const r = await executarAssincrono(BIN.git, ['-C', raiz(), ...GIT_SEGURO, 'fetch', ...(raso ? ['--unshallow'] : []), 'origin', '+refs/heads/' + alvo + ':refs/remotes/origin/' + alvo],
+    { encoding: 'utf8', timeout: raso ? TEMPO_HISTORIA_MS : TEMPO_BUSCA_MS, killSignal: 'SIGTERM', matarApos: 5000, maxBuffer: 1024 * 1024 });
+  if (r.error || r.status !== 0) recusaDecisao('busca_falhou', 'git fetch origin ' + alvo + ': ' + semSegredo((r.stdout || '') + (r.stderr || '')).trim().slice(-600));
+  return git('rev-parse', 'refs/remotes/origin/' + alvo).trim();
+}
+// O intervalo a incorporar: do merge-base com a ponta recém-buscada do alvo (que pode ter andado) até head.
+async function intervalo(head) {
+  const E = require('./entregar'), config = E.lerConfig(depsDaDecisao(), NOME_CONFIG), ponta = await buscarAlvo(config.cfg.alvo);
+  const neutro = gitNeutro([ponta, head]), deps = { ...depsDaDecisao(), git: neutro.git };
+  try {
+    let base; try { base = deps.git('merge-base', ponta, head).trim(); } catch (e) { recusaDecisao('base_divergente', 'sem ancestral comum com ' + config.cfg.alvo); }
+    return { deps, projeto: NOME_CONFIG, config, ponta, base: E.baseComDesde(deps, config.cfg, base, head, ponta), head, fim: neutro.fim };
+  } catch (e) { neutro.fim(); throw e; }
+}
+// As sessões vêm da decisão; os pareceres, dos trailers do trabalho (base..cabeça do ramo). `head` = o commit que leva a prova.
+const provaDe = (tipo, x, sessoes, head = x.head) => ({ tipo, projeto: x.projeto, alvo: x.config.cfg.alvo, base: x.base, head, sessoes,
+  pareceres: require('./entregar').cobertura(x.deps, x.base, x.head).pareceres, data: new Date().toISOString() });
+// v10 I1: o alvo é uma corrente. Um commit dele está conferido se é um ponto do `desde` da config (revisado pelo coordenador) ou um merge com
+// prova (registro desta máquina ou GitHub), ou juntado por uma pessoa no GitHub com tudo conferido (recusaDoMerge); o
+// juntar_principal só junta sobre uma ponta conferida. Devolve '' se ela está;
+// senão, a lista curta do que entrou por fora, da ponta para trás até o primeiro conferido. Lança se o GitHub não for lido.
+async function foraDaCorrente(gh, ponta, desde, git, dono) {
+  const daqui = new Set(lerPareceres('juntar_principal.jsonl').filter(l => l && l.prova === true).map(l => l.merge)), fora = [];
+  const pontos = require('./entregar').pontosDesde({ desde });
+  const lido = gh && { desde, git, dono, protecao: umaVez(() => lerProtecao(gh)) };
+  for (let sha = ponta; sha; sha = git('rev-list', '--parents', '-n', '1', sha).trim().split(' ')[1]) {
+    if (pontos.includes(sha) || daqui.has(sha) || (gh && await lerProva(gh, sha, 'merge', git, dono))) break;
+    const motivo = gh ? await recusaDoMerge(gh, sha, lido) : 'sem prova';
+    if (!motivo) continue;
+    if (fora.length === 5) { fora.push('- e outros mais antigos'); break; }
+    fora.push('- ' + sha.slice(0, 12) + ' ' + git('log', '-1', '--format=%s', sha).trim().slice(0, 80) + ' (' + motivo + ')');
+  }
+  return fora.join('\n');
+}
+// ---------- CORRENTE PROTEGIDA (Auditor, 24/12) ----------
+// Em alvo protegido quem junta é uma pessoa, no GitHub. A corrente aceita esse merge M só quando TUDO abaixo vale; o 1º pai é
+// conferido pelo foraDaCorrente, que segue andando. Só leitura. Devolve '' ou o motivo da recusa; lança se o GitHub não for lido.
+const ACTIONS = { app: 15368, login: 'github-actions[bot]', id: 41898282 };
+async function recusaDoMerge(gh, M, { desde, git, dono, protecao }) {
+  const E = require('./entregar'), alvo = cfgAlvo(), b = caminhoRepo(gh);
+  const [, P1, H, ...mais] = git('rev-list', '--parents', '-n', '1', M).trim().split(' ');
+  if (!H || mais.length) return 'não é um merge de dois pais: commit direto, squash ou rebase';
+  const regras = await protecao();
+  if (!temProtecao(regras)) return 'sem prova';
+  let base; try { base = E.baseComDesde({ git }, { desde, alvo }, git('merge-base', P1, H).trim(), H, P1); }
+  catch (e) { return e.detalhe || 'os dois pais não têm ancestral comum'; }
+  let arvore; try { arvore = git('merge-tree', '--write-tree', P1, H).trim(); } catch (e) { return 'os dois pais não têm junção automática'; }
+  if (arvore !== git('rev-parse', M + '^{tree}').trim()) return 'a árvore não é a junção automática dos dois pais';
+  const cobre = p => { try { git('merge-base', '--is-ancestor', p.base, base); return true; } catch (e) { return false; } };
+  if (!(await lerProvas(gh, H, 'envio', git, dono)).some(cobre)) return 'sem prova de envio do balcão que cubra tudo o que entrou';
+  const exigidas = verificacoesObrigatorias(regras);
+  if (!exigidas.length) return alvo + ' sem verificações obrigatórias no GitHub';
+  const prs = (await lerTudo(gh, b + '/commits/' + M + '/pulls')).filter(p => p && p.merge_commit_sha === M);
+  const pr = prs.length === 1 && await lerUm(gh, b + '/pulls/' + prs[0].number), casa = r => !!r && !!r.repo && String(r.repo.full_name).toLowerCase() === (gh.dono + '/' + gh.repo).toLowerCase();
+  if (!pr || pr.merged !== true || !casa(pr.base) || pr.base.ref !== alvo || !casa(pr.head) || pr.head.sha !== H) return 'a origem no PR não confere';
+  return faltaNaRevisao(gh, pr, { M, P1, H, exigidas, git });
+}
+// As obrigatórias e o Codex, no HEAD exato do PR. Por nome vale a evidência mais nova (id): a última até o merge e a última de
+// todas têm de ser success. A origem é sempre o GitHub Actions rodando um workflow do ALVO, mesmo quando a regra não fixa o app.
+async function faltaNaRevisao(gh, pr, { M, P1, H, exigidas, git }) {
+  const b = caminhoRepo(gh), c = b + '/commits/' + H, alvo = cfgAlvo(), fim = Date.parse(pr.merged_at);
+  const checks = await lerTudo(gh, c + '/check-runs?filter=all', 'check_runs'), status = await lerTudo(gh, c + '/statuses');
+  const runs = await lerTudo(gh, b + '/actions/runs?head_sha=' + H, 'workflow_runs');
+  const no = (sha, p) => { try { return git('rev-parse', '--verify', '-q', sha + ':' + p).trim(); } catch (e) { return ''; } };
+  // A execução r rodou o workflow que está no alvo (P1), e o PR não mexeu nele? A API não diz a versão executada; ela sai do evento:
+  // - evento de PR roda a versão do alvo daquela hora (pull_request: a junção do PR com ele). Vale se a última mudança do arquivo no
+  //   alvo é anterior à execução; no PR alheio, também se a base dele é o alvo e, com pull_request, se ele não mexeu no arquivo.
+  // - os outros eventos rodam o commit head_sha: o arquivo de lá tem de ser o do alvo.
+  const lidos = new Map(), ler = (chave, f) => { if (!lidos.has(chave)) lidos.set(chave, f()); return lidos.get(chave); };
+  const arquivoEm = (sha, p) => no(sha, p) || ler(sha + ':' + p, async () => { const a = await lerUm(gh, b + '/contents/' + encodeURI(p) + '?ref=' + sha); return a && a.type === 'file' ? a.sha : ''; });
+  // Os PRs do ramo da execução que contêm o commit dela, que pode já não ser a cabeça. O GitHub também devolve PR de outro ramo que
+  // levou o commit depois: esse não conta. Commit que saiu do PR (push forçado) ou PR fechado sem juntar: sem PR, recusa.
+  const prsDe = async r => (await ler(r.head_sha, () => lerTudo(gh, b + '/commits/' + r.head_sha + '/pulls'))).filter(p => p && p.head && p.head.ref === r.head_branch);
+  // O PR alheio tem o arquivo do alvo, ou o mesmo do commit de onde saiu (aberto antes da última mudança no alvo). Se parte do
+  // ramo já entrou, o ancestral comum é um commit do próprio ramo: tem de bater também com a linha principal, no ponto de onde ele saiu.
+  const naoMexeu = async (sha, p, blob) => {
+    const dele = await arquivoEm(sha, p); if (dele === blob) return true;
+    let saiu = ''; try { saiu = git('merge-base', P1, sha).trim(); } catch (e) { saiu = ((await ler('de ' + sha, () => lerUm(gh, b + '/compare/' + P1 + '...' + sha)) || {}).merge_base_commit || {}).sha; }
+    if (!saiu || dele !== await arquivoEm(saiu, p)) return false;
+    const linha = new Set(git('rev-list', '--first-parent', P1).trim().split('\n')), ponto = git('rev-list', '--topo-order', saiu).trim().split('\n').find(x => linha.has(x));
+    return !!ponto && dele === no(ponto, p);
+  };
+  const doAlvo = async r => {
+    const p = String(r.path), blob = no(P1, p);
+    if (!/^\.github\/workflows\/[^/]+$/.test(p) || !blob || blob !== no(M, p)) return false;
+    if (!/^pull_request/.test(r.event)) return await arquivoEm(r.head_sha, p) === blob;
+    if (!(Number(git('log', '-1', '--first-parent', '--format=%ct', P1, '--', p)) * 1000 <= Date.parse(r.created_at))) return false;
+    if (r.head_sha === H) return true;
+    const prs = await prsDe(r);
+    return prs.length > 0 && prs.every(x => x.base && x.base.ref === alvo) && (r.event === 'pull_request_target' || await naoMexeu(r.head_sha, p, blob));
+  };
+  const vigente = (lista, quando, ok) => { const l = [...lista].sort((x, y) => y.id - x.id), antes = l.find(x => Date.parse(x[quando]) <= fim); return antes && ok(antes) && ok(l[0]) ? antes : null; };
+  for (const { nome, app } of exigidas) {
+    if (![undefined, null, -1, ACTIONS.app].includes(app)) return nome + ': exigida de um app que o balcão não sabe conferir (' + app + ')';
+    const cs = checks.filter(x => x.name === nome), ss = status.filter(x => x.context === nome);
+    if (!cs.length && !ss.length) return nome + ': sem evidência no HEAD do PR';
+    if (cs.length) {
+      const k = vigente(cs, 'completed_at', x => x.status === 'completed' && x.conclusion === 'success');
+      if (!k) return nome + ': a verificação mais nova não é success até o merge';
+      const runDe = x => runs.find(r => r.check_suite_id === (x.check_suite || {}).id) || {}, run = runDe(k);
+      if (cs.some(x => !x.app || x.app.id !== ACTIONS.app || runDe(x).path !== run.path)) return nome + ': origem ambígua (outro app ou outro workflow com o mesmo nome)';
+      const job = await lerUm(gh, b + '/actions/jobs/' + k.id);
+      if (!job || job.run_id !== run.id || job.head_sha !== H || !await doAlvo(run)) return nome + ': não veio de um workflow do alvo';
+    }
+    if (ss.length) {
+      const s = vigente(ss, 'created_at', x => x.state === 'success');
+      if (!s) return nome + ': o status mais novo não é success até o merge';
+      if (!s.creator || s.creator.login !== ACTIONS.login || s.creator.id !== ACTIONS.id) return nome + ': status de outro criador';
+      // O status não diz qual execução o criou. Contam todas as do repositório em andamento naquela hora: uma só que não seja de
+      // workflow do alvo já o torna ambíguo; e uma do alvo, que cite o contexto e tenha dado certo, tem de explicá-lo.
+      const hora = Date.parse(s.created_at), de = new Date(hora - 6 * 3600 * 1000).toISOString().replace(/\.\d+/, '');
+      const perto = (await lerTudo(gh, b + '/actions/runs?created=' + de + '..' + s.created_at, 'workflow_runs'))
+        .filter(r => Date.parse(r.created_at) <= hora && !(r.status === 'completed' && Date.parse(r.updated_at) < hora));
+      for (const r of perto) if (!await doAlvo(r)) return nome + ': origem ambígua (na mesma hora rodava ' + r.path + ' por ' + r.event + ', que não é o workflow do alvo)';
+      const cita = p => git('show', P1 + ':' + p).includes(nome);
+      if (!perto.some(r => r.conclusion === 'success' && ((r.event === 'pull_request_target' && r.head_sha === H) || (r.head_branch === alvo && !/^pull_request/.test(r.event))) && cita(r.path))) return nome + ': status sem execução do alvo que o explique';
+    }
+  }
+  const v = await vereditoCodex(gh, pr.number, H);
+  return v.tipo === 'SEM ACHADOS' && v.primeiro <= fim ? '' : 'Codex: sem "sem achados" no HEAD do PR até o merge (' + v.tipo + ')';
+}
+const REDE_NOS_TESTES = ' Se ele usa a internet: ela fica desligada nos testes (só localhost funciona); troque a chamada por uma resposta fixa dentro do teste.';
+const consertoDaCorrente = ponta => '\nPróximo passo: avise o coordenador (mcp__balcao__avisar_coordenador). Ele confere esses commits e ACRESCENTA ' + ponta + ' ao `desde` da config (lista de pontos revisados, sem apagar os que já estão lá). Juntar outro PR não resolve.';
+// Depois do envio (que já valeu): grava a prova ou diz o que falta para juntar, e avisa se a corrente do alvo já está quebrada.
+async function provaDoEnvio(sha) {
+  const gh = repoDoOrigin();
+  if (!gh) return 'PROVA NÃO GRAVADA: o origin não é um repositório do GitHub.';
+  const dono = umaVez(() => donoDaCredencial(gh));
+  let x, texto;
+  try {
+    x = await intervalo(sha);
+    try {
+      const { sessoes } = await require('./entregar').conferirTrabalho(x.deps, { ...x, provaEm: provasDoRamo(gh, x.deps.git, dono) });
+      if (await lerProva(gh, sha, 'envio', x.deps.git, dono)) texto = 'PROVA JÁ GRAVADA no commit ' + sha + '.';
+      else { await gravarProva(gh, provaDe('envio', x, sessoes)); texto = 'PROVA GRAVADA no commit ' + sha + ': o ramo pode ser juntado de outra máquina.'; }
+    } catch (e) { texto = faltaDaProva(e); }
+    // Depois da prova e isolado dela: falha ao ler a corrente só avisa. Sem o GitHub nem para a prova, não insiste.
+    if (/^PROVA NÃO/.test(texto)) return texto;
+    try {
+      const fora = await foraDaCorrente(gh, x.ponta, x.config.cfg.desde, x.deps.git, dono);
+      if (fora) texto += '\nCORRENTE QUEBRADA: estes commits entraram em ' + cfgAlvo() + ' sem conferência do juntar_principal:\n' + fora + '\nEnquanto isso não for conferido, o juntar_principal vai recusar.' + consertoDaCorrente(x.ponta);
+    } catch (e) { texto += '\nAVISO: não consegui conferir a corrente de ' + cfgAlvo() + ' (' + semSegredo(String(e.detalhe || (e && e.message))).slice(0, 300) + '). O juntar_principal confere de novo.'; }
+    return texto;
+  } catch (e) { return faltaDaProva(e); }
+  finally { if (x) x.fim(); }
+}
+const faltaDaProva = e => e.token ? 'FALTA PARA JUNTAR: ' + e.token + ' — ' + e.detalhe
+  : 'PROVA NÃO GRAVADA: ' + semSegredo(String(e && e.message)).slice(0, 300) + '. Próximo passo: chame mcp__balcao__enviar de novo.';
 
 // ---------- JUNTAR PRINCIPAL (18/12, pedido do Ewerton) ----------
 // "Antes, todas as sessões enviavam ao Codex, subia ao ramo principal, mediante minha autorização." A sessão da caixa
@@ -2234,6 +2507,9 @@ function enviar() {
 // autorização do balcão e nada de segredo em argumento, log ou registro.
 // Menção: a que aciona o Codex é montada (MENCAO_CODEX) e só sai no corpo exato do pedido de revisão; qualquer outra
 // escrita no GitHub com ela é barrada em chamarGitHub, e os textos (título, respostas) passam por semMencao.
+const MARCA_PROVA = 'BALCAO-PROVA v1';
+// O acesso da nuvem ao GitHub acrescenta esta assinatura a todo comentário (medido em 23/12/2026); só ela pode vir depois do JSON.
+const RE_ASSINATURA = /^\n---\n_Generated by \[Claude Code\]\(https:\/\/claude\.ai\/code(\/[A-Za-z0-9_-]+)?\)_$/;
 const MENCAO_CODEX = '@' + 'codex';
 const PEDIDO_REVISAO = MENCAO_CODEX + ' review';
 const RE_MENCAO = /@(?=codex)/gi;
@@ -2245,6 +2521,9 @@ const BOT_CODEX = 'chatgpt-codex-connector[bot]';
 const RE_SEM_ACHADOS = /Didn't find any major issues/i;
 const RE_TRABALHO = /^trabalho\/./;
 const TEMPO_GITHUB_MS = 40 * 1000;
+// Busca do alvo: a ponta cabe nos 40 s; a história inteira de um clone raso tem teto próprio (a chamada MCP aguenta 40 min).
+const TEMPO_HISTORIA_MS = (modoTeste() && Number(process.env.BALCAO_TEMPO_HISTORIA_MS)) || 10 * 60 * 1000;
+const TEMPO_BUSCA_MS = (modoTeste() && Number(process.env.BALCAO_TEMPO_BUSCA_MS)) || TEMPO_GITHUB_MS;
 const CORPO_PR = 'Pedido de mudança aberto pelo balcão da sessão.\n\n' +
   'O ramo principal só recebe pelo juntar_principal do balcão: Codex sem achados no SHA atual e autorização literal do Ewerton na conversa. Deploy só pela ferramenta publicar, com autorização literal do Ewerton (na hora ou prévia).';
 let GITHUB = null;
@@ -2287,21 +2566,29 @@ async function chamarGitHub(alvo, metodo, caminho, corpo, pedidoRevisao) {
   return r && typeof r === 'object' ? r : { status: 0, erro: 'sem resposta' };
 }
 const motivoGitHub = r => semSegredo(r.erro || ('HTTP ' + r.status + (r.json && typeof r.json.message === 'string' ? ' ' + r.json.message : ''))).slice(0, 300);
-// Lista paginada inteira (até 30 páginas de 100): para na 1ª página vazia. Erro ou resposta ilegível lança.
-async function lerTudo(alvo, caminho) {
+// Lista paginada inteira (até 30 páginas de 100; `campo` quando ela vem dentro de um objeto): para na 1ª página vazia. Erro ou resposta ilegível lança.
+async function lerTudo(alvo, caminho, campo) {
   const itens = [];
   for (let pg = 1; pg <= 30; pg++) {
     const r = await chamarGitHub(alvo, 'GET', caminho + (caminho.includes('?') ? '&' : '?') + 'per_page=100&page=' + pg);
-    if (r.status !== 200 || !Array.isArray(r.json)) throw new Error(motivoGitHub(r));
-    if (!r.json.length) return itens;
-    itens.push(...r.json);
+    const lista = campo ? r.json && r.json[campo] : r.json;
+    if (r.status !== 200 || !Array.isArray(lista)) throw new Error(motivoGitHub(r));
+    if (!lista.length) return itens;
+    itens.push(...lista);
   }
   throw new Error('mais de 30 páginas em ' + caminho);
+}
+async function lerUm(gh, caminho) {
+  const r = await chamarGitHub(gh, 'GET', caminho);
+  if (r.status === 404) return null;
+  if (r.status !== 200 || !r.json) throw new Error(motivoGitHub(r));
+  return r.json;
 }
 // Dono/repo do origin (https://github.com/<dono>/<repo>[.git]); o host github.invalid só em modo de teste.
 function repoDoOrigin() {
   let url = '';
-  try { url = git('remote', 'get-url', 'origin').trim(); } catch (e) { return null; }
+  // A URL da config, sem insteadOf: é ela que diz qual é o repositório.
+  try { url = git('config', '--get', 'remote.origin.url').trim(); } catch (e) { return null; }
   const m = /^https:\/\/(?:[^@/\s]+@)?([A-Za-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(url);
   if (!m) return null;
   const host = m[1].toLowerCase();
@@ -2349,7 +2636,7 @@ async function vereditoCodex(gh, n, cabeca) {
   }
   if (achados.length) return { tipo: 'ACHADOS', achados };
   const ms = semAchados.map(t => Date.parse(t)).filter(x => Number.isFinite(x));
-  if (ms.length) return { tipo: 'SEM ACHADOS', ms: Math.max(...ms) };
+  if (ms.length) return { tipo: 'SEM ACHADOS', ms: Math.max(...ms), primeiro: Math.min(...ms) };
   return { tipo: 'PENDENTE', velhos };
 }
 // Registros em <PARECERES> (root 0600, pasta 0700), uma linha JSON por evento.
@@ -2501,6 +2788,8 @@ async function suiteNoHead() {
   return { falhos, saidas, total: testes.length };
 }
 const PROX_AVISAR = ' Próximo passo: avise o coordenador (mcp__balcao__avisar_coordenador).';
+// GitHub fora do ar no publicar: nada rodou e a autorização não foi gasta, então não se pede outra ao Ewerton.
+const TENTAR_DE_NOVO = ' Próximo passo: tente de novo em alguns minutos, chamando mcp__balcao__publicar com a mesma autorização (ela não foi gasta; não peça outra). Se continuar assim, avise o coordenador (mcp__balcao__avisar_coordenador).';
 async function abrirPr() {
   const ramo = ramoAtual();
   if (!RE_TRABALHO.test(ramo)) return recusaS('fora_do_trabalho — o PR sai de um ramo trabalho/<assunto> (ramo atual: ' + (ramo || 'HEAD destacado') + '). Próximo passo: mcp__balcao__ramo com nome trabalho/<assunto>.');
@@ -2550,7 +2839,73 @@ async function estadoPr() {
   return okS('PENDENTE — PR #' + pr.number + ', cabeça ' + H + ': o Codex ainda não respondeu neste SHA' + (v.velhos.length ? ' (o último "sem achados" é do ' + v.velhos[v.velhos.length - 1] + ', um SHA antigo)' : '') +
     '. Próximo passo: espere e chame estado_pr de novo; se a cabeça mudou sem pedido, chame mcp__balcao__abrir_pr.');
 }
+// P1c: quem move o alvo é um push do merge M, montado aqui com a árvore testada e os pais [ponta, H]. Ele só entra se o alvo
+// ainda for exatamente a ponta decidida (--force-with-lease com o SHA): alvo que andou ou recuou é recusado. M desce da
+// ponta, então o que entra é sempre avanço direto.
+// P1d: a proteção é lida no GitHub ANTES. Alvo protegido, com ou sem verificações obrigatórias, ou proteção ilegível:
+// recusa, sem tentar o push (uma credencial de administrador passaria por cima da proteção). Não há outra rota: o merge
+// pela API não aceita "só se a ponta for esta", então juntaria sobre uma ponta que ninguém conferiu.
+const ESPERA_MARCA_MS = modoTeste() ? 20 : 2000;
+// Qualquer regra ativa no ramo conta como proteção; leitura que falha lança.
+async function lerProtecao(gh) {
+  const ramo = encodeURIComponent(cfgAlvo()), b = await chamarGitHub(gh, 'GET', caminhoRepo(gh) + '/branches/' + ramo);
+  if (b.status !== 200 || !b.json || typeof b.json.protected !== 'boolean') throw new Error(motivoGitHub(b));
+  return { b, regras: await lerTudo(gh, caminhoRepo(gh) + '/rules/branches/' + ramo) };
+}
+async function alvoProtegido(gh) {
+  return temProtecao(await lerProtecao(gh));
+}
+const temProtecao = ({ b, regras }) => b.json.protected || regras.length > 0;
+// As verificações obrigatórias do alvo, da proteção clássica e das regras do repositório: [{ nome, app }] (app vazio = qualquer origem).
+function verificacoesObrigatorias({ b, regras }) {
+  const c = (b.json.protection || {}).required_status_checks || {}, lista = [];
+  if (c.enforcement_level !== 'off') for (const nome of c.contexts || []) lista.push({ nome, app: ((c.checks || []).find(k => k.context === nome) || {}).app_id });
+  for (const r of regras) if (r.type === 'required_status_checks') for (const k of r.parameters.required_status_checks) lista.push({ nome: k.context, app: k.integration_id });
+  return lista;
+}
+// I1: a decisão demora; logo antes de mover, o PR ainda tem de estar aberto, pronto, com a mesma base e a mesma cabeça.
+async function conferirPrAgora(gh, n, H, ponta) {
+  const alvo = cfgAlvo(), r = await chamarGitHub(gh, 'GET', caminhoRepo(gh) + '/pulls/' + n), a = r.status === 200 && r.json;
+  const recusaPr = (m, passo) => recusaDecisao('pr_mudou', m + '. Nada juntado: ' + alvo + ' continua em ' + ponta + '. Próximo passo: ' + passo);
+  if (!a) recusaPr('não consegui reler o PR #' + n + ' antes de juntar (' + motivoGitHub(r) + ')', 'chame mcp__balcao__juntar_principal de novo em alguns minutos.');
+  if (a.state !== 'open') recusaPr('o PR #' + n + ' não está mais aberto', 'pergunte ao Ewerton se ele ainda quer juntar; se sim, chame mcp__balcao__abrir_pr.');
+  if (a.draft !== false) recusaPr('o PR #' + n + ' está como rascunho', 'pergunte ao Ewerton se ele ainda quer juntar; se sim, tire o PR do rascunho e chame mcp__balcao__juntar_principal de novo.');
+  if (!a.base || a.base.ref !== alvo) recusaPr('o PR #' + n + ' não aponta mais para ' + alvo, 'volte a base do PR para ' + alvo + ' e chame mcp__balcao__juntar_principal de novo.');
+  if (!a.head || a.head.sha !== H) recusaPr('a cabeça do PR #' + n + ' não é mais ' + H, 'chame mcp__balcao__enviar e mcp__balcao__abrir_pr (nova revisão e nova autorização).');
+}
+// Devolve o SHA do merge que está no alvo; senão lança a Recusa. Quem confere pais e árvore é quem chama.
+async function moverAlvo(gh, pr, ponta, H, arvore, titulo) {
+  const alvo = cfgAlvo(), andou = agora => recusaDecisao('alvo_andou', alvo + ' andou durante a conferência (estava em ' + ponta + ', agora em ' + agora + '). Nada juntado. Próximo passo: chame mcp__balcao__juntar_principal de novo, com a mesma autorização; ele confere sobre a ponta nova.');
+  const protegido = m => recusaDecisao('alvo_protegido', m + ' Nada juntado: o balcão não mexeu em ' + alvo + ' (ponta conferida: ' + ponta + ').' + PROX_AVISAR);
+  let fechado; try { fechado = await alvoProtegido(gh); } catch (e) { protegido('não consegui ler no GitHub a proteção de ' + alvo + ' (' + semSegredo(String(e && e.message)).slice(0, 200) + '); sem ela o balcão não junta.'); }
+  if (fechado) protegido('o trabalho foi conferido e está pronto no PR #' + pr.number + ' (' + H + '), mas a trava ainda não junta sozinha em ramo protegido: o GitHub não garante que o ramo principal não mudou no meio. O clique para juntar no GitHub é do Ewerton, em "Create a merge commit" (squash e rebase quebram a corrente).');
+  await conferirPrAgora(gh, pr.number, H, ponta);
+  const M = git('commit-tree', arvore, '-p', ponta, '-p', H, '-m', titulo).trim();
+  const r = await executarAssincrono(BIN.git, ['-C', raiz(), ...GIT_SEGURO, 'push', '--porcelain', '--no-follow-tags', '--force-with-lease=refs/heads/' + alvo + ':' + ponta, 'origin', M + ':refs/heads/' + alvo],
+    { encoding: 'utf8', timeout: TEMPO_ENVIAR_MS, killSignal: 'SIGTERM', matarApos: 5000, maxBuffer: 1024 * 1024 });
+  if (!r.error && r.status === 0) return M;
+  // A resposta do push pode se perder no caminho: quem diz o que aconteceu é o alvo relido.
+  const saida = semSegredo(((r.stdout || '') + '\n' + (r.stderr || '')).trim()).slice(-600);
+  let agora; try { agora = await buscarAlvo(alvo); }
+  catch (e) { recusaDecisao('push_incerto', 'o push do merge ' + M + ' para ' + alvo + ' falhou e não consegui reler ' + alvo + ', então não sei se ele entrou: ' + saida + '\nPróximo passo: tente de novo em alguns minutos.'); }
+  if (git('rev-list', '-n', '1', M, '--not', agora).trim() === '') return M;
+  if (agora !== ponta) andou(agora);
+  recusaDecisao('push_falhou', 'o push do merge para ' + alvo + ' foi recusado: ' + saida + '\nNada juntado: ' + alvo + ' continua em ' + ponta + '. Próximo passo: tente de novo em alguns minutos; se repetir, avise o coordenador (mcp__balcao__avisar_coordenador).');
+}
+// O GitHub marca o PR como juntado sozinho quando a cabeça dele entra no alvo (leva alguns segundos).
+async function prMarcado(gh, n) {
+  for (let i = 0; i < 5; i++) {
+    if (i) await new Promise(f => setTimeout(f, ESPERA_MARCA_MS));
+    const r = await chamarGitHub(gh, 'GET', caminhoRepo(gh) + '/pulls/' + n);
+    if (r.status === 200 && r.json && (r.json.merged === true || r.json.merged_at)) return true;
+  }
+  return false;
+}
 async function juntarPrincipal(args, ctx) {
+  const usados = [];
+  try { return await juntarCom(usados, args, ctx); } finally { for (const x of usados) x.fim(); }
+}
+async function juntarCom(usados, args, ctx) {
   const ramo = ramoAtual();
   if (!RE_TRABALHO.test(ramo)) return recusaS('fora_do_trabalho — o juntar_principal junta o PR do ramo trabalho/<assunto> atual (ramo atual: ' + (ramo || 'HEAD destacado') + '). Próximo passo: mcp__balcao__ramo para o ramo do PR.');
   const gh = repoDoOrigin();
@@ -2610,16 +2965,40 @@ async function juntarPrincipal(args, ctx) {
   if (!naHora && !previa && !depois.length) return recusaS('autorizacao_anterior — a mensagem do Ewerton não é posterior ao "sem achados" do Codex no ' + H + ' (' + new Date(v.ms).toISOString() + '), e como autorização prévia não vale: ' + porquePrevia + ' Nada juntado. Próximo passo: mostre o estado_pr ao Ewerton e peça a autorização de novo.');
   const semAprov = naHora || previa ? null : motivos[motivos.length - 1];
   if (semAprov) return recusaS('autorizacao_sem_aprovacao — ' + semAprov + ' Nada juntado. Próximo passo: na conversa, pergunte ao Ewerton se pode juntar o PR #' + pr.number + ' no principal; a resposta dele vale como vier (sem ditar frase). Chame de novo com o texto dele, igual.');
-  // Merge comum do PR, com o sha conferido: se a cabeça andou, o GitHub recusa. Sem force; o ramo não é apagado.
-  const r = await chamarGitHub(gh, 'PUT', caminhoRepo(gh) + '/pulls/' + pr.number + '/merge',
-    { sha: H, merge_method: 'merge', commit_title: semMencao('JUNTAR PRINCIPAL: PR #' + pr.number + ' (' + ramo + ')') });
-  if (r.status !== 200 || !r.json || r.json.merged !== true) return recusaS('merge_falhou — o GitHub não juntou o PR #' + pr.number + ' no ' + H + ': ' + motivoGitHub(r) + '. Nada registrado. Próximo passo: mcp__balcao__estado_pr; se a cabeça mudou, enviar + abrir_pr e nova autorização.');
-  const reg = { data: new Date().toISOString(), pr: pr.number, sha: H, merge: r.json.sha || null, base: cfgAlvo(), ramo, autorizacao: aut,
+  // v10 D6: a decisão comum, sobre a árvore que o merge vai produzir com a ponta atual do alvo (que pode ter andado).
+  let x, arvore, sessoes;
+  try {
+    x = await intervalo(H); usados.push(x);
+    const dono = umaVez(() => donoDaCredencial(gh));
+    // P1a: nada se move sobre um alvo que não foi conferido. O merge sairia sem prova, então a recusa vem antes de tudo.
+    let fora; try { fora = await foraDaCorrente(gh, x.ponta, x.config.cfg.desde, x.deps.git, dono); } catch (e) { if (e.token) throw e; recusaDecisao('github_indisponivel', 'não consegui ler as provas dos merges de ' + cfgAlvo() + ': ' + String(e && e.message)); }
+    if (fora) return recusaS('corrente_quebrada — estes commits entraram em ' + cfgAlvo() + ' sem conferência do juntar_principal:\n' + fora + '\nNada juntado: ' + cfgAlvo() + ' continua em ' + x.ponta + '.' +
+      (x.config.cfg.desde === undefined ? '\nSe é a primeira junção deste projeto, isso é esperado: falta marcar o ponto de partida.' : '') + consertoDaCorrente(x.ponta) + ' Depois, chame mcp__balcao__juntar_principal de novo.');
+    try { arvore = x.deps.git('merge-tree', '--write-tree', x.ponta, H).trim(); } catch (e) { recusaDecisao('conflito', 'o PR #' + pr.number + ' não junta com ' + cfgAlvo() + ' ' + x.ponta + ' sem conflito'); }
+    // A árvore também precisa existir na raiz, para o commit do merge; lá um driver do .git local poderia mudar o resultado.
+    let local = ''; try { local = git('merge-tree', '--write-tree', x.ponta, H).trim(); } catch (e) { /* diferente: recusa */ }
+    if (local !== arvore) recusaDecisao('juncao_adulterada', 'o .git desta máquina muda a junção automática com ' + cfgAlvo() + ' (driver de merge, atributo ou refs/replace)');
+    ({ sessoes } = await require('./entregar').decidir(x.deps, { ...x, provaEm: provasDoRamo(gh, x.deps.git, dono), arvore }));
+  } catch (e) {
+    return recusaS((e.token || 'erro_interno') + ' — ' + semSegredo(String(e.detalhe || (e && e.message))).slice(0, 1500) + '. Nada juntado. Próximo passo: corrija, chame mcp__balcao__enviar (ele diz o que falta) e peça o juntar de novo.');
+  }
+  let M; try { M = await moverAlvo(gh, pr, x.ponta, H, arvore, semMencao('JUNTAR PRINCIPAL: PR #' + pr.number + ' (' + ramo + ')')); }
+  catch (e) { return recusaS((e.token || 'erro_interno') + ' — ' + semSegredo(String(e.detalhe || (e && e.message))).slice(0, 1500)); }
+  // A prova do merge só vale se ele é mesmo o que foi conferido: mesmos pais e mesma árvore.
+  let semProva = '';
+  try {
+    await buscarAlvo(cfgAlvo());
+    if (git('rev-list', '--parents', '-n', '1', M).trim() !== [M, x.ponta, H].join(' ') || git('rev-parse', M + '^{tree}').trim() !== arvore) throw new Error('o merge não é o que foi conferido (' + cfgAlvo() + ' andou durante a conferência)');
+  } catch (e) { semProva = semSegredo(String(e.detalhe || e.message)).slice(0, 900); }
+  const prova = !semProva;
+  if (prova) try { await gravarProva(gh, provaDe('merge', x, sessoes, M)); } catch (e) { semProva = 'só no registro desta máquina: ' + semSegredo(String(e && e.message)).slice(0, 300); }
+  const reg = { data: new Date().toISOString(), pr: pr.number, sha: H, merge: M, prova, base: cfgAlvo(), ramo, autorizacao: aut,
     jeito: previa ? 'previa' : 'na_hora',
     autorizacao_em: previa ? (Number.isFinite(previa.ms) ? new Date(previa.ms).toISOString() : null) : new Date(depois[depois.length - 1].ms).toISOString(), codex_em: new Date(v.ms).toISOString(), sessao: (ctx && ctx.sessao) || null };
-  let aviso = '';
-  try { anotarPareceres('juntar_principal.jsonl', reg); } catch (e) { aviso = '\nAVISO: o registro em <PARECERES>/juntar_principal.jsonl falhou (' + String(e && e.message).slice(0, 200) + ').'; }
-  return okS('JUNTADO: PR #' + pr.number + ' (' + ramo + ' → ' + cfgAlvo() + ') no ' + H + '; merge ' + (r.json.sha || '?') + '. Autorização' + (previa ? ' prévia' : '') + ': "' + aut + '".' + aviso);
+  let aviso = semProva ? '\nPROVA DO MERGE NÃO GRAVADA: ' + semProva + (prova ? '' : '\nO publicar vai recusar este merge, e a próxima junção também fica barrada.' + consertoDaCorrente(M)) : '';
+  if (!await prMarcado(gh, pr.number)) aviso += '\nAVISO: o merge está em ' + cfgAlvo() + ', mas o GitHub ainda não marcou o PR #' + pr.number + ' como juntado. Confira em alguns minutos com mcp__balcao__github; se continuar aberto, avise o coordenador.';
+  try { anotarPareceres('juntar_principal.jsonl', reg); } catch (e) { aviso += '\nAVISO: o registro em <PARECERES>/juntar_principal.jsonl falhou (' + String(e && e.message).slice(0, 200) + ').'; }
+  return okS('JUNTADO: PR #' + pr.number + ' (' + ramo + ' → ' + cfgAlvo() + ') no ' + H + '; merge ' + M + '. Autorização' + (previa ? ' prévia' : '') + ': "' + aut + '".' + aviso);
 }
 
 // ---------- PUBLICAR (desenho 2026-12-20-publicar, pedido do Ewerton) ----------
@@ -2936,7 +3315,7 @@ async function publicar(args, ctx) {
   const busca = spawnSync(BIN.git, ['-C', raiz(), ...GIT_SEGURO, 'fetch', 'origin', '+refs/heads/' + alvo + ':refs/remotes/origin/' + alvo],
     { encoding: 'utf8', timeout: TEMPO_GITHUB_MS, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 });
   if (busca.error || busca.status !== 0) return recusaS('busca_falhou — git fetch origin ' + alvo + (busca.error ? ' (' + semSegredo(busca.error.message).slice(0, 200) + ')' : ' (código ' + busca.status + ')') + ':\n' +
-    semSegredo(((busca.stdout || '') + (busca.stderr || '')).trim()).slice(-1500) + '\nNada rodou.' + PROX_AVISAR);
+    semSegredo(((busca.stdout || '') + (busca.stderr || '')).trim()).slice(-1500) + '\nNada rodou.' + TENTAR_DE_NOVO);
   const H = git('rev-parse', 'HEAD').trim();
   let O = '';
   try { O = git('rev-parse', '-q', '--verify', 'refs/remotes/origin/' + alvo).trim(); } catch (e) { /* sem o alvo no origin */ }
@@ -2998,6 +3377,18 @@ async function publicar(args, ctx) {
     } else porque = (porque ? porque + ' Como prévia, ' : 'como prévia, ') + porqueP;
   }
   if (!quem) return recusaS('autorizacao_sem_aprovacao — ' + porque + naoRodou + ' (Ou, de antemão: "pode publicar quando o Codex passar".)');
+  // v10 D6/I1: só publica o que está conferido: merge com prova ou o próprio `desde` da config.
+  let semConferir, desde, neutro;
+  try {
+    desde = require('./entregar').lerConfig(depsDaDecisao(), NOME_CONFIG).cfg.desde;
+    if (git('rev-parse', '--is-shallow-repository').trim() === 'true') await buscarAlvo(alvo); // a corrente precisa da história inteira
+    neutro = gitNeutro([H]);
+    const gh = repoDoOrigin();
+    semConferir = await foraDaCorrente(gh, H, desde, neutro.git, umaVez(() => donoDaCredencial(gh)));
+  } catch (e) { return recusaS((e.token ? e.token + ' — ' + e.detalhe : 'github_indisponivel — não consegui ler a prova do merge ' + H + ' (' + semSegredo(String(e && e.message)).slice(0, 300) + ')') + '. Nada rodou.' + TENTAR_DE_NOVO); }
+  finally { if (neutro) neutro.fim(); }
+  if (semConferir) return recusaS('sem_prova_do_merge — ' + alvo + ' tem commits sem conferência do juntar_principal:\n' + semConferir + '\nNada rodou.' + (desde ? consertoDaCorrente(H)
+    : '\nSe é a primeira publicação deste projeto, isso é esperado: falta marcar o ponto de partida.\nPróximo passo: avise o coordenador (mcp__balcao__avisar_coordenador). Ele confere o ' + alvo + ' e grava "desde": "' + H + '" na config. Depois, chame mcp__balcao__publicar de novo; não precisa juntar outro PR.'));
   const seg = lerSegredos();
   if (seg.erro) return recusaS(seg.erro + PROX_AVISAR);
   let homeDeploy;
@@ -3158,7 +3549,7 @@ async function githubLivre(args) {
 }
 
 const FERRAMENTAS = [
-  { name: 'consultar', description: 'Roda um comando de consulta no projeto (git log, cat, ls, grep, node para inspecionar...). Roda por um usuário sem permissão de escrita: nada no projeto é alterado.', inputSchema: { type: 'object', properties: { comando: { type: 'string' } }, required: ['comando'] }, fn: consultar },
+  { name: 'consultar', description: 'Roda um comando de consulta no projeto (git log, cat, ls, grep, node para inspecionar...). Roda por um usuário sem permissão de escrita: nada no projeto é alterado. Sem rede externa: só o localhost do próprio comando.', inputSchema: { type: 'object', properties: { comando: { type: 'string' } }, required: ['comando'] }, fn: consultar },
   { name: 'registrar_red', description: 'Fase RED do TDD: grava um teste NOVO na pasta de testes da config, com o padrão dela (ex.: tests/*.test.js; node:assert), roda e só aceita se falhar por asserção. Exige plano aprovado da sessão (registrar_plano) e "passo" = número de um passo dele. Vira commit "RED" (trailer "Passo: N"). Com um RED pendente, só aceita outro RED para corrigir o teste dele: mesmo arquivo e corrige:"<motivo>"; o teste novo tem de falhar com o código atual, e o GREEN passa a usar este último RED. Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao. Em "outros" também entra arquivo de apoio do teste (ajudante, fixture), na pasta própria dele, sem subpasta: para tests/foo.test.js, tests/foo.apoio/<nome>, com extensão .js .mjs .cjs .json .sql .txt .csv .xml ou .html. É só arquivo novo (o que já existe não muda, nem com muda-teste), sem index e sem repetir o nome de outro da pasta. Teste JÁ APROVADO só muda quando o humano mudou a regra: o passo do plano aprovado declara "muda-teste: <arquivo>" (um por arquivo, todos os da mesma regra no mesmo passo); aí o registrar_red desse passo sobrescreve o principal (arquivo/conteudo) e os demais em "outros"; o principal tem de falhar com o código atual, e cada um de "outros" também, salvo a prova declarada "muda-teste:" no passo, que pode passar; o GREEN tem de fazer todos passarem, e cada versão APROVADA antiga tem de falhar por asserção com o código novo (se ainda passa, a troca não era necessária: use pedir_decisao).', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, passo: { type: 'integer', description: 'número do passo do plano aprovado que este teste prova' }, corrige: { type: 'string', description: 'só para corrigir o teste do RED pendente (mesmo arquivo): o motivo da correção' }, outros: { type: 'array', description: 'só para mudar testes já aprovados declarados com "muda-teste:" no mesmo passo: os demais testes da mesma regra', items: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' } }, required: ['arquivo', 'conteudo'] } } }, required: ['arquivo', 'conteudo', 'passo'] }, fn: registrarRedAtomico, despacho: true },
   { name: 'registrar_green', description: 'Fase GREEN do TDD: grava código .js nas pastas de código da config (ex.: src/) e só aceita se o MESMO teste do RED pendente passar, sem o teste mudar. Senão, restaura o código. Vira commit "GREEN". Escreva solução geral; nunca ajuste o código só para passar no teste; se o teste do RED pendente estiver errado, corrija-o com registrar_red no mesmo arquivo e corrige:"<motivo>"; se a tarefa parecer errada, use pedir_decisao.', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, arquivos: { type: 'array', items: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' } }, required: ['arquivo', 'conteudo'] } }, resposta_revisao: { type: 'array', description: 'Obrigatória depois de uma recusa do revisor: um item por ponto BLOQUEANTE, { ponto, acao: "corrigido", onde: "<arquivo alterado>" } ou { ponto, acao: "discordo", motivo }.', items: { type: 'object', properties: { ponto: { type: 'integer' }, acao: { type: 'string', enum: ['corrigido', 'discordo'] }, onde: { type: 'string' }, motivo: { type: 'string' } }, required: ['ponto', 'acao'] } } } }, fn: registrarGreen, despacho: true },
   { name: 'registrar_cobertura', description: 'Teste de COBERTURA para comportamento que JÁ existe (o teste passa de primeira, e o RED só aceita teste falhando). Exige plano aprovado cujo passo declare "cobertura: <arquivo>" na mesma linha do número dele (o passo continua com "teste: <arquivo>"), e "passo" = esse número. Grava SÓ esse teste da pasta de testes (novo ou existente) e SÓ acrescenta linhas: nenhuma linha existente pode ser removida nem alterada (mudar teste aprovado é o muda-teste do registrar_red); nenhum arquivo de produção entra. Roda e só aceita se o teste PASSAR no código atual; se falhar, o caminho é o RED (registrar_red). Recusa com RED pendente. Vira commit "COBERTURA" (trailer "Passo: N").', inputSchema: { type: 'object', properties: { arquivo: { type: 'string' }, conteudo: { type: 'string' }, passo: { type: 'integer', description: 'número do passo do plano aprovado que declara "cobertura: <arquivo>"' } }, required: ['arquivo', 'conteudo', 'passo'] }, fn: registrarCobertura, despacho: true },
@@ -3171,19 +3562,19 @@ const FERRAMENTAS = [
     fn: juntar, principal: true },
   { name: 'ramo', description: 'Só o agente principal. Cria o ramo de trabalho a partir do HEAD e faz checkout; se ele já existe, só faz checkout. Recusa sem mexer em nada se houver RED pendente, mudança não commitada nas pastas da config ou nome inválido para o git. Não grava código.',
     inputSchema: { type: 'object', properties: { nome: { type: 'string', description: 'nome do ramo (ex.: trabalho/minha-tarefa)' } }, required: ['nome'] }, fn: ramo, principal: true, semLimpar: true },
-  { name: 'enviar', description: 'Só o agente principal. Envia ao GitHub os commits do ramo atual: git push -u origin <ramo atual> (nunca --force, nem outro ramo, nem tags). Recusa com HEAD destacado. Devolve a saída do git. Use no fim, depois de verificar.',
+  { name: 'enviar', description: 'Só o agente principal. Envia ao GitHub os commits do ramo atual: git push -u origin <ramo atual> (nunca --force, nem outro ramo, nem tags). Recusa com HEAD destacado e no ramo alvo, main ou master. Devolve a saída do git. No ramo trabalho/<assunto>, commita antes as mudanças livres da config; se commits, revisões e a verificação de cada sessão conferem, grava a prova no commit do GitHub (o ramo pode ser juntado de outra máquina); senão diz o que falta para juntar. Use no fim, depois de verificar.',
     inputSchema: { type: 'object', properties: {} }, fn: enviar, principal: true },
   { name: 'abrir_pr', description: 'Só o agente principal. Do ramo trabalho/<assunto> já enviado (mcp__balcao__enviar) e com a suíte inteira verde no HEAD: abre o PR (pronto) contra o ramo alvo da config e pede a revisão do Codex neste SHA. Idempotente: com o PR já aberto devolve o número; com cabeça nova, pede a revisão dela (uma vez por SHA). Depois: mcp__balcao__estado_pr.',
     inputSchema: { type: 'object', properties: {} }, fn: abrirPr, principal: true },
   { name: 'estado_pr', description: 'Lê o PR do ramo atual e o veredito do Codex no SHA da cabeça (revisões, comentários de linha e comentários gerais): PENDENTE, SEM ACHADOS no <sha> ou ACHADOS (lista). Só leitura.',
     inputSchema: { type: 'object', properties: {} }, fn: estadoPr },
-  { name: 'juntar_principal', description: 'Só o agente principal. Junta o PR do ramo atual no ramo alvo da config (merge do PR no GitHub, sem force, sem apagar o ramo) SÓ com o Codex sem achados no SHA atual da cabeça e a autorização literal do Ewerton: em autorizacao, a cópia exata de uma mensagem que ele digitou nesta conversa DEPOIS do resultado do Codex, com aprovação clara do juntar: cita o juntar/merge ou o nº do PR, ou é um consentimento curto ("sim", "pode", "ok"...) que responde direto à sua pergunta, a última que você fez antes dela e depois do "sem achados" — pergunte ao Ewerton se pode juntar o PR #N no principal; a resposta dele vale como vier. Sem pergunta nem condição. Deploy só pela ferramenta publicar, com autorização literal do Ewerton (na hora ou prévia).',
+  { name: 'juntar_principal', description: 'Só o agente principal. Junta o PR do ramo atual no ramo alvo da config (merge comum sobre a ponta conferida, sem force, sem apagar o ramo; alvo protegido no GitHub é recusado) depois de conferir commits, revisões e a verificação de cada sessão e de rodar a suíte sobre a junção com o alvo atual, e SÓ com o Codex sem achados no SHA atual da cabeça e a autorização literal do Ewerton: em autorizacao, a cópia exata de uma mensagem que ele digitou nesta conversa DEPOIS do resultado do Codex, com aprovação clara do juntar: cita o juntar/merge ou o nº do PR, ou é um consentimento curto ("sim", "pode", "ok"...) que responde direto à sua pergunta, a última que você fez antes dela e depois do "sem achados" — pergunte ao Ewerton se pode juntar o PR #N no principal; a resposta dele vale como vier. Sem pergunta nem condição. Deploy só pela ferramenta publicar, com autorização literal do Ewerton (na hora ou prévia).',
     inputSchema: { type: 'object', properties: { autorizacao: { type: 'string', description: 'cópia exata do texto do Ewerton autorizando juntar' } }, required: ['autorizacao'] }, fn: juntarPrincipal, principal: true },
   { name: 'github', description: 'GitHub livre (API REST de https://api.github.com). Leitura (GET/HEAD) de qualquer coisa; escrita (POST/PUT/PATCH/DELETE) só da lista do que é permitido: issues (criar, editar, fechar, labels, assignees), comentários de issue e de PR, reações, título/corpo/draft de PR (sem base, estado nem merge), comentários de revisão de linha e respostas, pedido de revisores; o resto (status, check-runs, deploys, ambientes...) é recusado. Vale para o principal e para ajudantes, sem despacho. Recusa (antes de chamar o GitHub): escrita de código (contents, git/*, merges, merge de PR, update-branch, graphql) — use mcp__balcao__enviar / mcp__balcao__abrir_pr / mcp__balcao__juntar_principal; proteção, regras, segredos, hooks, chaves, colaboradores, disparos e o próprio repositório; qualquer escrita nos repositórios da trava; menção ao @codex. Resposta: "HTTP <status>" e o JSON (cortado em 40 000 caracteres).',
     inputSchema: { type: 'object', properties: { metodo: { type: 'string', description: 'GET, HEAD, POST, PUT, PATCH ou DELETE' },
       caminho: { type: 'string', description: 'caminho da API começando por "/", sem host (ex.: /repos/<dono>/<repo>/issues?state=open)' },
       corpo: { type: 'object', description: 'corpo JSON da escrita (opcional)' } }, required: ['metodo', 'caminho'] }, fn: githubLivre, livre: true },
-  { name: 'publicar', description: 'Só o agente principal. Publica (deploy) o ramo alvo da config: roda o comando "deploy" da config na raiz (sem shell, como usuário sem privilégio, com tempo-limite) e devolve a saída com os segredos mascarados. Só no ramo alvo, sem mudança pendente e com o HEAD igual ao origin/<alvo> (buscado na hora); não faz push, merge nem commit. Exige a autorização literal do Ewerton em autorizacao — a cópia exata de uma mensagem que ele digitou nesta conversa: NA HORA, depois do merge do HEAD, respondendo à sua pergunta "posso publicar o <alvo>?" (vale "sim", "pode", "ok"... ou "pode publicar"); ou PRÉVIA, na forma "pode publicar quando o Codex passar" / "pode fazer o deploy depois do merge", que só vale com o merge do HEAD registrado pelo juntar_principal. Cada autorização publica uma vez. Registra em publicar.jsonl.',
+  { name: 'publicar', description: 'Só o agente principal. Publica (deploy) o ramo alvo da config: roda o comando "deploy" da config na raiz (sem shell, como usuário sem privilégio, com tempo-limite) e devolve a saída com os segredos mascarados. Só publica merge conferido pelo juntar_principal. Só no ramo alvo, sem mudança pendente e com o HEAD igual ao origin/<alvo> (buscado na hora); não faz push, merge nem commit. Exige a autorização literal do Ewerton em autorizacao — a cópia exata de uma mensagem que ele digitou nesta conversa: NA HORA, depois do merge do HEAD, respondendo à sua pergunta "posso publicar o <alvo>?" (vale "sim", "pode", "ok"... ou "pode publicar"); ou PRÉVIA, na forma "pode publicar quando o Codex passar" / "pode fazer o deploy depois do merge", que só vale com o merge do HEAD registrado pelo juntar_principal. Cada autorização publica uma vez. Registra em publicar.jsonl.',
     inputSchema: { type: 'object', properties: { autorizacao: { type: 'string', description: 'cópia exata do texto do Ewerton autorizando publicar' } }, required: ['autorizacao'] }, fn: publicar, principal: true, semLimpar: true },
 ];
 
@@ -3337,23 +3728,26 @@ function revisorDaEntrega(revisor) {
 }
 // A4: barreira de entrega. Não sobe o servidor MCP: confere, responde uma linha e sai.
 function entregarCli(argv, revisor) {
-  const revisorFinal = revisorDaEntrega(revisor);
-  return require('./entregar').entregar(argv, { env: process.env, despachos: dirDespachos(), motivoConfig, balcaoJs: __filename, git, caminhoConfig: n => path.join(PROJETOS, n + '.json'), testeSeguro, codigoSeguro,
+  return require('./entregar').entregar(argv, depsDaDecisao(revisorDaEntrega(revisor)))
+    .then(r => { process.stdout.write(r.linha + '\n'); process.exit(r.rc); });
+}
+// O que a decisão (entregar.js) usa do balcão: --entregar, enviar e juntar_principal.
+function depsDaDecisao(revisorFinal) {
+  return { env: process.env, despachos: dirDespachos(), motivoConfig, balcaoJs: __filename, git, caminhoConfig: n => path.join(PROJETOS, n + '.json'), testeSeguro, codigoSeguro,
     // Verificador do GREEN (A4.1.8): o ao lado do balcão, com o sha256 do prompt que o balcão usa.
     // Ambiente limpo; as pastas de teste só passam com a marca de teste (o verificador também exige a marca dele).
     verificador: () => ({ caminho: path.join(__dirname, 'verificar_revisao.js'), node: NODE, raiz: RAIZ,
       prompt: sha256(fs.readFileSync(path.join(__dirname, 'revisor_prompt.md'), 'utf8')),
       env: { PATH: PATH_LIMPO, LANG: 'C.UTF-8', ...(modoTeste() ? { BALCAO_PROJETOS: PROJETOS, ...(PARECERES ? { BALCAO_PARECERES: PARECERES } : {}) } : {}) } }),
     // Registros de entrega (A4.1.9): pasta root 0700; em modo de teste, por variável.
-    entregas: dirEntregas(), flock: BIN.flock, esperaTravaMs: esperaTravaMs(),
+    entregas: dirEntregas(), estado: [dirEntregas(), dirDespachos(), PARECERES].filter(Boolean), stopLimpo: carregarStopLimpo, flock: BIN.flock, esperaTravaMs: esperaTravaMs(),
     // AJ9b + DECISAO VIVA: a fila de decisões, resolvida antes (respondidos e órfãos saem); os pendentes barram.
-    decisoes: DECISOES, decisoesVivas: () => resolverDecisoes({ entrega: true }), fresco,revisaoFinal: (base, head) => revisaoFinal(base, head, revisorFinal),
+    pareceres: PARECERES, decisoes: DECISOES, decisoesVivas: () => resolverDecisoes({ entrega: true }), fresco,revisaoFinal: (base, head) => revisaoFinal(base, head, revisorFinal),
     managedMcp: (modoTeste() && process.env.BALCAO_MANAGED_MCP) || path.join(require('./revisor_cli').DIR_GERENCIADA, 'managed-mcp.json'),
-    managedSettings: (modoTeste() && process.env.BALCAO_MANAGED_SETTINGS) || path.join(require('./revisor_cli').DIR_GERENCIADA, 'managed-settings.json') })
-    .then(r => { process.stdout.write(r.linha + '\n'); process.exit(r.rc); });
+    managedSettings: (modoTeste() && process.env.BALCAO_MANAGED_SETTINGS) || path.join(require('./revisor_cli').DIR_GERENCIADA, 'managed-settings.json') };
 }
 
-module.exports = { canonGitHub, motivoEscritaGitHub, argsCurlGitHub, respostaGitHub, REPOS_DA_TRAVA, criarBalcao, lerAutorizacaoPrevia, motivoLockfileDeploy, ACOES_AUTORIZACAO, ESPERA_TRAVA_PADRAO_MS, esperaTravaMs, revisorReal, revisorDaEntrega, entregarCli, githubReal, githubDaSessao, skillDeQuemChama, skillNoTranscript, carregarAceitaSkill, guardarNpmrc };
+module.exports = { TEMPO_GITHUB_MS, TEMPO_HISTORIA_MS, canonGitHub, motivoEscritaGitHub, argsCurlGitHub, respostaGitHub, REPOS_DA_TRAVA, criarBalcao, lerAutorizacaoPrevia, motivoLockfileDeploy, ACOES_AUTORIZACAO, ESPERA_TRAVA_PADRAO_MS, esperaTravaMs, revisorReal, revisorDaEntrega, entregarCli, githubReal, githubDaSessao, skillDeQuemChama, skillNoTranscript, carregarAceitaSkill, guardarNpmrc };
 // A4111-FIX 2: a entrega responde e sai (entregarCli encerra com process.exit); NÃO cai na subida do servidor.
 if (require.main === module && process.argv[2] === '--entregar') {
   entregarCli(process.argv.slice(2));

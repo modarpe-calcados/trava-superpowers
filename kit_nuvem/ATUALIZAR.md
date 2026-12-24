@@ -94,3 +94,33 @@ Para ver a lista em vez do sha256 final, tire o último `| sha256sum | cut -c1-6
   lista muda o kit: é um candidato novo e passa por este rito inteiro.
 - Para um projeto que precisa de config diferente da gerada, cadastre `kit_nuvem/projetos/<nome>.json`. Config do
   kit sempre vence a gerada.
+
+## `desde`: de onde a trava confere a história
+
+Todo projeto em `kit_nuvem/projetos/` traz `desde`: um commit revisado (40 hex) ou uma lista de 1 a 10. O que veio antes
+dele não precisa de prova do balcão. Sem `desde`, ou com SHA malformado, o instalador recusa e o bloqueio fica. Projeto
+novo (config gerada) segue sem `desde`; o balcão pede o ponto na primeira junção.
+
+- Antes de publicar um kit, releia a ponta de cada alvo: commit que entrou depois do `desde` sem prova quebra a corrente.
+- Em alvo protegido (`fichas`, `painel`) o balcão não junta; o merge é feito no GitHub, sem prova da trava. Depois dele,
+  o próximo `juntar_principal` (com `corrente_quebrada`, antes de conferir o PR) e o `publicar` recusam até o novo ponto
+  entrar em `desde`, o que é um kit novo.
+- Projeto novo fica igual: `juntar_principal` e `publicar` recusam até o cadastro em `kit_nuvem/projetos/` com `desde`.
+- O balcão manda acrescentar pontos sem apagar, mas a lista aceita até 10: com 11 o instalador bloqueia. Ao chegar a 10,
+  tire o mais antigo, depois de conferir que nenhum ramo aberto nasceu antes do ponto seguinte.
+
+## Ponte do navegador no modo automático
+
+O endereço da ponte **não fica no kit**, que é público: quem o tiver pode provocar o bloqueio por tentativas sem senha.
+O setup script (privado) o exporta antes do trecho da trava: `export PONTE_NAVEGADOR_URL='https://<host>/mcp'`.
+O instalador põe esse valor no modelo `managed/ponte_navegador.json` e grava
+`/etc/claude-code/managed-settings.d/50-ponte-navegador.json`, com e sem trava.
+
+- Sem a variável: não declara, avisa em uma linha e segue.
+- Valor que não seja `https://<host>/mcp` simples (minúsculo; sem porta, usuário, query ou espaço): não declara. Com trava,
+  a instalação falha e o bloqueio fica; sessão livre avisa e segue.
+- `testes/t17_endereco.sh` recusa endereço de serviço do dono em qualquer arquivo de `kit_nuvem/` e `tools/`.
+- Publique sempre por **cópia dos arquivos**, nunca enviando este histórico: commits antigos têm o endereço.
+
+Não vai para `/root/.claude/settings.json`: na nuvem (`CLAUDE_CODE_REMOTE=true`) o Claude ignora o `autoMode` do usuário.
+Conferir numa sessão: `claude auto-mode config` mostra a linha da ponte. Nunca ponha senha na variável nem no modelo.
